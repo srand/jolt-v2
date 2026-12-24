@@ -88,6 +88,10 @@ config linux-amd64-gcc {
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
+        // These are the lookups that are made (rule 10): the task instances
+        // have no kept fingerprints of their own (IDENT-005), which would
+        // leave none to make.
+        for (const char* task : {"lib", "app"}) gopp::os::Remove(jolt::engine::InstanceFingerprintsFile(store(), instance(task)));
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);

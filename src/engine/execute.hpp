@@ -74,6 +74,71 @@ void WriteKeptFingerprints(const keep::Store& store, const std::string& instance
 // The file they are in.
 std::string KeptFingerprintsFile(const keep::Store& store, const std::string& instance);
 
+// One thing that computing a job's fingerprint read of the machine, with
+// the answer it got (IDENT-005 rule 2): an option of the command, a
+// variable of the client's environment, the identity of a configuration's
+// toolchain, a system library of it, a workspace file's content, or the
+// fingerprint of a job of another task instance.
+struct KeptRead {
+    enum class Kind : std::uint8_t { option, variable, toolchain, syslib, file, producer };
+    Kind kind = Kind::option;
+    // The option, the variable's name, the configuration's name, the
+    // library's name after the configuration's and a newline, the file's
+    // path in the workspace, or the job's id after its task instance's
+    // name and a newline.
+    std::string what;
+    ident::Digest answer{};
+    bool operator==(const KeptRead&) const = default;
+    auto operator<=>(const KeptRead&) const = default;
+};
+// The answer of a read that found nothing: an unset variable, a missing
+// file.
+inline constexpr ident::Digest NoAnswer{};
+
+// What one computation of a job's fingerprint read (IDENT-005): filled in
+// by Executor::Run for the request that names it.
+struct ReadTrace {
+    std::vector<KeptRead> reads;
+    // For a compile: the hash of its candidate headers' paths and contents
+    // (IDENT-004 rule 2).
+    std::optional<ident::Digest> candidates;
+    // It read something that rule 2 doesn't name (rule 7): what, for the
+    // first such read.
+    std::string unsupported;
+    void Note(KeptRead::Kind kind, std::string what, const ident::Digest& answer) { reads.push_back(KeptRead{kind, std::move(what), answer}); }
+    void Unsupported(std::string_view what) {
+        if (unsupported.empty()) unsupported = std::string(what);
+    }
+};
+
+// A task instance's kept fingerprints (IDENT-005): those of all its jobs,
+// in the order its evaluation declares them, with the record of what
+// computing them read.
+struct InstanceJobFingerprint {
+    std::string id;    // the job's id
+    std::string name;  // as the build's output names it
+    ident::Digest fingerprint{};
+    // For a compile: the hash of its candidate headers (rule 2 b), and the
+    // include record its fingerprint came from (rule 8).
+    std::optional<ident::Digest> candidates;
+    std::optional<KeptFingerprint> record;
+    bool operator==(const InstanceJobFingerprint&) const = default;
+};
+struct InstanceFingerprints {
+    ident::Digest evaluation{};  // of the kept evaluation its jobs were declared from (rule 2 a)
+    std::vector<KeptRead> reads;  // sorted, each once
+    std::vector<InstanceJobFingerprint> jobs;
+    bool operator==(const InstanceFingerprints&) const = default;
+};
+// At most this many records are kept for a task instance, the most
+// recently used first (rule 11).
+inline constexpr std::size_t MostInstanceFingerprints = 4;
+// Nothing if none are kept, or what is there can't be read.
+std::optional<std::vector<InstanceFingerprints>> ReadInstanceFingerprints(const keep::Store& store, const std::string& instance);
+void WriteInstanceFingerprints(const keep::Store& store, const std::string& instance, const std::vector<InstanceFingerprints>& kept);
+// The file they are in.
+std::string InstanceFingerprintsFile(const keep::Store& store, const std::string& instance);
+
 // The bin artifact of a tool's task (DSL-008): every file in it, the
 // executable among them.
 struct ToolFiles {
@@ -311,6 +376,9 @@ struct RunRequest {
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
+    // If set, what computing its fingerprint reads of the machine is noted
+    // there (IDENT-005 rule 2).
+    ReadTrace* trace = nullptr;
     // Fingerprint and return the influences (and a compile's base
     // fingerprint), without looking up or executing: the description of a
     // job sent to the cluster (DIST-001).
@@ -670,6 +738,24 @@ public:
     // lookups leave for now, and writes the task instances' kept
     // fingerprints that changed.
     void FinishKeptFingerprints();
+    // Whether what a task instance's record says computing its jobs'
+    // fingerprints read of a toolchain, of its system libraries and of
+    // workspace files is what the machine answers now (IDENT-005 rule 3):
+    // nothing, or the first read that differs, as the debug output names
+    // it (rule 12). Reads of other kinds are the session's.
+    std::optional<std::string> ReadsChanged(const std::vector<KeptRead>& reads, const dsl::Config& c);
+    // The hash of the candidate headers of a compile of the main workspace,
+    // as its lookup counts them for a kept fingerprint (IDENT-004 rule 2);
+    // nothing if they can't be counted so.
+    std::optional<ident::Digest> CandidatesContent(const dsl::DeclaredJob& job, const std::map<std::string, ident::Digest>& producers);
+    // The include record a compile's fingerprint came from, as its task
+    // instance's kept fingerprints have it (IDENT-004); nothing if none
+    // has that fingerprint.
+    std::optional<KeptFingerprint> KeptRecordOf(const std::string& instance, const std::string& job, const ident::Digest& fingerprint);
+    // The artifacts and the include records of a task instance that uses
+    // its kept fingerprints are used (IDENT-005 rule 8): marked so by
+    // FinishKeptFingerprints.
+    void UseInstanceFingerprints(const InstanceFingerprints& kept);
 
     // The installed toolchain of a configuration, if the caller knows it:
     // a worker gives the toolchain whose identity the job needs (DIST-001,
@@ -1228,6 +1314,7 @@ private:
     gopp::sync::Mutex keptGroupsMu_;
     std::map<std::string, std::shared_ptr<KeptGroup>> keptGroups_;
     std::vector<KeptUse> keptUses_;
+    std::vector<KeptFingerprint> instanceUses_;  // IDENT-005 rule 8, under keptGroupsMu_
     std::shared_ptr<KeptGroup> keptGroup(const std::string& instance);
     // One hash of a list of candidate headers, each one's path and content
     // now (IDENT-004 rules 2 and 3): once in a build for the storage the

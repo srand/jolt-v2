@@ -7810,6 +7810,196 @@ void WriteKeptFingerprints(const keep::Store& store, const std::string& instance
     store.Write(keptFingerprintsName(instance), ident::Digest{}, out);
 }
 
+namespace {
+
+const std::string instanceFingerprintsName(const std::string& instance) { return std::string("instance fingerprints\0", 22) + instance; }
+
+void putString(std::string& out, std::string_view s) {
+    putNumber(out, s.size());
+    out += s;
+}
+void putKept(std::string& out, const KeptFingerprint& f) {
+    putDigest(out, f.base);
+    putDigest(out, f.fingerprint);
+    putDigest(out, f.record);
+    putNumber(out, f.mark.ino);
+    putNumber(out, f.mark.size);
+}
+
+// The answer of a read that identified a file, as a digest.
+ident::Digest answerOf(const ident::FileId& f) {
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.Field("file");
+    e.String(f.path);
+    e.Bytes(f.content);
+    e.Bool(f.executable);
+    e.Bool(f.link_target.has_value());
+    if (f.link_target) e.String(*f.link_target);
+    e.Bool(f.directory);
+    return h.Final();
+}
+ident::Digest answerOf(const std::variant<ident::Digest, ident::StorePathFile>& id) {
+    ident::Hasher h;
+    ident::Encoder e(h);
+    if (auto* d = std::get_if<ident::Digest>(&id)) {
+        e.Field("content");
+        e.Bytes(*d);
+    } else {
+        const auto& sp = std::get<ident::StorePathFile>(id);
+        e.Field("store path");
+        e.String(sp.store_path);
+        e.String(sp.path);
+    }
+    return h.Final();
+}
+
+}  // namespace
+
+std::string InstanceFingerprintsFile(const keep::Store& store, const std::string& instance) {
+    return store.FileOf(instanceFingerprintsName(instance), ident::Digest{});
+}
+
+std::optional<std::vector<InstanceFingerprints>> ReadInstanceFingerprints(const keep::Store& store, const std::string& instance) {
+    auto bytes = store.Read(instanceFingerprintsName(instance), ident::Digest{});
+    if (!bytes) return std::nullopt;
+    KeptReader r{*bytes};
+    std::vector<InstanceFingerprints> out;
+    const std::uint64_t records = r.Number();
+    if (!r.ok || records > MostInstanceFingerprints) return std::nullopt;
+    for (std::uint64_t k = 0; r.ok && k < records; ++k) {
+        InstanceFingerprints f;
+        f.evaluation = r.Digest();
+        const std::uint64_t reads = r.Number();
+        for (std::uint64_t i = 0; r.ok && i < reads; ++i) {
+            KeptRead read;
+            const std::uint64_t kind = r.Number();
+            if (kind > static_cast<std::uint64_t>(KeptRead::Kind::producer)) return std::nullopt;
+            read.kind = static_cast<KeptRead::Kind>(kind);
+            read.what = r.String();
+            read.answer = r.Digest();
+            f.reads.push_back(std::move(read));
+        }
+        const std::uint64_t jobs = r.Number();
+        for (std::uint64_t i = 0; r.ok && i < jobs; ++i) {
+            InstanceJobFingerprint j;
+            j.id = r.String();
+            j.name = r.String();
+            j.fingerprint = r.Digest();
+            const std::uint64_t has = r.Number();
+            if (has > 3) return std::nullopt;
+            if (has & 1) j.candidates = r.Digest();
+            if (has & 2) {
+                KeptFingerprint kf;
+                kf.base = r.Digest();
+                kf.fingerprint = r.Digest();
+                kf.record = r.Digest();
+                kf.mark.ino = r.Number();
+                kf.mark.size = r.Number();
+                j.record = kf;
+            }
+            f.jobs.push_back(std::move(j));
+        }
+        out.push_back(std::move(f));
+    }
+    if (!r.ok || r.at != bytes->size()) return std::nullopt;
+    return out;
+}
+
+void WriteInstanceFingerprints(const keep::Store& store, const std::string& instance, const std::vector<InstanceFingerprints>& kept) {
+    std::string out;
+    const std::size_t records = std::min(kept.size(), MostInstanceFingerprints);
+    putNumber(out, records);
+    for (std::size_t k = 0; k < records; ++k) {
+        const InstanceFingerprints& f = kept[k];
+        putDigest(out, f.evaluation);
+        putNumber(out, f.reads.size());
+        for (const auto& read : f.reads) {
+            putNumber(out, static_cast<std::uint64_t>(read.kind));
+            putString(out, read.what);
+            putDigest(out, read.answer);
+        }
+        putNumber(out, f.jobs.size());
+        for (const auto& j : f.jobs) {
+            putString(out, j.id);
+            putString(out, j.name);
+            putDigest(out, j.fingerprint);
+            putNumber(out, (j.candidates ? 1 : 0) | (j.record ? 2 : 0));
+            if (j.candidates) putDigest(out, *j.candidates);
+            if (j.record) putKept(out, *j.record);
+        }
+    }
+    store.Write(instanceFingerprintsName(instance), ident::Digest{}, out);
+}
+
+std::optional<std::string> Executor::ReadsChanged(const std::vector<KeptRead>& reads, const dsl::Config& c) {
+    std::optional<Toolchain> t;
+    auto machine = [&]() -> const Toolchain* {
+        if (!t) {
+            auto tc = toolchain(c, false);
+            if (!std::holds_alternative<Toolchain>(tc)) return nullptr;
+            t = std::get<Toolchain>(std::move(tc));
+        }
+        return &*t;
+    };
+    const dsl::Toolchain* named = c.CxxToolchain();
+    for (const KeptRead& r : reads) {
+        switch (r.kind) {
+        case KeptRead::Kind::toolchain: {
+            const Toolchain* now = r.what == c.name ? machine() : nullptr;
+            if (!now || now->identity != r.answer) return std::format("the toolchain \"{}\" changed", named ? named->name : c.name);
+            break;
+        }
+        case KeptRead::Kind::syslib: {
+            const Toolchain* now = machine();
+            std::optional<std::string> file = now ? syslibFile(*now, r.what) : std::nullopt;
+            auto id = file ? identify(*file) : std::nullopt;
+            if (!id || answerOf(*id) != r.answer) return std::format("the system library {} changed", r.what);
+            break;
+        }
+        case KeptRead::Kind::file: {
+            auto id = ident::IdentifyFile(root_, r.what, &index_);
+            auto* f = std::get_if<ident::FileId>(&id);
+            if (!f || answerOf(*f) != r.answer) return std::format("the file {} changed", r.what);
+            break;
+        }
+        default: break;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<ident::Digest> Executor::CandidatesContent(const dsl::DeclaredJob& job, const std::map<std::string, ident::Digest>& producers) {
+    // As run's compile finds its candidates, without relocation.
+    if (job.inputs.size() < 2) return std::nullopt;
+    const dsl::CowVector<dsl::Value>& shared = job.inputs.Tail();
+    if (!shared.empty() && job.inputs.size() - shared.size() == 1) return candidateContent(shared, root_, &producers);
+    if (shared.empty()) return candidateContent(job.inputs.Head().subspan(1), root_, &producers);
+    return candidateContent(dsl::CowVector<dsl::Value>(joinedCandidates(job.inputs.Head().subspan(1), shared.Share())), root_, &producers);
+}
+
+std::optional<KeptFingerprint> Executor::KeptRecordOf(const std::string& instance, const std::string& job, const ident::Digest& fingerprint) {
+    if (!keptFps_) return std::nullopt;
+    auto g = keptGroup(instance);
+    std::lock_guard lock(g->mu);
+    auto j = g->jobs.find(job);
+    if (j == g->jobs.end()) return std::nullopt;
+    for (const auto& [key, f] : j->second) {
+        if (f.fingerprint == fingerprint) return f;
+    }
+    return std::nullopt;
+}
+
+void Executor::UseInstanceFingerprints(const InstanceFingerprints& kept) {
+    std::lock_guard lock(keptGroupsMu_);
+    for (const auto& j : kept.jobs) {
+        KeptFingerprint f;
+        if (j.record) f = *j.record;
+        f.fingerprint = j.fingerprint;
+        instanceUses_.push_back(f);
+    }
+}
+
 std::shared_ptr<Executor::KeptGroup> Executor::keptGroup(const std::string& instance) {
     std::shared_ptr<KeptGroup> g;
     {
@@ -7836,6 +8026,10 @@ void Executor::FinishKeptFingerprints() {
     {
         std::lock_guard lock(keptGroupsMu_);
         uses.swap(keptUses_);
+        // Those of the task instances that used theirs (IDENT-005 rule 8):
+        // by no group, whose jobs weren't looked up.
+        for (const auto& f : instanceUses_) uses.push_back(KeptUse{nullptr, {}, {}, f});
+        instanceUses_.clear();
         for (const auto& [name, g] : keptGroups_) groups.push_back(g);
     }
     // Each use is a few waits for the file system: many at once.
@@ -7848,6 +8042,7 @@ void Executor::FinishKeptFingerprints() {
             for (std::size_t k = next.fetch_add(1); k < uses.size(); k = next.fetch_add(1)) {
                 KeptUse& u = uses[k];
                 (void)cache_.Has(ident::Hex(u.kept.fingerprint));
+                if (u.kept.base == ident::Digest{}) continue;  // not a compile's
                 const std::string base = ident::Hex(u.kept.base);
                 // Of its file if its record is still first there, or else
                 // moved first.
@@ -7857,6 +8052,7 @@ void Executor::FinishKeptFingerprints() {
                     std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
                     if (cache::IncludeRecordId(sorted) != u.kept.record) continue;
                     cache_.MatchedIncludeRecord(base, rec);
+                    if (!u.group) break;
                     if (auto mark = cache_.IncludeRecordsMark(base)) {
                         std::lock_guard lock(u.group->mu);
                         if (auto j = u.group->jobs.find(u.job); j != u.group->jobs.end()) {
@@ -8026,6 +8222,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
+    // What its fingerprint reads of the machine is noted (IDENT-005 rule
+    // 2), and what rule 2 doesn't name is said (rule 7): the reads of a
+    // job in an included workspace or in an image, of a job that another
+    // created, and of one that uses a tool.
+    ReadTrace* const trace = req.trace;
+    if (trace) {
+        if (job.kind != "cxx.compile" && job.kind != "cxx.archive" && job.kind != "cxx.link") trace->Unsupported("a job of the kind " + job.kind);
+        if (!req.workspace.empty()) trace->Unsupported("a job of an included workspace");
+        if (req.root) trace->Unsupported("an image");
+        if (!req.tools.empty() || req.dotnet_config) trace->Unsupported("a tool");
+        if (!job.hosts.empty()) trace->Unsupported("a host program");
+        if (!job.system_programs.empty()) trace->Unsupported("a system program");
+    }
     // Staging: from here until its CPUs are asked for, and from when it has
     // them until its command starts (ENGINE-005), named if it takes a while,
     // and its time on its line at the verbose level (ENGINE-006).
@@ -8435,6 +8644,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             nt = std::get<ident::NodeToolchain>(n);
         }
     }
+    if (trace && (pyJob || plJob)) trace->Unsupported("an interpreter");
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
@@ -8499,6 +8709,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         t = std::get<Toolchain>(std::move(tc));
+        if (trace) trace->Note(KeptRead::Kind::toolchain, req.config->name, t.identity);
     }
     res.nix_toolchain = t.nix.has_value();
     // The toolchains it runs, for a bill of materials (SBOM-001 rule 7).
@@ -8721,6 +8932,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (l.IsPlainString() && l.Plain().starts_with("by ")) createdBy = l.Plain().substr(3);
         }
     }
+    if (trace && !createdBy.empty()) trace->Unsupported("a job that another job created");
     std::optional<std::map<std::string, cache::FileEntry>> creatingFiles;
     if (auto p = req.producers.find(createdBy); !createdBy.empty() && p != req.producers.end()) {
         auto a = cache_.Read(ident::Hex(p->second), !req.inspect);
@@ -8775,11 +8987,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (lookupAbandoned()) return false;
             if (auto c = list ? candidateContent(*list, root, &req.producers) : candidateContent(values, root, &req.producers)) {
                 keptCandidates = c;
+                if (trace) trace->candidates = c;
                 laterValues = values;
                 if (list) laterList = *list;
                 return true;
             }
         }
+        // Candidates that aren't counted by one hash (IDENT-005 rule 2 b).
+        if (trace && !now) trace->Unsupported("candidate headers that one hash doesn't count");
         std::shared_ptr<const std::vector<dsl::Value>> storage;
         if (list) {
             storage = list->Share();
@@ -8869,6 +9084,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 res.error = std::format("{}:{}:{}: the input {}", job.file, job.pos.line, job.pos.col, *e);
                 return res;
             }
+            if (trace) trace->Note(KeptRead::Kind::file, in.text, answerOf(std::get<ident::FileId>(id)));
             inf.inputs.push_back(std::get<ident::FileId>(id));
         } else if (!createdBy.empty() && in.producer == createdBy && !in.text.ends_with("/")) {
             if (!creatingFiles && req.lookup_only) {
@@ -8901,6 +9117,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     res.error = std::format("{}:{}:{}: the candidate {}", job.file, job.pos.line, job.pos.col, *e);
                     return res;
                 }
+                if (trace) trace->Note(KeptRead::Kind::file, in.text, answerOf(std::get<ident::FileId>(id)));
                 inf.inputs.push_back(std::get<ident::FileId>(id));
             }
         }
@@ -8938,6 +9155,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 res.error = std::format("{}:{}:{}: the header {}", job.file, job.pos.line, job.pos.col, *e);
                 return res;
             }
+            if (trace) trace->Note(KeptRead::Kind::file, in.text, answerOf(std::get<ident::FileId>(id)));
             inf.inputs.push_back(std::get<ident::FileId>(id));
         }
     }
@@ -9163,11 +9381,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         else inf.store_hosts.emplace_back(cxx::TidyPlaceholder, std::get<ident::StorePathFile>(id));
     }
     for (const auto& name : req.env) {
+        const std::size_t before = inf.env.size();
         if (req.env_values) {
             if (auto it = req.env_values->find(name); it != req.env_values->end()) inf.env.emplace_back(name, it->second);
         } else if (auto [v, set] = os::LookupEnv(name); set) {
             inf.env.emplace_back(name, v.str());
         }
+        if (trace) trace->Note(KeptRead::Kind::variable, name, inf.env.size() > before ? ident::HashBytes(inf.env.back().second) : NoAnswer);
     }
     // A test job's sanitizer options (CXX-011 rule 5).
     for (const auto& kv : cxx::googletest::SanitizerEnvironment(cxx::googletest::SanitizersOf(job), req.config ? req.config->attrs.at("os").Plain() : std::string())) {
@@ -9230,6 +9450,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back("syslib." + name + "/" + lib, *d);
             else inf.store_hosts.emplace_back("syslib." + name + "/" + lib, std::get<ident::StorePathFile>(*id));
+            if (trace) trace->Note(KeptRead::Kind::syslib, lib, answerOf(*id));
             syslibPaths.push_back(*file);
         }
     }
@@ -9262,6 +9483,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             toolchainModules.emplace_back(name, module);
             continue;
         }
+        // What pkg-config answers isn't in a task instance's record yet
+        // (IDENT-005 rule 7).
+        if (trace) trace->Unsupported("a pkg-config module");
         // Inside an image, found there, with paths inside it (SANDBOX-008).
         auto found = syslibModule(t, module, image.get());
         if (auto* e = std::get_if<std::string>(&found); e && image) {

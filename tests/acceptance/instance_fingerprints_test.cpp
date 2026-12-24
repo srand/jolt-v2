@@ -1,0 +1,604 @@
+// End-to-end tests of a task instance's kept fingerprints (IDENT-005): a
+// task instance whose jobs are C++ compiles, archives and links, and none
+// of what computing their fingerprints read changed, gets them from what an
+// earlier build kept, without a lookup of any of its jobs.
+#include "engine/execute.hpp"
+#include "engine/session.hpp"
+#include "ident/hash.hpp"
+#include "keep/store.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
+
+#include <gtest/gtest.h>
+
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace jolt::engine;
+using namespace jolt::testing;
+
+namespace {
+
+class InstanceFingerprintsTest : public ::testing::Test {
+protected:
+    std::string ws, cache;
+    std::string printed;
+    std::string savedCheck;
+    bool force = false;
+    bool evaluate = false;
+    std::optional<std::string> salt;
+    std::optional<std::vector<std::pair<std::string, std::string>>> environment;
+    // The jobs whose lookups were made, by name, in order.
+    gopp::sync::Mutex lookedMu;
+    std::vector<std::string> looked;
+
+    // The Background: lib, with a.cpp, which includes x.h, and b.cpp, which
+    // includes y.h; app, whose main.cpp includes x.h; and app built.
+    void SetUp() override {
+        // The scenarios say what a build without the check does.
+        savedCheck = std::string(gopp::os::Getenv("JOLT_CHECK_KEPT").view());
+        gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
+                                "instfp-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("lib/jolt.build", R"(task lib {
+  cxx.sources = ["a.cpp", "b.cpp"]
+  cxx.headers = ["x.h", "y.h"]
+  export headers {
+    incpaths = ["."]
+  }
+  use rule.cxx.library
+}
+)");
+        write("lib/x.h", "#pragma once\nint lib_a();\n");
+        write("lib/y.h", "#pragma once\nint lib_b();\n");
+        write("lib/a.cpp", "#include \"x.h\"\nint lib_a() { return 1; }\n");
+        write("lib/b.cpp", "#include \"y.h\"\nint lib_b() { return 2; }\n");
+        write("app/jolt.build", R"(task app {
+  requires    = [lib]
+  cxx.sources = ["main.cpp"]
+  use rule.cxx.executable
+}
+)");
+        write("app/main.cpp", "#include \"x.h\"\nint main() { return lib_a() - 1; }\n");
+    }
+    void TearDown() override {
+        RemoveAll(Dir(ws));
+        if (!savedCheck.empty()) gopp::os::Setenv("JOLT_CHECK_KEPT", savedCheck);
+    }
+    // The Background's build.
+    void built() {
+        auto first = run({"app"});
+        ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+        ASSERT_EQ(executed(first, "cxx.compile"), 3u) << printed;
+        ASSERT_TRUE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("lib")))) << printed;
+        ASSERT_TRUE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("app")))) << printed;
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        WriteFile(Join(ws, rel), text);
+        SetModTime(Join(ws, rel), gopp::time::Now().UnixNano() - 3600LL * 1000000000LL);
+    }
+    SessionResult run(std::vector<std::string> requests) {
+        printed.clear();
+        looked.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = true;
+        o.kept = true;
+        o.force = force;
+        o.evaluate = evaluate;
+        if (salt) o.salt = *salt;
+        if (environment) o.environment = *environment;
+        o.verbosity = 2;
+        o.print = [this](const std::string& s) { printed += s; };
+        o.before_lookup = [this](const std::string& name) {
+            std::lock_guard lock(lookedMu);
+            looked.push_back(name);
+        };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    // The executed jobs whose names hold text.
+    static std::size_t executed(const SessionResult& r, const std::string& text) {
+        std::size_t n = 0;
+        for (const auto& j : r.jobs) n += j.kind == "job" && j.name.find(text) != std::string::npos ? 1 : 0;
+        return n;
+    }
+    std::vector<std::string> lines() const {
+        std::vector<std::string> out;
+        std::size_t at = 0;
+        while (at < printed.size()) {
+            std::size_t end = printed.find('\n', at);
+            if (end == std::string::npos) end = printed.size();
+            out.push_back(printed.substr(at, end - at));
+            at = end + 1;
+        }
+        return out;
+    }
+    // What the debug output says of the kept fingerprints of task's
+    // instance: the rest of its line, or nothing.
+    std::string says(const std::string& task) const {
+        const std::string head = "kept: " + instance(task) + ": its kept fingerprints ";
+        for (const auto& l : lines()) {
+            if (auto at = l.find(head); at != std::string::npos) return l.substr(at + head.size());
+        }
+        return {};
+    }
+    bool uses(const std::string& task) const { return says(task) == "are used"; }
+    // Whether it says that they aren't used, for a reason that holds why.
+    bool usesNoneBecause(const std::string& task, const std::string& why) const {
+        const std::string s = says(task);
+        return s.starts_with("aren't used because ") && s.find(why) != std::string::npos;
+    }
+    // The lookups made of the jobs of task's instance whose names hold text.
+    std::size_t lookedUp(const std::string& task, const std::string& text = "") {
+        std::lock_guard lock(lookedMu);
+        std::size_t n = 0;
+        for (const auto& name : looked) n += name.starts_with(instance(task) + " ") && name.find(text) != std::string::npos ? 1 : 0;
+        return n;
+    }
+    // The jobs the build's output counts as hits (ENGINE-006).
+    std::set<std::string> hits() const {
+        std::set<std::string> out;
+        for (const auto& l : lines()) {
+            const std::size_t head = l.find("succeeded lookup ");
+            if (head == std::string::npos || !l.contains(": hit")) continue;
+            out.insert(l.substr(head + 17, l.find(": hit") - head - 17));
+        }
+        return out;
+    }
+    // Where this program's builds keep fingerprints: in the workspace's
+    // directory of kept/, as this build of Jolt.
+    jolt::keep::Store store() const {
+        auto [exe, err] = gopp::os::Executable();
+        return jolt::keep::Store(cache, ws, *jolt::ident::HashFile(exe.str()));
+    }
+    static std::string instance(const std::string& task) { return task + "@linux-amd64-gcc"; }
+    // Removes the kept fingerprints of the task instances, not those of
+    // their jobs' keys (IDENT-004).
+    void removeKept() {
+        for (const char* task : {"lib", "app"}) gopp::os::Remove(jolt::engine::InstanceFingerprintsFile(store(), instance(task)));
+    }
+    // The most recently used record of task's instance.
+    jolt::engine::InstanceFingerprints record(const std::string& task) const {
+        auto all = jolt::engine::ReadInstanceFingerprints(store(), instance(task));
+        if (!all || all->empty()) return {};
+        return all->front();
+    }
+    // Removes every artifact of the local cache but those of keep.
+    void removeArtifactsBut(const std::set<std::string>& keep) {
+        for (const auto& two : ReadDirNames(Join(cache, "artifacts"))) {
+            for (const auto& a : ReadDirNames(Join(cache, "artifacts", two))) {
+                if (!keep.contains(a)) RemoveAll(Join(cache, "artifacts", two, a));
+            }
+        }
+    }
+    std::string fingerprintOf(const std::string& task, const std::string& job) const {
+        for (const auto& j : record(task).jobs) {
+            if (j.name.find(job) != std::string::npos) return jolt::ident::Hex(j.fingerprint);
+        }
+        return {};
+    }
+};
+
+}  // namespace
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S01_ABuildWithNothingChangedLooksUpNoJob) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    // The build before it, whose jobs all hit, looked up one by one.
+    removeKept();
+    auto before = run({"app"});
+    ASSERT_EQ(before.exit_code, 0) << errors(before) << printed;
+    ASSERT_EQ(executed(before, ""), 0u) << printed;
+    EXPECT_FALSE(uses("lib")) << printed;
+    EXPECT_GT(lookedUp("lib"), 0u) << printed;
+    const auto hitBefore = hits();
+    ASSERT_FALSE(hitBefore.empty()) << printed;
+    const std::string summary = before.summary;
+
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    EXPECT_EQ(lookedUp("lib"), 0u) << printed;
+    EXPECT_EQ(lookedUp("app"), 0u) << printed;
+    // Nor a line of a lookup (rule 12).
+    EXPECT_EQ(printed.find("kept fingerprint "), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("include record"), std::string::npos) << printed;
+    EXPECT_EQ(hits(), hitBefore) << printed;
+    EXPECT_EQ(r.summary, summary);
+    // What it places is what the build before it placed (rule 5).
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")));
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S02_AChangedSourceSendsOnlyItsTaskInstanceBackToLookups) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    write("app/main.cpp", "#include \"x.h\"\nint main() { return lib_a() - 1 + 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.compile"), 1u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_EQ(lookedUp("lib"), 0u) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "main.cpp")) << printed;
+    EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
+    // The fingerprints it ran with are kept.
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(executed(again, ""), 0u) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S03_AChangedHeaderOfADependencyGivesTheSameResultAsWithoutKeptFingerprints) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    write("lib/y.h", "#pragma once\nint lib_b();\nint lib_c();\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "b.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "a.cpp"), 0u) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 0u) << printed;
+    EXPECT_TRUE(usesNoneBecause("lib", "a list of candidate headers changed")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "a list of candidate headers changed")) << printed;
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S04_ATaskInstanceThatReadsTheOutputOfAChangedOneIsLookedUpJobByJobWithoutWaiting) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    write("lib/a.cpp", "#include \"x.h\"\nint lib_a() { return 1 + 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "a.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.archive"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.link"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.compile"), 1u) << printed;
+    EXPECT_TRUE(usesNoneBecause("lib", "a.cpp")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "\"" + instance("lib") + "\" doesn't use its own")) << printed;
+    // The lookup of main.cpp's compile was made before a.cpp's compile ended.
+    EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
+    const std::size_t lookup = printed.find("lookup " + instance("app") + " cxx.compile main.cpp.o: ");
+    const std::size_t compile = printed.find("succeeded " + instance("lib") + " cxx.compile a.cpp.o");
+    ASSERT_NE(lookup, std::string::npos) << printed;
+    ASSERT_NE(compile, std::string::npos) << printed;
+    EXPECT_LT(lookup, compile) << printed;
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S05_KeptFingerprintsWhoseArtifactIsGoneArentUsed) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    // Every artifact but those of the compiles of b.cpp and main.cpp: that
+    // of a.cpp's compile, and those of the jobs that read its output.
+    const std::string b = fingerprintOf("lib", "b.cpp"), m = fingerprintOf("app", "main.cpp");
+    ASSERT_EQ(b.size(), 64u);
+    ASSERT_EQ(m.size(), 64u);
+    removeArtifactsBut({b, m});
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "a.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.compile"), 1u) << printed;
+    EXPECT_TRUE(usesNoneBecause("lib", "isn't in the local cache")) << printed;
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")));
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S06_AForcedBuildUsesNoKeptFingerprints) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    force = true;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.link"), 1u) << printed;
+    EXPECT_FALSE(uses("app")) << printed;
+    // Not the jobs of lib, which wasn't requested (ENGINE-007).
+    EXPECT_EQ(executed(r, "cxx.compile"), 1u) << printed;
+    // What a forced build ran is what the next build finds.
+    force = false;
+    auto after = run({"app"});
+    ASSERT_EQ(after.exit_code, 0) << errors(after) << printed;
+    EXPECT_EQ(executed(after, ""), 0u) << printed;
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S07_KeptFingerprintsThatCantBeReadAreIgnored) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    const std::string file = jolt::engine::InstanceFingerprintsFile(store(), instance("lib"));
+    ASSERT_TRUE(IsRegular(file)) << file;
+    ASSERT_TRUE(WriteFile(file, "other bytes"));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_FALSE(uses("lib")) << printed;
+    EXPECT_GT(lookedUp("lib", "a.cpp"), 0u) << printed;
+    EXPECT_GT(lookedUp("lib", "b.cpp"), 0u) << printed;
+    auto after = run({"app"});
+    ASSERT_EQ(after.exit_code, 0) << errors(after) << printed;
+    EXPECT_EQ(executed(after, ""), 0u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    EXPECT_EQ(lookedUp("lib"), 0u) << printed;
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S08_TheCheckFailsABuildWhoseKeptFingerprintIsntTheJobsFingerprint) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    // The kept fingerprint of a.cpp's compile replaced by that of b.cpp's.
+    const auto st = store();
+    auto all = jolt::engine::ReadInstanceFingerprints(st, instance("lib"));
+    ASSERT_TRUE(all.has_value());
+    ASSERT_EQ(all->size(), 1u);
+    std::string job, was, other;
+    for (const auto& j : all->front().jobs) {
+        if (j.name.find("b.cpp") != std::string::npos) other = jolt::ident::Hex(j.fingerprint);
+    }
+    for (auto& j : all->front().jobs) {
+        if (j.name.find("a.cpp") == std::string::npos) continue;
+        job = j.name;
+        was = jolt::ident::Hex(j.fingerprint);
+        for (const auto& o : all->front().jobs) {
+            if (o.name.find("b.cpp") != std::string::npos) j.fingerprint = o.fingerprint;
+        }
+    }
+    ASSERT_FALSE(job.empty());
+    ASSERT_NE(was, other);
+    jolt::engine::WriteInstanceFingerprints(st, instance("lib"), *all);
+    gopp::os::Setenv("JOLT_CHECK_KEPT", "1");
+    auto r = run({"lib"});
+    gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+    EXPECT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find(job), std::string::npos) << e;
+    EXPECT_NE(e.find("JOLT_CHECK_KEPT"), std::string::npos) << e;
+    EXPECT_NE(e.find(other), std::string::npos) << e;  // the kept one
+    EXPECT_NE(e.find(was), std::string::npos) << e;    // the one computed
+}
+
+// Rule 1: with the check, a build whose kept fingerprints are the jobs'
+// succeeds, and says that they are used.
+TEST_F(InstanceFingerprintsTest, IDENT005_TheCheckPassesABuildWhoseKeptFingerprintsAreTheJobs) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    gopp::os::Setenv("JOLT_CHECK_KEPT", "1");
+    auto r = run({"app"});
+    gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    // Declared and looked up job by job too (rule 13).
+    EXPECT_GT(lookedUp("lib", "a.cpp"), 0u) << printed;
+}
+
+// Rule 7: a task instance with a job that isn't a C++ compile, archive or
+// link has no kept fingerprints, nor says anything of them; one that reads
+// its output uses none either (rule 4).
+TEST_F(InstanceFingerprintsTest, IDENT005_ATaskInstanceWithAnotherKindOfJobHasNone) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("build/rules/gen.rules", R"(host jolttest
+
+rule gen.header {
+  param file: path
+  use host.jolttest
+  job {
+    inputs  = [file]
+    outputs = ["gen.h"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/gen.h"]
+  }
+  provide headers += outputs(".h")
+}
+)");
+    write("mixed/jolt.build", R"(task mixed {
+  g = use rule.gen.header
+  gen.file = "gen.h.in"
+  use rule.cxx.library { use g }
+  cxx.sources = ["mixed.cpp"]
+  cxx.headers = ["mixed.h"]
+  export headers {
+    incpaths = ["."]
+  }
+}
+)");
+    write("mixed/gen.h.in", "#define MIXED_GEN 1\n");
+    write("mixed/mixed.h", "int mixed();\n");
+    write("mixed/mixed.cpp", "#include \"mixed.h\"\nint mixed() { return 7; }\n");
+    write("app/jolt.build", R"(task app {
+  requires    = [lib, mixed]
+  cxx.sources = ["main.cpp"]
+  use rule.cxx.executable
+}
+)");
+    write("app/main.cpp", "#include \"x.h\"\n#include \"mixed.h\"\nint main() { return lib_a() - 1 + mixed() - 7; }\n");
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_TRUE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("lib"))));
+    EXPECT_FALSE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("mixed"))));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_EQ(says("mixed"), "") << printed;
+    EXPECT_FALSE(uses("app")) << printed;
+    EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
+    // Its candidate headers are counted by one hash once the header a job
+    // generates is in the local cache: the record it has then names the job.
+    auto third = run({"app"});
+    ASSERT_EQ(third.exit_code, 0) << errors(third) << printed;
+    EXPECT_EQ(executed(third, ""), 0u) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "\"" + instance("mixed") + "\" doesn't use its own")) << printed;
+    EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
+}
+
+// Rule 2 (e), rule 10: another --salt is another value of an option the
+// computation read.
+TEST_F(InstanceFingerprintsTest, IDENT005_AnotherSaltUsesNoKeptFingerprints) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    salt = "other";
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "cxx.compile"), 3u) << printed;
+    EXPECT_TRUE(usesNoneBecause("lib", "--salt")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "--salt")) << printed;
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(executed(again, ""), 0u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    // And the build without it finds what it kept before.
+    salt.reset();
+    auto plain = run({"app"});
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    EXPECT_EQ(executed(plain, ""), 0u) << printed;
+}
+
+// Rule 2 (b): a changed flag is another kept evaluation, whose jobs have
+// other fingerprints.
+TEST_F(InstanceFingerprintsTest, IDENT005_AChangedFlagUsesNoKeptFingerprints) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    write("app/jolt.build", R"(task app {
+  requires     = [lib]
+  cxx.sources  = ["main.cpp"]
+  cxx.cxxflags = ["-DOTHER"]
+  use rule.cxx.executable
+}
+)");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_FALSE(uses("app")) << printed;
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(executed(again, ""), 0u) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+}
+
+// Rule 2 (e): a variable of the task's env list that the jobs' fingerprints
+// count is read from the client's environment.
+TEST_F(InstanceFingerprintsTest, IDENT005_AChangedVariableUsesNoKeptFingerprints) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("app/jolt.build", R"(task app {
+  requires    = [lib]
+  cxx.sources = ["main.cpp"]
+  env         = ["APP_MODE"]
+  use rule.cxx.executable
+}
+)");
+    environment = std::vector<std::pair<std::string, std::string>>{{"APP_MODE", "one"}};
+    for (const auto& kv : gopp::os::Environ()) {
+        const std::string e = kv.str();
+        const std::size_t eq = e.find('=');
+        if (eq != std::string::npos && e.substr(0, eq) != "APP_MODE") environment->emplace_back(e.substr(0, eq), e.substr(eq + 1));
+    }
+    built();
+    auto same = run({"app"});
+    ASSERT_EQ(same.exit_code, 0) << errors(same) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    environment->front().second = "two";
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "the variable APP_MODE changed")) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+}
+
+// Rule 11: the records of at most 4 kept evaluations are kept for a task
+// instance, the most recently used first.
+TEST_F(InstanceFingerprintsTest, IDENT005_FourRecordsAreKeptTheMostRecentlyUsedFirst) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    const auto st = store();
+    for (int k = 1; k <= 5; ++k) {
+        write("app/jolt.build", "task app {\n  requires     = [lib]\n  cxx.sources  = [\"main.cpp\"]\n  cxx.cxxflags = [\"-DK=" + std::to_string(k) +
+                                    "\"]\n  use rule.cxx.executable\n}\n");
+        auto r = run({"app"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        auto all = jolt::engine::ReadInstanceFingerprints(st, instance("app"));
+        ASSERT_TRUE(all.has_value());
+        EXPECT_EQ(all->size(), static_cast<std::size_t>(std::min(k + 1, 4))) << k;
+    }
+    // The recipe of two builds ago: its record is the third, and then the
+    // first.
+    write("app/jolt.build", "task app {\n  requires     = [lib]\n  cxx.sources  = [\"main.cpp\"]\n  cxx.cxxflags = [\"-DK=3\"]\n  use rule.cxx.executable\n}\n");
+    const auto before = *jolt::engine::ReadInstanceFingerprints(st, instance("app"));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    const auto after = *jolt::engine::ReadInstanceFingerprints(st, instance("app"));
+    ASSERT_EQ(after.size(), 4u);
+    EXPECT_EQ(after[0].evaluation, before[2].evaluation);
+    EXPECT_EQ(after[1].evaluation, before[0].evaluation);
+}
+
+// Rule 1: a task instance one of whose jobs failed has no kept fingerprints
+// of that build.
+TEST_F(InstanceFingerprintsTest, IDENT005_ATaskInstanceWithAFailedJobKeepsNone) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    // Its link fails: lib's jobs all ran before it.
+    write("app/main.cpp", "#include \"x.h\"\nint lib_missing();\nint main() { return lib_missing(); }\n");
+    auto r = run({"app"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_TRUE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("lib")))) << printed;
+    EXPECT_FALSE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("app")))) << printed;
+}
+
+// Rule 10: --evaluate uses no kept evaluation, and so no kept fingerprints;
+// what it keeps is what the next build uses.
+TEST_F(InstanceFingerprintsTest, IDENT005_EvaluateLooksItsJobsUp) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    evaluate = true;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_FALSE(uses("lib")) << printed;
+    EXPECT_GT(lookedUp("lib", "a.cpp"), 0u) << printed;
+    evaluate = false;
+    auto after = run({"app"});
+    ASSERT_EQ(after.exit_code, 0) << errors(after) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+}

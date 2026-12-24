@@ -8813,7 +8813,14 @@ private:
                 LineHold heldLine(*this, req.name);  // ENGINE-006 rule 14
                 HeldCpus cpus(*this, req.name);
                 req.hold_cpus = cpus.Hold();
+                // What its fingerprint reads now, with what its lookup
+                // read (IDENT-005 rule 2): a file that changed between
+                // them leaves its task instance without a record.
+                ReadTrace trace;
+                const bool traced = instanceTraced(req.instance);
+                if (traced) req.trace = &trace;
                 RunResult r = executor_->Run(req);
+                if (traced && !r.error && !r.cancelled) instanceRead(req, id, std::move(trace));
                 // Its command has ended, and its line was printed, if any,
                 // but for a succeeded line, held (ENGINE-006 rules 14 and 29).
                 jobEnded(req.name);
@@ -8842,6 +8849,7 @@ private:
                 // A job that ran without commands of its own, as a merged
                 // report, places its parts from its artifact (ENGINE-016).
                 if (!sessionParts.empty() && !*sessionPlaced && !r.hit) placeSession(sessionParts, req.name, nullptr, &r.fingerprint);
+                if (auto e = instanceFingerprintDiffers(id, req.name, r.fingerprint)) return e;  // IDENT-005 rule 13
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
                 // Its artifact goes to the shared cache in the background,
                 // unless forced (CACHE-002, ENGINE-007).
@@ -9170,18 +9178,30 @@ private:
             // Its inputs are hashed until the build stops (ENGINE-003 rule
             // 14), unless the stop spares the job (ENGINE-018).
             req.abandon = [this, id] { return stoppingFor(id); };
+            // What it reads of the machine, for its task instance's kept
+            // fingerprints (IDENT-005 rule 2).
+            ReadTrace trace;
+            const bool traced = instanceTraced(req.instance);
+            if (traced) req.trace = &trace;
             RunResult r = executor_->Run(req);
             if (r.cancelled || (stoppingFor(id) && r.error)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (r.error) {
                 out.error = r.error;
                 return out;
             }
+            if (traced) instanceRead(req, id, std::move(trace));
             if (r.unknown) {
                 {
                     std::lock_guard lock(*fpsMu_);
                     unknown_->insert(id);
                 }
                 out.unknown.insert(id);
+                return out;
+            }
+            // JOLT_CHECK_KEPT=1: its task instance's kept one is it
+            // (IDENT-005 rule 13).
+            if (auto e = instanceFingerprintDiffers(id, req.name, r.fingerprint)) {
+                out.error = e;
                 return out;
             }
             recordFingerprint(id, r.fingerprint);
@@ -11232,11 +11252,306 @@ private:
         return p;
     }
 
+    // ---- a task instance's kept fingerprints (IDENT-005)
+
+    // What a build knows of a task instance whose jobs may have kept
+    // fingerprints (rule 7); under instanceKeptMu_.
+    struct InstanceKept {
+        // Which kept evaluation its jobs were declared from (rule 2 a),
+        // once it is read or written.
+        std::optional<ident::Digest> evaluation;
+        std::vector<std::string> ids;  // its jobs', in the evaluation's order
+        // What the lookups of its jobs read (rule 2), and why they have no
+        // record, if they read what it doesn't name (rule 7).
+        std::set<KeptRead> reads;
+        std::map<std::string, ident::Digest> candidates;  // by job id
+        std::string unsupported;
+        // The records the local cache had of it, the most recently used
+        // first, and the one it uses, or would without the check.
+        std::vector<InstanceFingerprints> records;
+        bool records_read = false;
+        std::shared_ptr<const InstanceFingerprints> used;
+    };
+    gopp::sync::Mutex instanceKeptMu_;
+    std::map<std::string, InstanceKept> instanceKept_;
+    // The kept evaluations this build wrote, by task instance: which each
+    // is (rule 2 a).
+    std::map<std::string, ident::Digest> instanceEvaluations_;
+    // With JOLT_CHECK_KEPT=1: the kept fingerprint each job of a task
+    // instance that would use its own must have (rule 13), by job id.
+    std::map<std::string, ident::Digest> instanceExpected_;
+
+    static ident::Digest keptEvaluationId(const ident::Digest& key, std::string_view bytes) {
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Bytes(key);
+        e.Bytes(ident::HashBytes(bytes));
+        return h.Final();
+    }
+    void instanceEvaluationKept(const std::string& name, const ident::Digest& is) {
+        std::lock_guard lock(instanceKeptMu_);
+        instanceEvaluations_.insert_or_assign(name, is);
+    }
+    static bool instanceKind(const std::string& kind) { return kind == "cxx.compile" || kind == "cxx.archive" || kind == "cxx.link"; }
+
+    // Rule 7: a task instance all of whose jobs are C++ compiles, archives
+    // and links, in a build that looks its jobs up in the local cache; not
+    // one of task instances that require each other, whose jobs are
+    // declared together, nor one whose jobs run tools or programs.
+    bool instanceFingerprintsAllowed(const dsl::TaskEvaluation& te, const std::map<std::string, ToolFiles>& tools,
+                                     const std::map<std::string, ToolFiles>& programs, bool grouped) const {
+        if (!keptWrite_ || !cache_ || !executor_ || remote_ || inspect_ || list_ || check_ || opts_.compdb || grouped) return false;
+        if (te.jobs.empty() || !te.creating.empty() || !tools.empty() || !programs.empty() || !te.tools.empty()) return false;
+        return std::all_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return instanceKind(j.kind) && !createsJobs(j); });
+    }
+
+    // What a variable of the client's environment is now, as a read's
+    // answer: as declareJobs and the executor give a job its value.
+    ident::Digest variableNow(const std::string& name) const {
+        if (opts_.environment) {
+            for (const auto& [k, v] : *opts_.environment) {
+                if (k == name) return ident::HashBytes(v);
+            }
+            return NoAnswer;
+        }
+        auto [v, set] = os::LookupEnv(name);
+        return set ? ident::HashBytes(v.str()) : NoAnswer;
+    }
+    static constexpr const char* saltOption = "--salt";
+
+    // The record of a task instance whose kept evaluation is used, if what
+    // it says computing its jobs' fingerprints read is what is read now,
+    // and the local cache has each job's artifact (rules 3, 4 and 6):
+    // found without declaring or looking up a job. Says which, or what
+    // differs, at the debug level (rule 12). The task instance's jobs are
+    // traced from here on either way, for the record this build keeps.
+    std::shared_ptr<const InstanceFingerprints> instanceFingerprints(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te,
+                                                                     const std::optional<ident::Digest>& evaluation) {
+        const keep::Store* store = keptStore();
+        InstanceKept kept;
+        kept.evaluation = evaluation;
+        for (const auto& j : te.jobs) kept.ids.push_back(j.id);
+        std::shared_ptr<const InstanceFingerprints> used;
+        std::string why;
+        if (!evaluation || !store) {
+            // Evaluated in this build: its jobs are looked up, and nothing
+            // is said (rule 12).
+        } else if (opts_.force) {
+            why = "of --force";
+        } else if (auto records = ReadInstanceFingerprints(*store, name); !records) {
+            why = !os::Stat(InstanceFingerprintsFile(*store, name)).second ? "they can't be read" : "none are kept";
+        } else {
+            kept.records = std::move(*records);
+            kept.records_read = true;
+            auto it = std::find_if(kept.records.begin(), kept.records.end(), [&](const InstanceFingerprints& f) { return f.evaluation == *evaluation; });
+            if (it == kept.records.end()) {
+                why = "none are kept of its kept evaluation";
+            } else if (auto differs = instanceRecordDiffers(*it, cfg, te)) {
+                why = *differs;
+            } else {
+                // The most recently used now (rule 11).
+                if (it != kept.records.begin()) {
+                    std::rotate(kept.records.begin(), it, it + 1);
+                    WriteInstanceFingerprints(*store, name, kept.records);
+                }
+                used = std::make_shared<const InstanceFingerprints>(kept.records.front());
+            }
+        }
+        kept.used = used;
+        {
+            std::lock_guard lock(instanceKeptMu_);
+            if (used && checkKept_) {
+                for (const auto& j : used->jobs) instanceExpected_[j.id] = j.fingerprint;
+            }
+            instanceKept_.insert_or_assign(name, std::move(kept));
+        }
+        if (used) {
+            // Its artifacts and include records are used (rule 8).
+            if (!checkKept_) executor_->UseInstanceFingerprints(*used);
+            if (opts_.verbosity >= 2) jobEmit(2, std::format("kept: {}: its kept fingerprints are used\n", name));
+        } else if (!why.empty() && opts_.verbosity >= 2) {
+            jobEmit(2, std::format("kept: {}: its kept fingerprints aren't used because {}\n", name, why));
+        }
+        return used;
+    }
+
+    // What of a record isn't what is read now, for the debug output: the
+    // first of its options, variables, toolchain, system libraries, files,
+    // lists of candidate headers and other task instances' jobs, and then
+    // a job whose artifact the local cache doesn't have (rule 6).
+    std::optional<std::string> instanceRecordDiffers(const InstanceFingerprints& rec, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+        if (rec.jobs.size() != te.jobs.size()) return "they can't be read";
+        for (std::size_t k = 0; k < rec.jobs.size(); ++k) {
+            if (rec.jobs[k].id != te.jobs[k].id) return "they can't be read";
+        }
+        std::map<std::string, ident::Digest> producers;
+        for (const KeptRead& r : rec.reads) {
+            if (r.kind == KeptRead::Kind::option) {
+                if (r.what != saltOption || r.answer != ident::HashBytes(opts_.salt)) return std::format("the option {} changed", r.what);
+            } else if (r.kind == KeptRead::Kind::variable) {
+                if (variableNow(r.what) != r.answer) return std::format("the variable {} changed", r.what);
+            } else if (r.kind == KeptRead::Kind::producer) {
+                producers.emplace(r.what.substr(r.what.find('\n') + 1), r.answer);
+            }
+        }
+        if (auto changed = executor_->ReadsChanged(rec.reads, cfg)) return changed;
+        // Its lists of candidate headers, with the fingerprints the jobs
+        // that generate some of them had, which are checked next.
+        for (std::size_t k = 0; k < rec.jobs.size(); ++k) {
+            if (!rec.jobs[k].candidates) continue;
+            auto now = executor_->CandidatesContent(te.jobs[k], producers);
+            if (!now || *now != *rec.jobs[k].candidates) return "a list of candidate headers changed";
+        }
+        // The jobs of other task instances that its jobs read (rule 4).
+        {
+            std::lock_guard lock(instanceKeptMu_);
+            for (const KeptRead& r : rec.reads) {
+                if (r.kind != KeptRead::Kind::producer) continue;
+                const std::size_t nl = r.what.find('\n');
+                const std::string other = r.what.substr(0, nl), id = r.what.substr(nl + 1);
+                auto it = instanceKept_.find(other);
+                if (it == instanceKept_.end() || !it->second.used) return std::format("the task instance \"{}\" doesn't use its own", other);
+                const auto& jobs = it->second.used->jobs;
+                auto j = std::find_if(jobs.begin(), jobs.end(), [&](const InstanceJobFingerprint& f) { return f.id == id; });
+                if (j == jobs.end() || j->fingerprint != r.answer) return std::format("the task instance \"{}\" has other fingerprints", other);
+            }
+        }
+        for (const auto& j : rec.jobs) {
+            if (!cache_->Contains(ident::Hex(j.fingerprint))) return std::format("the artifact of its job {} isn't in the local cache", j.name);
+        }
+        return std::nullopt;
+    }
+
+    // Whether the lookups of a task instance's jobs are traced for its
+    // record: not those of one that uses its kept fingerprints, whose jobs
+    // aren't looked up, unless the check looks them up (rule 13).
+    bool instanceTraced(const std::string& name) {
+        if (name.empty() || opts_.force) return false;
+        std::lock_guard lock(instanceKeptMu_);
+        return instanceKept_.contains(name);
+    }
+    // What the lookup of a job read: the executor's trace, the build's
+    // --salt, and the fingerprints of the jobs of other task instances it
+    // was given (rule 2 c).
+    void instanceRead(const RunRequest& req, const std::string& id, ReadTrace trace) {
+        std::vector<KeptRead> producers;
+        if (!req.producers.empty()) {
+            std::lock_guard lock(mu_);
+            for (const auto& [p, fp] : req.producers) {
+                auto d = declared_.find(p);
+                if (d == declared_.end()) {
+                    trace.Unsupported("a job that isn't declared");
+                    continue;
+                }
+                if (d->second.instance != req.instance) producers.push_back(KeptRead{KeptRead::Kind::producer, d->second.instance + "\n" + p, fp});
+            }
+        }
+        if (!req.taint.empty()) trace.Unsupported("--force");
+        std::lock_guard lock(instanceKeptMu_);
+        auto it = instanceKept_.find(req.instance);
+        if (it == instanceKept_.end()) return;
+        InstanceKept& kept = it->second;
+        if (!trace.unsupported.empty() && kept.unsupported.empty()) kept.unsupported = trace.unsupported;
+        auto add = [&](KeptRead r) {
+            // One answer for each read in a build: a file that changed
+            // while it ran has none.
+            auto at = std::find_if(kept.reads.begin(), kept.reads.end(), [&](const KeptRead& o) { return o.kind == r.kind && o.what == r.what; });
+            if (at != kept.reads.end() && at->answer != r.answer && kept.unsupported.empty()) kept.unsupported = "an answer that changed during the build";
+            kept.reads.insert(std::move(r));
+        };
+        add(KeptRead{KeptRead::Kind::option, saltOption, ident::HashBytes(req.salt)});
+        for (auto& r : trace.reads) add(std::move(r));
+        for (auto& r : producers) add(std::move(r));
+        if (trace.candidates) kept.candidates[id] = *trace.candidates;
+    }
+
+    // JOLT_CHECK_KEPT=1: the error of a job whose fingerprint isn't the one
+    // its task instance's kept fingerprints have for it (rule 13).
+    JobError instanceFingerprintDiffers(const std::string& id, const std::string& job, const ident::Digest& fingerprint) {
+        if (!checkKept_) return std::nullopt;
+        std::lock_guard lock(instanceKeptMu_);
+        auto it = instanceExpected_.find(id);
+        if (it == instanceExpected_.end() || it->second == fingerprint) return std::nullopt;
+        return std::format("{}: JOLT_CHECK_KEPT: its task instance's kept fingerprint {} isn't its fingerprint {}", job, ident::Hex(it->second),
+                           ident::Hex(fingerprint));
+    }
+
+    // Keeps the fingerprints of each task instance whose jobs' fingerprints
+    // this build all found, and whose artifacts the local cache has, with
+    // the record of what computing them read (rule 1): at the end of the
+    // build, once the kept evaluations are written. Not those of a forced
+    // build, nor of a task instance that used its own.
+    void keepInstanceFingerprints() {
+        if (!keptWrite_ || !executor_ || !cache_ || opts_.force) return;
+        const keep::Store* store = keptStore();
+        if (!store) return;
+        std::vector<std::pair<std::string, InstanceKept>> all;
+        {
+            std::lock_guard lock(instanceKeptMu_);
+            for (auto& [name, kept] : instanceKept_) {
+                // The kept evaluation this build wrote, or the one it read.
+                if (auto it = instanceEvaluations_.find(name); it != instanceEvaluations_.end()) kept.evaluation = it->second;
+                if ((kept.used && !checkKept_) || !kept.evaluation || !kept.unsupported.empty()) continue;
+                all.emplace_back(name, std::move(kept));
+            }
+            instanceKept_.clear();
+            instanceEvaluations_.clear();
+        }
+        for (auto& [name, kept] : all) {
+            InstanceFingerprints rec;
+            rec.evaluation = *kept.evaluation;
+            rec.reads.assign(kept.reads.begin(), kept.reads.end());
+            bool whole = true;
+            {
+                std::lock_guard lock(mu_);
+                std::lock_guard known(*fpsMu_);
+                // Jobs it has that its evaluation didn't declare aren't in
+                // the record: it has none then.
+                if (auto of = declaredOf_.find(name); of == declaredOf_.end() || of->second.size() != kept.ids.size()) whole = false;
+                for (const auto& id : kept.ids) {
+                    if (!whole) break;
+                    auto d = declared_.find(id);
+                    auto fp = fps_->find(id);
+                    if (d == declared_.end() || fp == fps_->end() || !d->second.job || d->second.instance != name) {
+                        whole = false;
+                        break;
+                    }
+                    InstanceJobFingerprint j;
+                    j.id = id;
+                    j.name = d->second.req.name;
+                    j.fingerprint = fp->second;
+                    if (auto c = kept.candidates.find(id); c != kept.candidates.end()) j.candidates = c->second;
+                    // A compile with candidate headers that no lookup of
+                    // this build counted has no record.
+                    if (d->second.job->kind == "cxx.compile" && d->second.job->inputs.size() > 1 && !j.candidates) whole = false;
+                    rec.jobs.push_back(std::move(j));
+                }
+            }
+            if (!whole) continue;
+            for (auto& j : rec.jobs) {
+                if (!cache_->Contains(ident::Hex(j.fingerprint))) {
+                    whole = false;
+                    break;
+                }
+                if (j.candidates) j.record = executor_->KeptRecordOf(name, j.name, j.fingerprint);
+            }
+            if (!whole) continue;
+            if (!kept.records_read) {
+                if (auto records = ReadInstanceFingerprints(*store, name)) kept.records = std::move(*records);
+            }
+            std::erase_if(kept.records, [&](const InstanceFingerprints& f) { return f.evaluation == rec.evaluation; });
+            kept.records.insert(kept.records.begin(), std::move(rec));
+            if (kept.records.size() > MostInstanceFingerprints) kept.records.resize(MostInstanceFingerprints);
+            WriteInstanceFingerprints(*store, name, kept.records);
+        }
+    }
+
     // Waits for the kept evaluations being written, and counts what was
     // written in the local cache's size, which may evict (rule 8).
     void finishKept() {
         if (executor_) executor_->FinishKeptFingerprints();  // IDENT-004
         keptWrites_.Wait();
+        keepInstanceFingerprints();  // IDENT-005
         if (!keptStore_ || !cache_) return;
         const std::uint64_t written = keptStore_->Written();
         const std::uint64_t counted = keptCounted_.exchange(written);
@@ -11946,6 +12261,9 @@ private:
         // theirs only if each of them can.
         std::optional<Evaluated> keptEv;
         std::string evaluatedWhy;
+        // Which kept evaluation it is, for its kept fingerprints (IDENT-005
+        // rule 2 a).
+        std::optional<ident::Digest> keptIs;
         const keep::Store* store = keptWrite_ ? keptStore() : nullptr;
         if (keptWrite_) {
             std::vector<std::pair<std::string, bool>> depEntries;
@@ -11979,6 +12297,7 @@ private:
                 if (!r.ok || r.at != bytes->size() || !kept.evaluation) evaluatedWhy = "its kept evaluation can't be read";
                 else if (auto bad = keptInvalid(ctx, cfg, self, disk, lookups, kept)) evaluatedWhy = *bad;
                 else ok = true;
+                if (ok && !group) keptIs = keptEvaluationId(*keptKey, *bytes);
             }
             if (group) {
                 auto all = groupKeptVerdict(*group, name, ok);
@@ -12068,6 +12387,7 @@ private:
                     keep::Put(w, *kept);
                     store->Write(name, key, w.out);
                     store->Write(itemsName(name), ident::Digest{}, keep::Encode(of));
+                    instanceEvaluationKept(name, keptEvaluationId(key, w.out));  // IDENT-005
                     keptWrites_.Done();
                 });
             }
@@ -12232,8 +12552,18 @@ private:
             std::lock_guard lock(mu_);
             instances_.at(name).for_each = std::move(fe);
         }
+        // Whether it uses its kept fingerprints (IDENT-005), found before
+        // its jobs are declared.
+        std::shared_ptr<const InstanceFingerprints> keptFingerprints;
+        if (opts_.run_jobs && instanceFingerprintsAllowed(te, tools, programs, group != nullptr)) {
+            keptFingerprints = instanceFingerprints(name, cfg, te, keptIs);
+        }
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
+        // Its jobs have their kept fingerprints before one is looked up.
+        if (keptFingerprints && !checkKept_) {
+            for (const auto& j : keptFingerprints->jobs) recordFingerprint(j.id, j.fingerprint);
+        }
         if (opts_.run_jobs) declareGoCaches(name, cfg, te, taskToolchain);  // GO-001 rule 9, once its jobs are declared
         if (group) {
             // With task instances that require it back: once the jobs of
