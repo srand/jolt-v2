@@ -1195,3 +1195,105 @@ All of it implementation; none needs a requirement change.
 - Candidate lists check each of a task's candidates against the index's
   snapshot (`SnapshotFile`, 1.3 CPU-s, memory latency in a hash table of
   80,000 paths).
+
+## A build that changes nothing: kept lists and maps by their pieces (2026-12-24)
+
+Since O1 a build keeps each task instance's evaluation (ENGINE-020) and
+each compile's fingerprint (IDENT-004) in the local cache. This section
+measures a build of the full reference workspace that changes nothing and
+uses both, before and after the branch `list-pieces`. Before: master
+125e0e33 (`jolt-125e0e33`). After: the branch's head (`jolt-pieces7`).
+CPUs 0-7 (`taskset`), under the build lock in a 10 GB scope, the
+workspace and cache of `~/.cache/jolt-refws/o1/full`. Kept evaluations
+belong to one client build, so each binary's first build evaluates
+(7-8 s): two warm-up builds before each series, the binaries alternating.
+In the series that alternated the branch's binaries about one build in
+five took 0.5 to 1 s longer with no more CPU time of its own; 40 builds in
+a row with one binary show none. Not looked into: probably the kept
+records that the binary's first, evaluating build is still writing in the
+background.
+
+| | master 125e0e33 | list-pieces | |
+| --- | --- | --- | --- |
+| wall | 2.35-2.90 s (16 runs, median 2.63) | 1.18-1.50 s (40 runs in a row, median 1.30) | -51% |
+| user + sys CPU | 9.4-10.5 s + 2.8-3.1 s | 4.2-4.7 s + 2.1-2.5 s | -47% |
+| peak RSS | 3,390 MiB | 1,710 MiB | -50% |
+
+### What changed (no requirement changed)
+
+A task instance's kept record holds its long lists (candidate headers,
+include directories, arguments) and maps (where its dependencies' files
+are staged) as what each adds to another's (ADR-0025). Reading a record
+used to make every one of them a vector or a map again: 6.46 million
+values in 13,600 lists at full scale, of which 0.79 million are a list's
+own and the rest runs of another list's (42,265 runs, 895 of them a whole
+list). Now:
+
+1. A list read from kept data stays its pieces (`dsl::LazyVector`,
+   `keep::KeptList`) until something reads it as a vector, and a map
+   (`engine::LazyMap`, `keep::KeptMap`) until something reads it as a map.
+   A record that holds one writes it again by its hash.
+2. The hash of a list of candidate headers (IDENT-004 rule 2) is computed
+   from the pieces: every candidate of the build gets a number once
+   (`Executor::CandidateElements`), a list's numbers are its base's ranges
+   and its own values', and the list's hash covers each header's producer,
+   path and content in order, as before. The hash is the one a made list
+   gives (`JOLT_CHECK_KEPT=1` compares fingerprints).
+3. What a job's declaration looks for in its inputs, the generated files
+   among thousands of workspace headers, comes from a summary each list
+   makes once from its pieces (`LazyVector::Others`).
+4. Whether a kept map has files of a producer, and whether it has a key,
+   is answered from the maps of its chain (`KeptMap::MayHaveGroup`,
+   `KeptMap::Has`) without making it.
+5. A lookup's walk over the jobs it depends on, which fetches their
+   fingerprints ahead, leaves the jobs that another lookup's walk has
+   claimed (`Session::prefetching_`): each of 166 lookups used to walk
+   every job below it under the session's lock.
+6. An Encoder's tags and strings of up to 32 bytes go into the hasher's
+   buffer with moves of fixed sizes instead of a call of memcpy each
+   (`Hasher::UpdateTag`): a compile's key encodes some 800 short values.
+7. go++ keeps a semaphore's waiters by address (go++ 2a002f7): closing a
+   file, which releases a semaphore nothing waits for, walked past every
+   fiber waiting for a mutex of the same bucket of the semaphore table.
+
+By step, typical wall and peak RSS: master 2.6 s, 3,390 MiB; 1 to 3 and 5,
+1.4 s, 2,220 MiB; with 4 and 6, 1.35 s, 1,710 MiB; with 7, 1.2 to 1.3 s.
+
+### Faults of go++ found by the repeated builds
+
+Repeating the build hundreds of times showed two faults of go++, both
+fixed there with tests (go++ 1802e59 and d6d6275, in master 125e0e33):
+about 1 build in 18 panicked with `std::system_error: No such file or
+directory` (a fiber resumed by another thread wrote its errno into the
+errno of the thread it had left, under a futex wait that had just
+returned EAGAIN), and about 1 in 50 to 100 hung (more io_uring calls
+completed on a ring than its completion queue holds; the kernel keeps the
+rest aside until asked for them, and nothing asked). After the fixes, 200
+builds in a row succeeded.
+
+### What is left
+
+`perf record -F 1999 -g` of one build of the branch before steps 4's
+`Has`, 6 and 7: 8.2 CPU-s in 1.2 s, 5 to 8 of 8 CPUs busy throughout, so
+less work is the only way down.
+
+| Share of CPU | |
+| --- | --- |
+| 39% | instantiation: reading the kept records (17%, of which 11% the declared jobs and 10% reading 15,000 small files of lists and maps), declaring the jobs (10%), checking globs (3%) |
+| 27% | the compiles' kept fingerprint keys, job by job (IDENT-004 rule 2): encoding each compile's influences (8%), its toolchain, inputs and cache checks |
+| 5% | the candidate lists' hashes |
+| 4% | closing files: go++'s semaphore table walked past the fibers waiting for one mutex (step 7) |
+| 6% | listing directories and lstat of each entry, for the workspace's files |
+| 34% | of all samples are in the kernel: page faults on fresh memory (6%), stat (5%), io_uring submissions (3%) |
+
+musl's memcpy and memcmp take 14% and 6% of that CPU time between them
+(a byte loop up to alignment and rep movsq; a byte loop): a client linked
+with an experimental memcpy, memmove and memcmp of fixed-size moves and
+SSE2 (branch `exp-memfast`, not merged, no decision recorded) took 1.05
+to 1.19 s with 3.4-3.7 s of user CPU against 4.2-4.7 s.
+
+The next step of size is to keep the fingerprints of a whole task instance
+under one key, so that a task instance nothing of which changed declares
+no job and looks none up: that takes most of the first two rows. It needs
+IDENT-004 reworded, and every machine read of the fingerprint code
+recorded and replayed (about 12 kinds, some of them made inline).
