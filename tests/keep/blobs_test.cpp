@@ -359,6 +359,63 @@ TEST(ENGINE020, Blobs_AMapIsReadAsItIsKeptAndMadeWhenRead) {
     (void)gopp::os::RemoveAll(cache);
 }
 
+// Whether a kept map has a key is found in what each map of its chain adds
+// and removes, the nearest first: the answer is the made map's, and no map
+// is made for it.
+TEST(ENGINE020, Blobs_AKeptMapSaysWhetherItHasAKeyWithoutBeingMade) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    std::vector<std::shared_ptr<const keep::MapStorage>> maps;
+    std::vector<ident::Digest> digests;
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        for (int k = 0; k < 12; ++k) {
+            keep::MapStorage m = k > 0 ? *maps.back() : keep::MapStorage{};
+            for (int f = 0; f < 50; ++f) m["lib" + std::to_string(k) + "\ninclude/h" + std::to_string(f) + ".h"] = "linux/lib" + std::to_string(k);
+            // Each also drops a key of the one before, changes the value
+            // of another, and puts back a key that one dropped.
+            if (k > 0) {
+                m.erase("lib" + std::to_string(k - 1) + "\ninclude/h0.h");
+                m["lib" + std::to_string(k - 1) + "\ninclude/h1.h"] = "elsewhere";
+            }
+            if (k == 8) m["lib3\ninclude/h0.h"] = "back";
+            auto map = std::make_shared<const keep::MapStorage>(std::move(m));
+            auto d = blobs.Keep(map, k > 0 ? std::vector{maps.back()} : std::vector<std::shared_ptr<const keep::MapStorage>>{});
+            ASSERT_TRUE(d);
+            maps.push_back(map);
+            digests.push_back(*d);
+        }
+    }
+    using Staged = engine::SharedMap<std::string, std::string>;
+    keep::BlobStore blobs(&store, nullptr);
+    for (int k : {11, 8, 5, 1, 0}) {
+        Staged kept = blobs.LazyMap(digests[k]);
+        ASSERT_TRUE(kept.HasStorage());
+        const keep::MapStorage& made = *maps[k];
+        std::vector<std::string> keys{"", "lib", "lib0", "lib0\n", "lib12\ninclude/h0.h", "lib3\ninclude/h50.h"};
+        for (int of = 0; of < 12; ++of) {
+            for (int f : {0, 1, 2, 49}) keys.push_back("lib" + std::to_string(of) + "\ninclude/h" + std::to_string(f) + ".h");
+        }
+        for (const auto& key : keys) EXPECT_EQ(kept.contains(key), made.contains(key)) << k << " " << key;
+        // The first maps are kept whole (the second shares less than half
+        // of its entries with the first), and are maps from the start.
+        if (k >= 5) {
+            ASSERT_NE(kept.Kept(), nullptr);
+            EXPECT_FALSE(kept.Kept()->Made()) << k;
+        }
+    }
+    // One below it that is made answers for the rest of the chain.
+    Staged mid = blobs.LazyMap(digests[5]);
+    EXPECT_EQ(mid.size(), maps[5]->size());
+    Staged top = blobs.LazyMap(digests[11]);
+    for (const auto& [key, value] : *maps[11]) EXPECT_TRUE(top.contains(key)) << key;
+    EXPECT_FALSE(top.contains("lib4\ninclude/h0.h"));
+    EXPECT_TRUE(top.contains("lib3\ninclude/h0.h"));
+    EXPECT_FALSE(top.Kept()->Made());
+    EXPECT_EQ(top.Map(), *maps[11]);
+    (void)gopp::os::RemoveAll(cache);
+}
+
 TEST(ENGINE020, Blobs_ARecordRefersToItsBigStorageByHash) {
     const std::string cache = tempDir();
     keep::Store store(cache, "/ws", ident::HashBytes("build"));

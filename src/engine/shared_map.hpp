@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace jolt::engine {
@@ -45,6 +46,9 @@ public:
     // of the files of one producer do (StagedKey): answered without
     // making the map, by one that can.
     virtual bool MayHaveGroup(const K&) const { return true; }
+    // Whether it has the key, as the made map would say: answered without
+    // making the map, by one that can.
+    virtual std::optional<bool> Has(const K&) const { return std::nullopt; }
 
 protected:
     // Puts its entries into the map. Called once.
@@ -80,7 +84,13 @@ public:
     const_iterator end() const { return get().end(); }
     const_iterator find(const K& k) const { return get().find(k); }
     const_iterator lower_bound(const K& k) const { return get().lower_bound(k); }
-    bool contains(const K& k) const { return get().contains(k); }
+    // A lazy map that isn't made yet and can tell without isn't made for it.
+    bool contains(const K& k) const {
+        if (const auto* kept = Kept(); kept && !kept->Made()) {
+            if (auto has = kept->Has(k)) return *has;
+        }
+        return get().contains(k);
+    }
     size_type count(const K& k) const { return get().count(k); }
     const V& at(const K& k) const { return get().at(k); }
     size_type size() const { return get().size(); }

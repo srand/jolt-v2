@@ -12,6 +12,8 @@
 
 #include <gopp/sync.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -93,6 +95,7 @@ public:
 
     const std::array<unsigned char, 32>* Digest() const override { return &digest_; }
     bool MayHaveGroup(const std::string& group) const override;
+    std::optional<bool> Has(const std::string& key) const override;
     // The entries, made if they aren't.
     const MapStorage& Items() const;
     // The map that holds them, made: the storage it was made around, or
@@ -115,6 +118,20 @@ private:
     mutable std::atomic<bool> groupsMade_{false};
     mutable gopp::sync::Mutex groupsMu_;
     mutable std::vector<std::size_t> groups_;
+    // Where each key that it adds or removes is in its delta, by the key's
+    // hash, sorted: Has looks a key up in what each map of the chain adds
+    // and removes, the nearest first, without making any. Made when first
+    // asked for.
+    struct Indexed {
+        std::size_t hash = 0;
+        std::uint32_t at = 0;
+        bool removed = false;
+        bool operator<(const Indexed& o) const { return hash < o.hash; }
+    };
+    void makeIndex() const;
+    mutable std::atomic<bool> indexMade_{false};
+    mutable gopp::sync::Mutex indexMu_;
+    mutable std::vector<Indexed> index_;
 };
 
 // The storage kept apart, for one session: found by its hash, read once,

@@ -135,6 +135,28 @@ TEST(BLAKE3, AnySplitOfUpdatesGivesTheSameDigest) {
     }
 }
 
+TEST(BLAKE3, ShortUpdatesAndTagsGiveTheDigestOfTheirBytes) {
+    // Updates of up to 32 bytes and an Encoder's tags are written with
+    // moves of fixed sizes: every size, at every place in the buffer and
+    // across its end, gives the BLAKE3 of the same bytes (IDENT-001).
+    const std::string s = vectorInput(4096);
+    for (std::size_t lead : {0u, 1u, 7u, 16370u, 16376u, 16384u}) {
+        Hasher h;
+        std::string all(lead, 'x');
+        h.Update(all);
+        for (std::size_t n = 0; n <= 40; ++n) {
+            const std::string_view piece = std::string_view(s).substr(n * 41, n);
+            h.Update(piece);
+            all += piece;
+            const std::uint64_t number = 0x0102030405060708ull * (n + 1);
+            h.UpdateTag(static_cast<char>('a' + n % 26), number);
+            all += static_cast<char>('a' + n % 26);
+            for (int k = 0; k < 8; ++k) all += static_cast<char>((number >> (8 * k)) & 0xff);
+        }
+        EXPECT_EQ(Hex(h.Final()), Hex(HashBytes(all))) << lead;
+    }
+}
+
 TEST(IDENT001, EncodingIsUnambiguous) {
     auto enc = [](auto f) {
         Hasher h;

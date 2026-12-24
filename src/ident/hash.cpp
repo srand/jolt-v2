@@ -35,10 +35,59 @@ struct Hasher::Impl {
 Hasher::Hasher() : impl_(new Impl) { blake3_hasher_init(&impl_->h); }
 Hasher::~Hasher() = default;
 
+namespace {
+
+// Copies n bytes, n at most 32, with moves of fixed sizes that may overlap:
+// a fingerprint is hashed from thousands of strings of a few bytes each,
+// for which a call of memcpy costs more than the copy.
+inline void copyShort(char* to, const char* from, std::size_t n) {
+    if (n > 16) {
+        char a[16], b[16];
+        std::memcpy(a, from, 16);
+        std::memcpy(b, from + n - 16, 16);
+        std::memcpy(to, a, 16);
+        std::memcpy(to + n - 16, b, 16);
+    } else if (n >= 8) {
+        std::uint64_t a, b;
+        std::memcpy(&a, from, 8);
+        std::memcpy(&b, from + n - 8, 8);
+        std::memcpy(to, &a, 8);
+        std::memcpy(to + n - 8, &b, 8);
+    } else if (n >= 4) {
+        std::uint32_t a, b;
+        std::memcpy(&a, from, 4);
+        std::memcpy(&b, from + n - 4, 4);
+        std::memcpy(to, &a, 4);
+        std::memcpy(to + n - 4, &b, 4);
+    } else if (n > 0) {
+        // One to three bytes: the first, the middle and the last.
+        const char a = from[0], b = from[n / 2], c = from[n - 1];
+        to[0] = a;
+        to[n / 2] = b;
+        to[n - 1] = c;
+    }
+}
+
+}  // namespace
+
+void Hasher::UpdateTag(char tag, std::uint64_t n) {
+    Impl& m = *impl_;
+    char buf[9];
+    buf[0] = tag;
+    for (int k = 0; k < 8; ++k) buf[1 + k] = static_cast<char>((n >> (8 * k)) & 0xff);
+    if (sizeof(m.buf) - m.n < sizeof(buf)) {
+        Update(std::string_view(buf, sizeof(buf)));
+        return;
+    }
+    std::memcpy(m.buf + m.n, buf, sizeof(buf));
+    m.n += sizeof(buf);
+}
+
 void Hasher::Update(std::string_view bytes) {
     Impl& m = *impl_;
     if (bytes.size() <= sizeof(m.buf) - m.n) {
-        std::memcpy(m.buf + m.n, bytes.data(), bytes.size());
+        if (bytes.size() <= 32) copyShort(m.buf + m.n, bytes.data(), bytes.size());
+        else std::memcpy(m.buf + m.n, bytes.data(), bytes.size());
         m.n += bytes.size();
         return;
     }
@@ -97,11 +146,7 @@ void tagBytes(char (&buf)[9], char t, std::uint64_t len) {
 
 }  // namespace
 
-void Encoder::tag(char t, std::uint64_t len) {
-    char buf[9];
-    tagBytes(buf, t, len);
-    h_.Update(std::string_view(buf, sizeof(buf)));
-}
+void Encoder::tag(char t, std::uint64_t len) { h_.UpdateTag(t, len); }
 
 void Encoder::Encoded(std::string_view bytes) { h_.Update(bytes); }
 

@@ -1,7 +1,9 @@
 #include "keep/blobs.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <string_view>
 #include <mutex>
 #include <unordered_map>
@@ -171,6 +173,40 @@ bool KeptMap::MayHaveGroup(const std::string& group) const {
         for (std::size_t i = below.size(); i-- > 0;) below[i]->makeGroups();
     }
     return std::binary_search(groups_.begin(), groups_.end(), std::hash<std::string_view>()(group));
+}
+
+void KeptMap::makeIndex() const {
+    std::lock_guard lock(indexMu_);
+    if (indexMade_.load(std::memory_order_relaxed)) return;
+    index_.reserve(delta_.added.size() + delta_.removed.size());
+    for (std::size_t i = 0; i < delta_.added.size(); ++i) {
+        index_.push_back(Indexed{std::hash<std::string_view>()(delta_.added[i].first), static_cast<std::uint32_t>(i), false});
+    }
+    for (std::size_t i = 0; i < delta_.removed.size(); ++i) {
+        index_.push_back(Indexed{std::hash<std::string_view>()(delta_.removed[i]), static_cast<std::uint32_t>(i), true});
+    }
+    std::sort(index_.begin(), index_.end());
+    indexMade_.store(true, std::memory_order_release);
+}
+
+// As Apply makes the map: a key that a map adds is there whatever the maps
+// below it say, one that it removes and doesn't add isn't, and any other is
+// there if it is in the map below.
+std::optional<bool> KeptMap::Has(const std::string& key) const {
+    const std::size_t hash = std::hash<std::string_view>()(key);
+    for (const KeptMap* m = this; m; m = m->base_.get()) {
+        if (m->held_) return m->held_->contains(key);
+        if (m->Made() || !m->base_) return static_cast<const MapStorage&>(*m).contains(key);
+        if (m->delta_.added.size() + m->delta_.removed.size() > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
+        if (!m->indexMade_.load(std::memory_order_acquire)) m->makeIndex();
+        bool removed = false;
+        for (auto it = std::lower_bound(m->index_.begin(), m->index_.end(), Indexed{hash, 0, false}); it != m->index_.end() && it->hash == hash; ++it) {
+            if (!it->removed && m->delta_.added[it->at].first == key) return true;
+            if (it->removed && m->delta_.removed[it->at] == key) removed = true;
+        }
+        if (removed) return false;
+    }
+    return false;
 }
 
 void KeptMap::Fill(MapStorage& into) const {

@@ -26,6 +26,9 @@ public:
     Hasher& operator=(const Hasher&) = delete;
 
     void Update(std::string_view bytes);
+    // Update with a byte and a number, its eight bytes from the least
+    // significant: what an Encoder writes before each value.
+    void UpdateTag(char tag, std::uint64_t n);
     Digest Final() const;
 
 private:
