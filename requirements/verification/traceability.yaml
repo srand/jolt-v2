@@ -641,6 +641,16 @@ requirements:
         ref: tests/acceptance/kept_fingerprint_test.cpp#KeptFingerprintTest.IDENT004
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.IDENT004_IncludeRecordsAreMarkedUsedWhileTheirFileIsTheSame
+  - id: IDENT-005
+    implementation:
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/instance_fingerprints_test.cpp#InstanceFingerprintsTest.IDENT005
+      - kind: unit
+        ref: tests/engine/instance_fingerprints_test.cpp#IDENT005.Records
   - id: ENGINE-002
     implementation:
       - src/engine/session.hpp

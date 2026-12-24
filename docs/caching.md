@@ -430,6 +430,56 @@ computed from the include records, and the build fails if the two differ,
 naming the job and both. Kept fingerprints stay on your machine, are never
 sent to workers or the shared cache, and go with `jolt clean`.
 
+#### A task's kept fingerprints
+
+A key for each compile still means work for each compile, and a big
+workspace has tens of thousands of them. So a build also keeps the
+fingerprints of all the jobs of a task together, once it has found every
+one of them, with a record of what finding them read on your machine:
+
+- which kept evaluation the jobs came from,
+- the content of each source and other input file,
+- one hash for each compile's candidate headers,
+- the toolchain and the system libraries,
+- the environment variables the task passes to its jobs, and `--salt`,
+- the fingerprints of the jobs of other tasks whose outputs its jobs read,
+  such as the library an executable links.
+
+The next build compares that record with the workspace and the machine
+when it reaches the task. If nothing differs, and the local cache still
+has the artifact of every job, each job gets its kept fingerprint and is a
+hit, without being looked up. If anything differs, the jobs are looked up
+one by one, as described above, and a new record is kept at the end of the
+build. Either way the fingerprints, and so the build's result, are the
+same: the record only says when computing them again would give the same
+answer.
+
+A task whose jobs read another task's output uses its kept fingerprints
+only if that other task uses its own in the same build: an executable's
+record is used when its libraries' records are. Change one source of a
+library, and the library and everything that links it are looked up job by
+job, while the tasks that don't depend on it use their records.
+
+Only a task whose jobs are all C++ compiles, archives and links has such a
+record for now, and not one that is in an included workspace, builds for
+an image, uses a host program or a tool, or has a system library found
+with pkg-config. A build with `--force`, `--evaluate` or `--remote` uses
+none. Up to 4 records are kept for a task, like kept evaluations.
+
+`jolt build -vv` says for each such task whether its kept fingerprints are
+used, and if not, the first thing that differs:
+
+```console
+$ jolt build -vv app
+kept: lib@linux-amd64-gcc: its kept fingerprints are used
+kept: app@linux-amd64-gcc: its kept fingerprints aren't used because the file app/main.cpp changed
+...
+```
+
+With `JOLT_CHECK_KEPT=1`, a task whose record would be used is looked up
+job by job anyway, and the build fails if a job's kept fingerprint isn't
+the one its lookup gives, naming the job and both.
+
 ## Forcing and salting
 
 Sometimes you want a job to run even though the cache holds its result,

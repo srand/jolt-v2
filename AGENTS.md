@@ -208,7 +208,13 @@ A build also keeps each compile's fingerprint there (IDENT-004), under a
 key of the compile's influences and one hash of its candidate headers'
 contents, and uses it in place of matching include records; the same
 variable computes the fingerprint anyway and fails the build when they
-differ. Run the suites of a change to fingerprints or lookups with it too.
+differ. A task instance whose jobs are all C++ compiles, archives and
+links also keeps their fingerprints together (IDENT-005), with a record of
+what their lookups read, and a later build gives its jobs those
+fingerprints without a lookup while the record matches; `-vv` says whether
+they are used, and the variable looks the jobs up anyway and fails the
+build when a fingerprint differs. Run the suites of a change to
+fingerprints or lookups with it too.
 
 The Windows port (docs/windows-port.md) cross-compiles with the new Jolt
 for the configuration `windows-amd64-gcc` (go++'s MinGW-w64 GCC 16, which
