@@ -459,13 +459,8 @@ rule gen.header {
     EXPECT_EQ(executed(r, ""), 0u) << printed;
     EXPECT_TRUE(uses("lib")) << printed;
     EXPECT_EQ(says("mixed"), "") << printed;
-    EXPECT_FALSE(uses("app")) << printed;
-    EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
-    // Its candidate headers are counted by one hash once the header a job
-    // generates is in the local cache: the record it has then names the job.
-    auto third = run({"app"});
-    ASSERT_EQ(third.exit_code, 0) << errors(third) << printed;
-    EXPECT_EQ(executed(third, ""), 0u) << printed;
+    // Its record is of the compile that ran once the header a job
+    // generates was there, and names that job.
     EXPECT_TRUE(usesNoneBecause("app", "\"" + instance("mixed") + "\" doesn't use its own")) << printed;
     EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
 }

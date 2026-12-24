@@ -11265,7 +11265,12 @@ private:
         // record, if they read what it doesn't name (rule 7).
         std::set<KeptRead> reads;
         std::map<std::string, ident::Digest> candidates;  // by job id
-        std::string unsupported;
+        // By job id, of the last time each was looked up or executed: the
+        // one its fingerprint is of. A compile that is looked up before
+        // the job that generates one of its candidate headers has run
+        // can't count them by one hash, and can once it runs itself.
+        std::map<std::string, std::string> unsupported;
+        bool changed = false;  // an answer changed during the build
         // The records the local cache had of it, the most recently used
         // first, and the one it uses, or would without the check.
         std::vector<InstanceFingerprints> records;
@@ -11455,12 +11460,15 @@ private:
         auto it = instanceKept_.find(req.instance);
         if (it == instanceKept_.end()) return;
         InstanceKept& kept = it->second;
-        if (!trace.unsupported.empty() && kept.unsupported.empty()) kept.unsupported = trace.unsupported;
+        if (trace.unsupported.empty()) kept.unsupported.erase(id);
+        else kept.unsupported.insert_or_assign(id, trace.unsupported);
         auto add = [&](KeptRead r) {
             // One answer for each read in a build: a file that changed
             // while it ran has none.
-            auto at = std::find_if(kept.reads.begin(), kept.reads.end(), [&](const KeptRead& o) { return o.kind == r.kind && o.what == r.what; });
-            if (at != kept.reads.end() && at->answer != r.answer && kept.unsupported.empty()) kept.unsupported = "an answer that changed during the build";
+            auto at = kept.reads.lower_bound(KeptRead{r.kind, r.what, NoAnswer});
+            for (; at != kept.reads.end() && at->kind == r.kind && at->what == r.what; ++at) {
+                if (at->answer != r.answer) kept.changed = true;
+            }
             kept.reads.insert(std::move(r));
         };
         add(KeptRead{KeptRead::Kind::option, saltOption, ident::HashBytes(req.salt)});
@@ -11495,7 +11503,7 @@ private:
             for (auto& [name, kept] : instanceKept_) {
                 // The kept evaluation this build wrote, or the one it read.
                 if (auto it = instanceEvaluations_.find(name); it != instanceEvaluations_.end()) kept.evaluation = it->second;
-                if ((kept.used && !checkKept_) || !kept.evaluation || !kept.unsupported.empty()) continue;
+                if ((kept.used && !checkKept_) || !kept.evaluation || !kept.unsupported.empty() || kept.changed) continue;
                 all.emplace_back(name, std::move(kept));
             }
             instanceKept_.clear();
