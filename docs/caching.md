@@ -467,8 +467,9 @@ the next build, if those directories still have the same digests, no
 header changed, and the build doesn't go through the headers again. Edit
 a file in one of the directories, and the tasks whose headers are there
 have their headers hashed again, once; the other tasks don't. A header
-that another task's job generates isn't in the workspace, so for it the
-build also checks that the local cache still has the artifact it is in.
+that another task's job generates isn't in the workspace but in that
+job's artifact, so the build also notes what the artifact held, and
+checks that the local cache's artifact still holds the same files.
 
 A task that uses its record doesn't prepare its jobs for running either.
 Preparing a job means working out what it reads, where each file goes in
