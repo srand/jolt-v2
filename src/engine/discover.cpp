@@ -9,6 +9,7 @@
 #include <cstring>
 #include <format>
 #include <memory>
+#include <tuple>
 #include <vector>
 
 namespace jolt::engine {
@@ -51,28 +52,34 @@ std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std:
     const std::string shown = rel.empty() ? std::string(".") : rel;
     auto [d, oerr] = os::Open(dir);
     if (oerr) return std::format("{}: can't read the directory: {}", shown, errText(oerr));
-    auto [list, rerr] = d->ReadDir(-1);
-    d->Close();
-    if (rerr) return std::format("{}: can't read the directory: {}", shown, errText(rerr));
+    // With an index, each entry itself, for its type, size, time and mode:
+    // relative to the open directory, which looks up one name and not the
+    // whole path again, and symbolic links are never followed. Without
+    // one, its type as the directory gives it.
     const bool index = static_cast<bool>(opts.on_listing);
+    std::vector<gopp::ptr<os::FileInfo>> infos;
+    std::vector<gopp::ptr<os::DirEntry>> list;
+    gopp::error rerr;
+    if (index) {
+        std::tie(infos, rerr) = d->Readdir(-1);  // without the entries removed since it was listed
+    } else {
+        std::tie(list, rerr) = d->ReadDir(-1);
+    }
+    d->Close();
+    if (rerr) {
+        if (const auto* pe = gopp::errors::As<gopp::fs::PathError>(rerr); pe && pe->Op.view() == "fstatat") {
+            return std::format("{}: can't read {}: {}", shown, filepath::Base(pe->Path).str(), errText(rerr));
+        }
+        return std::format("{}: can't read the directory: {}", shown, errText(rerr));
+    }
     std::vector<ident::IndexEntry>& entries = out.entries;
     std::vector<std::string>& subdirs = out.subdirs;
-    for (const auto& de : list) {
-        std::string name = de->Name().str();
+    const std::size_t count = index ? infos.size() : list.size();
+    for (std::size_t k = 0; k < count; ++k) {
+        gopp::ptr<os::FileInfo> fi = index ? infos[k] : nullptr;
+        std::string name = index ? fi->Name().str() : list[k]->Name().str();
         std::string path = filepath::Join(dir, name).str();
-        // The entry itself, for its type and, for the index, its size, time
-        // and mode: symbolic links are never followed.
-        gopp::ptr<os::FileInfo> fi;
-        os::FileMode type = de->Type();
-        if (index) {
-            auto [info, err] = de->Info();
-            if (err) {
-                if (gopp::errors::Is(err, gopp::syscall::ENOENT_)) continue;  // removed since it was listed
-                return std::format("{}: can't read {}: {}", shown, name, errText(err));
-            }
-            fi = info;
-            type = fi->Mode().Type();
-        }
+        const os::FileMode type = index ? fi->Mode().Type() : list[k]->Type();
         std::string child = rel.empty() ? name : rel + "/" + name;
         if (type.IsDir()) {
             // Hidden directories (and with them the output directory .jolt)
