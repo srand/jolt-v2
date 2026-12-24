@@ -86,6 +86,56 @@ config linux-amd64-gcc {
         RemoveAll(Dir(ws));
         if (!savedCheck.empty()) gopp::os::Setenv("JOLT_CHECK_KEPT", savedCheck);
     }
+    // A task "gen" whose job, of a rule of the workspace, copies gen.h.in
+    // to the header gen.h, which app requires and main.cpp includes
+    // (S09, S10); built, with the Background's tasks.
+    void withGen() {
+        HelperOnPath();  // host jolttest
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("build/rules/gen.rules", R"(host jolttest
+
+rule gen.header {
+  param file: path
+  use host.jolttest
+  job {
+    inputs  = [file]
+    outputs = ["gen.h"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/gen.h"]
+  }
+  provide headers += outputs(".h")
+}
+)");
+        write("gen/jolt.build", R"(task gen {
+  use rule.gen.header
+  gen.file = "gen.h.in"
+  export headers {
+    incpaths = ["."]
+  }
+}
+)");
+        write("gen/gen.h.in", "#define GEN 1\n");
+        write("app/jolt.build", R"(task app {
+  requires    = [lib, gen]
+  cxx.sources = ["main.cpp"]
+  use rule.cxx.executable
+}
+)");
+        write("app/main.cpp", "#include \"x.h\"\n#include \"gen.h\"\nint main() { return lib_a() - GEN; }\n");
+        auto first = run({"app"});
+        ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+        ASSERT_EQ(executed(first, "cxx.compile"), 3u) << printed;
+        ASSERT_TRUE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("app")))) << printed;
+        ASSERT_FALSE(IsRegular(jolt::engine::InstanceFingerprintsFile(store(), instance("gen")))) << printed;
+    }
     // The Background's build.
     void built() {
         auto first = run({"app"});
@@ -401,7 +451,7 @@ TEST_F(InstanceFingerprintsTest, IDENT005_TheCheckPassesABuildWhoseKeptFingerpri
 
 // Rule 7: a task instance with a job that isn't a C++ compile, archive or
 // link has no kept fingerprints, nor says anything of them; one that reads
-// its output uses none either (rule 4).
+// its output uses its own while its jobs' fingerprints are the same (rule 4).
 TEST_F(InstanceFingerprintsTest, IDENT005_ATaskInstanceWithAnotherKindOfJobHasNone) {
     JOLT_SKIP_LINUX_WORKSPACE();
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -460,8 +510,65 @@ rule gen.header {
     EXPECT_TRUE(uses("lib")) << printed;
     EXPECT_EQ(says("mixed"), "") << printed;
     // Its record is of the compile that ran once the header a job
-    // generates was there, and names that job.
-    EXPECT_TRUE(usesNoneBecause("app", "\"" + instance("mixed") + "\" doesn't use its own")) << printed;
+    // generates was there, and names that job and the archive: their
+    // fingerprints are computed for it, by their lookups (rule 4).
+    EXPECT_TRUE(uses("app")) << printed;
+    EXPECT_EQ(lookedUp("app"), 0u) << printed;
+    EXPECT_GT(lookedUp("mixed"), 0u) << printed;
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S09_AJobOfAnotherKindWithTheSameFingerprintLeavesItsReadersTheirs) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    withGen();
+    if (HasFatalFailure()) return;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    EXPECT_EQ(says("gen"), "") << printed;
+    EXPECT_EQ(lookedUp("app"), 0u) << printed;
+    // The record names the job, with the fingerprint its lookup gives.
+    bool names = false;
+    for (const auto& read : record("app").reads) {
+        names = names || (read.kind == jolt::engine::KeptRead::Kind::producer && read.what.starts_with(instance("gen") + "\n"));
+    }
+    EXPECT_TRUE(names);
+}
+
+TEST_F(InstanceFingerprintsTest, IDENT005_S10_AChangedInputOfAJobOfAnotherKindSendsItsReadersBackToLookups) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    withGen();
+    if (HasFatalFailure()) return;
+    write("gen/gen.h.in", "#define GEN 1\n#define MORE 2\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, instance("gen")), 1u) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+    EXPECT_TRUE(uses("lib")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "of the task instance \"" + instance("gen") + "\" has another fingerprint")) << printed;
+    // And the build after it uses the record that one kept.
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(executed(again, ""), 0u) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+}
+
+// Rule 4: with JOLT_CHECK_KEPT=1 a task instance whose record names a job
+// of another kind is looked up, and its kept fingerprints are its jobs'.
+TEST_F(InstanceFingerprintsTest, IDENT005_TheCheckPassesATaskInstanceThatReadsAJobOfAnotherKind) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    withGen();
+    if (HasFatalFailure()) return;
+    gopp::os::Setenv("JOLT_CHECK_KEPT", "1");
+    auto r = run({"app"});
+    gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
     EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
 }
 

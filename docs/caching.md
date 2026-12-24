@@ -466,6 +466,13 @@ an image, uses a host program or a tool, or has a system library found
 with pkg-config. A build with `--force`, `--evaluate` or `--remote` uses
 none. Up to 4 records are kept for a task, like kept evaluations.
 
+A task that never has a record, such as the task that builds your
+toolchain or one that generates a header, doesn't stop the tasks that read
+its output from using theirs. Their check looks its jobs up, which a job
+that needed their output would do anyway, and compares the fingerprints
+with the ones in the record. Change an input of the generator, and the
+tasks that read what it generates are looked up job by job.
+
 `jolt build -vv` says for each such task whether its kept fingerprints are
 used, and if not, the first thing that differs:
 

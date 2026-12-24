@@ -11303,11 +11303,21 @@ private:
     // and links, in a build that looks its jobs up in the local cache; not
     // one of task instances that require each other, whose jobs are
     // declared together, nor one whose jobs run tools or programs.
+    //
+    // Nor one whose jobs' lookups read what a record doesn't hold yet: a
+    // job of an included workspace, an image, a host program, or what
+    // pkg-config answers on this machine. Which task instances these are
+    // is known from their evaluations, so that one that reads their
+    // outputs knows that they never use kept fingerprints (rule 4).
     bool instanceFingerprintsAllowed(const dsl::TaskEvaluation& te, const std::map<std::string, ToolFiles>& tools,
-                                     const std::map<std::string, ToolFiles>& programs, bool grouped) const {
+                                     const std::map<std::string, ToolFiles>& programs, bool grouped, const std::string& workspace,
+                                     const dsl::Config& cfg, bool pkgconfig) const {
         if (!keptWrite_ || !cache_ || !executor_ || remote_ || inspect_ || list_ || check_ || opts_.compdb || grouped) return false;
         if (te.jobs.empty() || !te.creating.empty() || !tools.empty() || !programs.empty() || !te.tools.empty()) return false;
-        return std::all_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return instanceKind(j.kind) && !createsJobs(j); });
+        if (!workspace.empty() || cfg.root || pkgconfig) return false;
+        return std::all_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) {
+            return instanceKind(j.kind) && !createsJobs(j) && j.hosts.empty() && j.system_programs.empty();
+        });
     }
 
     // What a variable of the client's environment is now, as a read's
@@ -11407,7 +11417,9 @@ private:
             auto now = executor_->CandidatesContent(te.jobs[k], producers);
             if (!now || *now != *rec.jobs[k].candidates) return "a list of candidate headers changed";
         }
-        // The jobs of other task instances that its jobs read (rule 4).
+        // The jobs of other task instances that its jobs read (rule 4):
+        // those of one that uses its kept fingerprints have them.
+        std::vector<std::pair<std::string, const KeptRead*>> others;  // of task instances that never have any
         {
             std::lock_guard lock(instanceKeptMu_);
             for (const KeptRead& r : rec.reads) {
@@ -11415,7 +11427,11 @@ private:
                 const std::size_t nl = r.what.find('\n');
                 const std::string other = r.what.substr(0, nl), id = r.what.substr(nl + 1);
                 auto it = instanceKept_.find(other);
-                if (it == instanceKept_.end() || !it->second.used) return std::format("the task instance \"{}\" doesn't use its own", other);
+                if (it == instanceKept_.end()) {
+                    others.emplace_back(other, &r);
+                    continue;
+                }
+                if (!it->second.used) return std::format("the task instance \"{}\" doesn't use its own", other);
                 const auto& jobs = it->second.used->jobs;
                 auto j = std::find_if(jobs.begin(), jobs.end(), [&](const InstanceJobFingerprint& f) { return f.id == id; });
                 if (j == jobs.end() || j->fingerprint != r.answer) return std::format("the task instance \"{}\" has other fingerprints", other);
@@ -11427,6 +11443,30 @@ private:
         for (const auto& j : rec.jobs) {
             const std::string fp = ident::Hex(j.fingerprint);
             if (!(checkKept_ ? cache_->Contains(fp) : cache_->Has(fp))) return std::format("the artifact of its job {} isn't in the local cache", j.name);
+        }
+        // The jobs of task instances that never have kept fingerprints
+        // (rule 7), such as one that builds the toolchain or generates a
+        // source: each one's fingerprint, computed as its lookup computes
+        // it, which waits for no job. Last, when everything of its own is
+        // the same and the local cache has its artifacts: no job of it
+        // could start before these fingerprints are known.
+        for (const auto& [other, r] : others) {
+            const std::string id = r->what.substr(r->what.find('\n') + 1);
+            std::string job;
+            {
+                std::lock_guard lock(mu_);
+                auto d = declared_.find(id);
+                if (d == declared_.end() || d->second.instance != other) {
+                    return std::format("the task instance \"{}\" no longer has a job it read the output of", other);
+                }
+                job = d->second.req.name;
+            }
+            prefetchFingerprints(id);
+            const Fingerprinted fp = fingerprintOf(id);
+            if (!fp.fingerprint) {
+                return std::format("the fingerprint of the job {} of the task instance \"{}\" isn't known before a job has run", job, other);
+            }
+            if (*fp.fingerprint != r->answer) return std::format("the job {} of the task instance \"{}\" has another fingerprint", job, other);
         }
         return std::nullopt;
     }
@@ -12567,7 +12607,8 @@ private:
         // Whether it uses its kept fingerprints (IDENT-005), found before
         // its jobs are declared.
         std::shared_ptr<const InstanceFingerprints> keptFingerprints;
-        if (opts_.run_jobs && instanceFingerprintsAllowed(te, tools, programs, group != nullptr)) {
+        if (opts_.run_jobs &&
+            instanceFingerprintsAllowed(te, tools, programs, group != nullptr, wsOf(def.file), cfg, !seenModules.empty() && !taskToolchain)) {
             keptFingerprints = instanceFingerprints(name, cfg, te, keptIs);
         }
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,

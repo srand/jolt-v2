@@ -3,7 +3,7 @@
   "title": "Use a task instance's kept fingerprints while what computing them read is unchanged",
   "type": "functional",
   "priority": "medium",
-  "status": "approved",
+  "status": "draft",
   "intent": "A developer who builds again after changing little waits less before the build's first command: a task instance whose kept evaluation is used, and none of whose jobs can have another fingerprint than in an earlier build, gets the fingerprints of all its jobs from what that build kept, without declaring or looking up each job (O1).",
   "preconditions": [
     "The task instance's kept evaluation is used (ENGINE-020).",
@@ -13,7 +13,7 @@
     "When a build has found the fingerprint of every job of a task instance whose evaluation is kept (ENGINE-020), by a lookup (ENGINE-004, IDENT-002, IDENT-004) or by executing it, the client keeps those fingerprints together in the local cache (CACHE-001), with a record of what computing them read (rule 2). A task instance one of whose jobs failed, was cancelled or was never looked up has no kept fingerprints of that build.",
     "The record holds everything that the fingerprints of the task instance's jobs count (IDENT-001, IDENT-002 rule 3) and that its kept evaluation doesn't hold: (a) which kept evaluation its jobs were declared from; (b) the content of each workspace file that one of its jobs reads as an input, and one hash for each list of candidate headers, of each header's path and content (IDENT-004 rule 2); (c) the fingerprint of each job of another task instance whose output one of its jobs reads, runs as a tool or as a toolchain's program, or has as its image; (d) the identity of each toolchain, host program and system library that the computation asked the machine for (DSL-011, DSL-015, DSL-018), and each answer of pkg-config it used; (e) each environment variable and each option of the command that the computation read, with its value.",
     "A later build uses the kept fingerprints of a task instance when the kept evaluation it uses is the one of the record and every other item of the record is the same now, which is checked without declaring or looking up its jobs: files and lists of candidate headers against the workspace index, the rest against their values in this build. Each job of the task instance then has its kept fingerprint and is a hit on the artifact the local cache has under it: no include record is read for it (IDENT-002 rule 8) and no key is computed for it (IDENT-004).",
-    "Item (c) is the same only when the other task instance uses its own kept fingerprints in this build and they are the ones of the record. The check waits for no job: a task instance that reads the output of a job of a task instance that doesn't use its kept fingerprints doesn't use its own either, and its jobs are declared and looked up as soon as they would be without kept fingerprints, so that those that don't read that output start no later (DIST-001).",
+    "Item (c) is the same when the other task instance uses its own kept fingerprints in this build and they are the ones of the record. For a job of a task instance that never has kept fingerprints (rule 7), such as one that builds the toolchain or generates a source, it is the same when the job's fingerprint in this build, which the check then computes as the job's lookup computes it (ENGINE-004, IDENT-001), is the one of the record. The check waits for no job: a task instance that reads the output of a job whose fingerprint isn't known before a job has run, or of a job of a task instance that has kept fingerprints and doesn't use them, doesn't use its own either, and its jobs are declared and looked up as IDENT-002 and IDENT-004 say. The check computes a fingerprint only once every other item of the record is the same and the local cache has every artifact (rule 6), so that no job of the task instance that could start without that fingerprint starts later (DIST-001).",
     "A kept fingerprint is the fingerprint that the lookup of the job would give in this build (IDENT-004 rule 5): a hit on it is a hit on an artifact of the same inputs (IDENT-INV-001, CACHE-INV-001). What a build that uses kept fingerprints prints and gives is what it would without them: the same jobs hit, the same summary, the same files of requested artifacts (ENGINE-004), and the same fingerprints for the jobs of the task instances that read its jobs' outputs.",
     "A task instance one of whose jobs has no artifact in the local cache under its kept fingerprint uses none of its kept fingerprints in that build, whether or not the shared cache has the artifact: its jobs are declared and looked up as IDENT-002 and IDENT-004 say.",
     "A task instance has kept fingerprints only if every one of its jobs is a C++ compile, archive or link (the primitives cxx.compile, cxx.archive and cxx.link, CXX-004) and computing their fingerprints read nothing that rule 2 doesn't name. Any other task instance is declared and looked up in every build, as is one that isn't kept (ENGINE-020 rule 5).",
@@ -37,7 +37,9 @@
     "IDENT-005-S05",
     "IDENT-005-S06",
     "IDENT-005-S07",
-    "IDENT-005-S08"
+    "IDENT-005-S08",
+    "IDENT-005-S09",
+    "IDENT-005-S10"
   ],
   "contracts": [],
   "decisions": [
@@ -52,5 +54,7 @@
     ],
     "notes": "Drafted 2026-12-24, not asked for by name: the user asked for the time before a cached build's first command to be as short as possible and for algorithmic changes at scale. Measured on the reference workspace of scripts/bench (2,000 recipes, 20,614 jobs) at 8703d00a, a build that changes nothing takes 1.15 s and 6.1 s of CPU time, of which about 57% is work for each job of task instances whose jobs all hit: reading their declared jobs from the kept evaluations (10%), declaring them (13%), their lookups (27%), adding them to the build and marking their artifacts used (7%). This requirement lets an unchanged task instance skip those. IDENT-004's first form (2026-12-22) kept fingerprints for a task instance under a hash of its declared jobs and was changed to a key for each job because a fingerprint also depends on what the machine answers while it is computed; this requirement records those answers and checks them, as ENGINE-020 does for an evaluation. An audit of the reads (2026-12-24) found about a dozen places they pass through: file identities, the workspace index, toolchains, host programs, system libraries and pkg-config, image roots, environment variables, the local cache's include records and the fingerprints of producing jobs. Approved 2026-12-24 with the recommended answers: C++ compiles, archives and links first, other kinds declared and looked up as before; the local cache only; with -vv one line for a task instance that uses its kept fingerprints and none for its jobs (IDENT-004 rule 10 reworded to lookups that are made); no performance scenario (measured and reported)."
   },
-  "open_questions": []
+  "open_questions": [
+    "Rule 4 as approved on 2026-12-24 said that item (c) is the same only when the other task instance uses its own kept fingerprints. With rule 7 that leaves every task instance that reads the output of a job of another kind without kept fingerprints: every C++ task of a workspace whose toolchain is built by a task (DSL-016), and every task that reads a generated header or source. Proposed: the check computes the fingerprint of such a job, as its lookup would, and compares it with the record's (the new second and last sentences of rule 4, scenarios S09 and S10). Approve the changed rule 4?"
+  ]
 }
