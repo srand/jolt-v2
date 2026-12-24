@@ -462,3 +462,89 @@ TEST(ENGINE020, Blobs_ARecordRefersToItsBigStorageByHash) {
     EXPECT_FALSE(reader.ok);
     (void)gopp::os::RemoveAll(cache);
 }
+
+TEST(ENGINE020, Blobs_AJobsCommandIsHeldAsWhatItIsOfTheOneBeforeIt) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    // The commands of a task instance's compiles: the same options, and
+    // each its source and its object file.
+    auto command = [](int k) {
+        keep::ListStorage run;
+        run.push_back(Value::String("g++"));
+        for (int i = 0; i < 60; ++i) run.push_back(Value::String("-Ilib" + std::to_string(i) + "/include"));
+        run.push_back(Value::String("-c"));
+        run.push_back(Value::Path("src/s" + std::to_string(k) + ".cpp"));
+        run.push_back(Value::String("-o"));
+        run.push_back(Value::String("out/s" + std::to_string(k) + ".o"));
+        return run;
+    };
+    struct Job {
+        [[=keep::beside]] dsl::CowVector<Value> run;
+        dsl::CowVector<Value> files;  // as any other list: kept apart
+    };
+    std::vector<Job> jobs(10);
+    for (int k = 0; k < 10; ++k) {
+        jobs[k].run = dsl::CowVector<Value>(command(k));
+        jobs[k].files = dsl::CowVector<Value>(joined({headers("lib", 40), headers("own" + std::to_string(k), 2)}));
+    }
+    auto written = [&](const std::vector<Job>& of) {
+        keep::BlobStore blobs(&store, nullptr);
+        keep::RecordBlobs record(&blobs);
+        keep::Writer w;
+        w.blobs = &record;
+        keep::Put(w, of);
+        return std::move(w.out);
+    };
+    const std::string bytes = written(jobs);
+    // The first command is kept apart, and no other: a build that reads
+    // the record reads one file for them, not ten.
+    auto apart = [&](const dsl::CowVector<Value>& list) { return store.HasBlob(keep::DigestOf(*list.Share())); };
+    EXPECT_TRUE(apart(jobs[0].run));
+    for (int k = 1; k < 10; ++k) EXPECT_FALSE(apart(jobs[k].run)) << k;
+    for (int k = 0; k < 10; ++k) EXPECT_TRUE(apart(jobs[k].files)) << k;
+
+    std::vector<Job> back;
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        keep::RecordBlobs record(&blobs);
+        keep::Reader reader(bytes);
+        reader.blobs = &record;
+        keep::Get(reader, back);
+        ASSERT_TRUE(reader.ok);
+        ASSERT_EQ(back.size(), jobs.size());
+        // As it is kept until it is read as a vector, and then the same
+        // values.
+        for (int k = 1; k < 10; ++k) {
+            ASSERT_NE(back[k].run.Pieces(), nullptr) << k;
+            EXPECT_FALSE(back[k].run.Pieces()->Made()) << k;
+            EXPECT_EQ(back[k].run.Pieces()->Digest(), nullptr) << k;
+        }
+        for (int k = 0; k < 10; ++k) {
+            EXPECT_EQ(back[k].run, jobs[k].run) << k;
+            EXPECT_EQ(back[k].files, jobs[k].files) << k;
+        }
+    }
+    // What was read has the digest of what was written.
+    EXPECT_EQ(keep::DigestBytes(back), keep::DigestBytes(jobs));
+
+    // A command that differs from the first in more than a value or two is
+    // kept apart, and so is one of a record with none before it.
+    std::vector<Job> other(2);
+    other[0].run = jobs[0].run;
+    keep::ListStorage far = command(1);
+    for (int i = 0; i < 20; ++i) far[1 + i] = Value::String("-DX" + std::to_string(i));
+    other[1].run = dsl::CowVector<Value>(far);
+    (void)written(other);
+    EXPECT_TRUE(apart(other[1].run));
+
+    // Without the one it is of, the record can't be read.
+    store.DropBlob(keep::DigestOf(*jobs[0].run.Share()));
+    keep::BlobStore blobs(&store, nullptr);
+    keep::RecordBlobs record(&blobs);
+    std::vector<Job> none;
+    keep::Reader reader(bytes);
+    reader.blobs = &record;
+    keep::Get(reader, none);
+    EXPECT_FALSE(reader.ok);
+    (void)gopp::os::RemoveAll(cache);
+}

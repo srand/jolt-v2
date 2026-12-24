@@ -24,7 +24,7 @@ namespace jolt::keep {
 
 // What a list is of a base: runs of the base's values, and values of its
 // own between them. Nothing if the list holds too little of the base to be
-// worth it.
+// worth it, unless always is given.
 struct ListDelta {
     struct Part {
         bool run = false;
@@ -33,7 +33,7 @@ struct ListDelta {
     };
     std::vector<Part> parts;
 };
-std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base);
+std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base, bool always = false);
 // The list a delta gives of a base; nothing if it names values the base hasn't.
 std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base);
 
@@ -50,11 +50,14 @@ public:
     KeptList(const ident::Digest& d, std::shared_ptr<const ListStorage> held);
     // What a delta gives of a base: count values (Sized).
     KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count);
+    // The same of a list that isn't kept apart (BlobStore::Near): it has
+    // no hash.
+    KeptList(std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count);
     // How many values a delta gives of a base of n; nothing if it names
     // values that the base hasn't.
     static std::optional<std::size_t> Sized(const ListDelta& d, std::size_t n);
 
-    const std::array<unsigned char, 32>* Digest() const override { return &digest_; }
+    const std::array<unsigned char, 32>* Digest() const override { return apart_ ? &digest_ : nullptr; }
     std::span<const Piece> Pieces() const override { return pieces_; }
     // The values, made if they aren't.
     const ListStorage& Items() const;
@@ -67,7 +70,8 @@ protected:
     void Fill(ListStorage& into) const override;
 
 private:
-    ident::Digest digest_;
+    ident::Digest digest_{};
+    bool apart_ = true;  // kept apart, under digest_
     std::shared_ptr<const KeptList> base_;
     std::shared_ptr<const ListStorage> held_;
     ListDelta delta_;
@@ -156,6 +160,13 @@ public:
     dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d);
     // The same of a map; one without storage if it can't be read.
     engine::SharedMap<std::string, std::string> LazyMap(const ident::Digest& d);
+    // A list of fewer values than this that differs from one of bases, kept
+    // apart, in at most NearValues values is held by its record as that
+    // (Blobs::Near), and not kept apart: a file for the command of each
+    // job of a task instance is a file to read for each in every build.
+    static constexpr std::size_t NearUnder = 1024, NearValues = 8;
+    std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases);
+    dsl::CowVector<dsl::Value> LazyNear(std::string_view bytes);
 
 private:
     template <class T>
@@ -203,6 +214,8 @@ public:
         if (d) maps.push_back(map);
         return d;
     }
+    std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list) override { return store_->Near(list, lists); }
+    dsl::CowVector<dsl::Value> LazyNear(std::string_view bytes) override { return store_->LazyNear(bytes); }
     std::shared_ptr<const ListStorage> List(const ident::Digest& d) override { return store_->List(d); }
     std::shared_ptr<const MapStorage> Map(const ident::Digest& d) override { return store_->Map(d); }
     dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d) override { return store_->Lazy(d); }

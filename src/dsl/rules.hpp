@@ -99,7 +99,7 @@ struct DeclaredJob {
     std::vector<std::string> outputs;  // relative to the job's ${out}
     // Arguments, each a string with placeholders and paths. Like a list
     // value's items, shared by the job's copies until one is changed.
-    CowVector<Value> run;
+    [[=keep::beside]] CowVector<Value> run;
     // A plain job's candidates and depfile (IDENT-002): files it may read,
     // which count in its base fingerprint by path only, and the dependency
     // file, relative to its ${out}, in which its command names those it

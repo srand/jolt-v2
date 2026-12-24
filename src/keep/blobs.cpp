@@ -21,7 +21,7 @@ struct IsList : std::is_same<T, ListStorage> {};
 
 }  // namespace
 
-std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base) {
+std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base, bool always) {
     // Where each value of the base is: its first place, as a list of files
     // holds each once.
     std::unordered_map<dsl::Value, std::size_t, dsl::ValueHash> where;
@@ -50,7 +50,7 @@ std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& bas
     }
     // Not worth it for a list that holds little of the base, or holds it
     // in pieces.
-    if (fromBase * 2 < list.size() || d.parts.size() * 4 > list.size()) return std::nullopt;
+    if (!always && (fromBase * 2 < list.size() || d.parts.size() * 4 > list.size())) return std::nullopt;
     return d;
 }
 
@@ -84,6 +84,11 @@ KeptList::KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base,
         if (part.run) pieces_.push_back(Piece{base_.get(), part.start, part.count, {}});
         else pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(part.values)});
     }
+}
+
+KeptList::KeptList(std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count)
+    : KeptList(ident::Digest{}, std::move(base), std::move(delta), count) {
+    apart_ = false;
 }
 
 std::optional<std::size_t> KeptList::Sized(const ListDelta& d, std::size_t n) {
@@ -414,6 +419,52 @@ std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
         base = add(std::make_shared<KeptList>(above[i].first, base, std::move(above[i].second), *count));
     }
     return base;
+}
+
+std::optional<std::string> BlobStore::Near(const std::shared_ptr<const ListStorage>& s, const std::vector<std::shared_ptr<const ListStorage>>& bases) {
+    if (!s || s->size() < Least || s->size() >= NearUnder) return std::nullopt;
+    // Of the bases that are kept apart, the last few of about its size:
+    // the list of the job before it, or of the first of its task instance.
+    constexpr std::size_t tries = 4;
+    std::vector<std::pair<std::shared_ptr<const ListStorage>, ident::Digest>> from;
+    {
+        std::lock_guard lock(mu_);
+        // Kept apart itself, as the base of others: by its hash then.
+        if (lists_.digest.contains(s.get())) return std::nullopt;
+        for (std::size_t i = bases.size(); i-- > 0 && from.size() < tries;) {
+            const auto& b = bases[i];
+            if (!b || b == s) continue;
+            const std::size_t away = b->size() > s->size() ? b->size() - s->size() : s->size() - b->size();
+            if (away > NearValues) continue;
+            if (auto it = lists_.digest.find(b.get()); it != lists_.digest.end()) from.emplace_back(b, it->second.first);
+        }
+    }
+    for (const auto& [base, baseDigest] : from) {
+        auto delta = DeltaOf(*s, *base, /*always=*/true);
+        if (!delta) continue;
+        std::size_t own = 0;
+        for (const auto& part : delta->parts) own += part.values.size();
+        if (own > NearValues) continue;
+        Writer w;
+        Put(w, baseDigest);
+        Put(w, *delta);
+        return std::move(w.out);
+    }
+    return std::nullopt;
+}
+
+dsl::CowVector<dsl::Value> BlobStore::LazyNear(std::string_view bytes) {
+    Reader r(bytes);
+    ident::Digest baseDigest{};
+    ListDelta delta;
+    Get(r, baseDigest);
+    Get(r, delta);
+    if (!r.ok || r.at != bytes.size()) return {};
+    auto base = loadList(baseDigest);
+    if (!base) return {};
+    auto count = KeptList::Sized(delta, base->Count());
+    if (!count || *count == 0) return {};
+    return dsl::CowVector<dsl::Value>::Lazy(std::make_shared<KeptList>(std::move(base), std::move(delta), *count));
 }
 
 std::shared_ptr<const ListStorage> BlobStore::List(const ident::Digest& d) { return KeptList::Storage(loadList(d)); }

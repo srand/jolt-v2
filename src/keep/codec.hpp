@@ -86,6 +86,14 @@ public:
     virtual engine::SharedMap<std::string, std::string> LazyMap(const ident::Digest& d) {
         return engine::SharedMap<std::string, std::string>::Sharing(Map(d));
     }
+    // What a list is of storage kept apart, when it differs from it in a
+    // value or two, as the command of a task instance's job differs from
+    // that of the job before it: the record holds those bytes then, and
+    // the list isn't kept apart itself. Nothing for any other list.
+    virtual std::optional<std::string> Near(const std::shared_ptr<const ListStorage>&) { return std::nullopt; }
+    // The list that such bytes give, not made into a vector until it is
+    // read as one; empty if it can't be read.
+    virtual dsl::CowVector<dsl::Value> LazyNear(std::string_view) { return {}; }
 };
 
 struct Writer {
@@ -93,6 +101,7 @@ struct Writer {
     bool digests = false;
     Memo* memo = nullptr;  // with digests, if any
     Blobs* blobs = nullptr;  // without digests: where big storage is kept apart, if anywhere
+    bool beside = false;     // the storage written next is of a member with [[=keep::beside]]
 
     void Byte(std::uint8_t b) { out.push_back(static_cast<char>(b)); }
     void Uint(std::uint64_t v) {
@@ -256,14 +265,21 @@ consteval bool Skipped() {
     return !std::meta::annotations_of_with_type(M, ^^Skip).empty();
 }
 
+template <std::meta::info M>
+consteval bool IsBeside() {
+    return !std::meta::annotations_of_with_type(M, ^^Beside).empty();
+}
+
 template <class U>
 concept Blobbed = std::is_same_v<U, ListStorage> || std::is_same_v<U, MapStorage>;
 
 // Shared storage: 0 for none, 1 and its content the first time, 2 and its
-// number after that; 3 and its hash for storage kept apart.
+// number after that; 3 and its hash for storage kept apart; 4 and what a
+// list is of storage kept apart (Blobs::Near).
 template <class T>
 void PutShared(Writer& w, const std::shared_ptr<T>& p) {
     using U = std::remove_const_t<T>;
+    const bool beside = std::exchange(w.beside, false);
     if (!p) return w.Byte(0);
     if (w.digests) {
         w.Byte(1);
@@ -284,6 +300,13 @@ void PutShared(Writer& w, const std::shared_ptr<T>& p) {
     }
     if constexpr (Blobbed<U>) {
         if (w.blobs) {
+            if constexpr (std::is_same_v<U, ListStorage>) {
+                if (auto bytes = beside ? w.blobs->Near(std::shared_ptr<const U>(p)) : std::nullopt) {
+                    w.Byte(4);
+                    w.Bytes(*bytes);
+                    return;
+                }
+            }
             if (auto d = w.blobs->Keep(std::shared_ptr<const U>(p))) {
                 w.Byte(3);
                 w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
@@ -343,6 +366,24 @@ void GetShared(Reader& r, std::shared_ptr<T>& p) {
         }
         return;
     }
+    case 4: {
+        if constexpr (std::is_same_v<U, ListStorage>) {
+            const std::string_view bytes = r.Bytes();
+            if (!r.ok || !r.blobs) {
+                r.Fail();
+                return;
+            }
+            std::shared_ptr<const U> got = r.blobs->LazyNear(bytes).Share();
+            if (!got || got->empty()) {
+                r.Fail();
+                return;
+            }
+            p = std::const_pointer_cast<U>(std::move(got));
+        } else {
+            r.Fail();
+        }
+        return;
+    }
     default:
         r.Fail();
     }
@@ -385,7 +426,14 @@ void Put(Writer& w, const T& v) {
     } else if constexpr (std::is_class_v<T>) {
         static_assert(detail::Plain<T>(), "a class with members that aren't public, or with bases, needs a keep::Codec");
         template for (constexpr std::meta::info m : detail::Members<T>()) {
-            if constexpr (!detail::Skipped<m>()) Put(w, v.[:m:]);
+            if constexpr (detail::Skipped<m>()) {
+            } else if constexpr (detail::IsBeside<m>()) {
+                w.beside = true;
+                Put(w, v.[:m:]);
+                w.beside = false;
+            } else {
+                Put(w, v.[:m:]);
+            }
         }
     } else {
         static_assert(false, "a member of this type can't be kept: give it [[=keep::skip]]");
@@ -496,6 +544,15 @@ struct Codec<dsl::CowVector<T>> {
                 std::memcpy(d.data(), r.in.data() + r.at + 1, d.size());
                 r.at += 1 + d.size();
                 v = r.blobs->Lazy(d);
+                if (v.empty()) r.Fail();
+                return;
+            }
+            // And so does what a list is of such storage.
+            if (r.blobs && r.ok && r.Left() > 0 && static_cast<std::uint8_t>(r.in[r.at]) == 4) {
+                ++r.at;
+                const std::string_view bytes = r.Bytes();
+                if (!r.ok) return;
+                v = r.blobs->LazyNear(bytes);
                 if (v.empty()) r.Fail();
                 return;
             }
