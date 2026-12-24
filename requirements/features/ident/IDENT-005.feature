@@ -69,7 +69,7 @@ Feature: Use a task instance's kept fingerprints while what computing them read 
   @IDENT-005-S09
   Scenario: A task instance that reads the output of a job of another kind uses its kept fingerprints while that job's fingerprint is the same
     Given a task "gen" whose job, of a rule of the workspace, copies "gen.h.in" to the header "gen.h"
-    And "app" requires "gen" too, and "main.cpp" includes "gen.h"
+    And "app" requires "gen" too, so that "gen.h" is a candidate header of the compile of "main.cpp"
     And "jolt build app" has succeeded again
     When the user runs "jolt build -vv app"
     Then no command is executed
@@ -80,9 +80,9 @@ Feature: Use a task instance's kept fingerprints while what computing them read 
   @IDENT-005-S10
   Scenario: A changed input of a job of another kind sends the task instances that read its output back to lookups
     Given a task "gen" whose job, of a rule of the workspace, copies "gen.h.in" to the header "gen.h"
-    And "app" requires "gen" too, and "main.cpp" includes "gen.h"
+    And "app" requires "gen" too, so that "gen.h" is a candidate header of the compile of "main.cpp"
     And "jolt build app" has succeeded again
     When "gen.h.in" is edited and the user runs "jolt build -vv app"
-    Then the job of "gen" and the compile of "main.cpp" are executed
+    Then the job of "gen" is executed, and no other job is
     And "lib" says that its kept fingerprints are used
     And "app" says that its kept fingerprints aren't used because the job of "gen" has another fingerprint

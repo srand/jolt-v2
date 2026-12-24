@@ -87,8 +87,9 @@ config linux-amd64-gcc {
         if (!savedCheck.empty()) gopp::os::Setenv("JOLT_CHECK_KEPT", savedCheck);
     }
     // A task "gen" whose job, of a rule of the workspace, copies gen.h.in
-    // to the header gen.h, which app requires and main.cpp includes
-    // (S09, S10); built, with the Background's tasks.
+    // to the header gen.h, and which app requires: gen.h is a candidate
+    // header of the compile of main.cpp, which doesn't include it (S09,
+    // S10); built, with the Background's tasks.
     void withGen() {
         HelperOnPath();  // host jolttest
         write("jolt.workspace", R"(workspace {
@@ -115,10 +116,10 @@ rule gen.header {
 }
 )");
         write("gen/jolt.build", R"(task gen {
-  use rule.gen.header
+  g = use rule.gen.header
   gen.file = "gen.h.in"
   export headers {
-    incpaths = ["."]
+    files = g.headers
   }
 }
 )");
@@ -129,7 +130,6 @@ rule gen.header {
   use rule.cxx.executable
 }
 )");
-        write("app/main.cpp", "#include \"x.h\"\n#include \"gen.h\"\nint main() { return lib_a() - GEN; }\n");
         auto first = run({"app"});
         ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
         ASSERT_EQ(executed(first, "cxx.compile"), 3u) << printed;
@@ -546,7 +546,8 @@ TEST_F(InstanceFingerprintsTest, IDENT005_S10_AChangedInputOfAJobOfAnotherKindSe
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(executed(r, instance("gen")), 1u) << printed;
-    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, ""), 1u) << printed;
+    EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
     EXPECT_TRUE(uses("lib")) << printed;
     EXPECT_TRUE(usesNoneBecause("app", "of the task instance \"" + instance("gen") + "\" has another fingerprint")) << printed;
     // And the build after it uses the record that one kept.
