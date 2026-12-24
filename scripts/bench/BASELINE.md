@@ -1297,3 +1297,59 @@ under one key, so that a task instance nothing of which changed declares
 no job and looks none up: that takes most of the first two rows. It needs
 IDENT-004 reworded, and every machine read of the fingerprint code
 recorded and replayed (about 12 kinds, some of them made inline).
+
+## A build that changes nothing: a task instance's kept fingerprints (IDENT-005, 2026-12-24)
+
+The step the section above ends with, as the requirement IDENT-005: a
+task instance whose jobs are all C++ compiles, archives and links keeps
+its jobs' fingerprints together, with a record of what their lookups read
+(the kept evaluation, `--salt`, the variables, the toolchain, the system
+libraries, the input files, one hash for each compile's candidate headers,
+and the fingerprints of the jobs of other task instances that its jobs
+read). The next build checks the record when it instantiates the task
+instance and gives its jobs their fingerprints without a lookup.
+
+Same workspace and command as above (`taskset -c 0-7`, 8 P-threads, two
+warm-up builds after switching binaries):
+
+| | wall | user | sys | peak RSS |
+| --- | --- | --- | --- | --- |
+| master 8703d00a | 1.09 to 1.15 s | 3.7 to 3.9 s | 2.0 to 2.2 s | 1.75 to 1.80 GB |
+| with IDENT-005 | 0.88 to 0.91 s | 2.45 to 2.55 s | 1.8 to 2.0 s | 1.72 to 1.74 GB |
+
+1,874 of the 1,875 task instances use their record (the last is the task
+`default`, which has no job). The jobs are still declared, and each needed
+job still has a lookup job in the build, which finds its fingerprint
+known.
+
+### What is left
+
+`perf record -F 1999 -g` of one such build: 4.6 CPU-s in 0.75 s. By time:
+the first 0.2 s list the workspace and parse the recipes, 0.45 s
+instantiate the task instances with all 8 CPUs busy, and the last 0.1 s
+marked the artifacts and include records used (now done by the check
+itself, beside the instantiation).
+
+| Share of CPU | |
+| --- | --- |
+| 20% | reading the kept evaluations: the declared jobs (12%), the kept maps (5%) |
+| 17% | checking the records: the hashes of the candidate lists (11%, of which 6% is finding each of a list's own values among the build's candidates), the toolchain and the files (2%), the artifacts (2%) |
+| 8% | declaring the jobs |
+| 5% | marking artifacts and include records used |
+| 5% | listing directories and lstat of each entry |
+| 3% | parsing the recipes |
+| 44% | of all samples are in the kernel: reading the kept files, stat, io_uring submissions, page faults, starting threads |
+
+No row is large any more. What would still take a share:
+
+- Not declaring the jobs of a task instance that uses its record until
+  one is needed, and not reading them from the kept evaluation until then
+  (the first and third rows, about 20% together). The check then needs
+  the candidate lists from the record, not from the declared jobs.
+- A record of which files changed since a record was written, kept with
+  the workspace index, so that a list of candidate headers is unchanged
+  when none of the changed files is in it, without hashing it (the 11%).
+- Past that, the cost is one check for each task instance, 1,875 of them
+  here. Only a record for the whole build, checked against the set of
+  changed files, would make an unchanged build cost less than its task
+  instances: a requirement of its own.
