@@ -12,6 +12,7 @@ Feature: Keep the fingerprint of a compile between builds while nothing it can d
 
   @IDENT-004-S01
   Scenario: A build with nothing changed uses the kept fingerprints
+    Given the kept fingerprints of the task instances "lib" and "app" (IDENT-005) have been removed from the local cache
     When the user runs "jolt build -vv app"
     Then no command is executed
     And the lookup of each compile of "lib" and of "app" says it uses a kept fingerprint
@@ -19,6 +20,7 @@ Feature: Keep the fingerprint of a compile between builds while nothing it can d
 
   @IDENT-004-S02
   Scenario: A changed source sends only its compile back to include records
+    Given the kept fingerprints of the task instances "lib" and "app" (IDENT-005) have been removed from the local cache
     When "main.cpp" is edited and the user runs "jolt build -vv app"
     Then the compile of "main.cpp" is executed
     And the lookup of each compile of "lib" says it uses a kept fingerprint
@@ -47,6 +49,7 @@ Feature: Keep the fingerprint of a compile between builds while nothing it can d
   @IDENT-004-S06
   Scenario: Kept fingerprints that can't be read are ignored
     Given the kept fingerprints of the compiles of "lib" in the local cache have been overwritten with other bytes
+    And the kept fingerprints of the task instances "lib" and "app" (IDENT-005) have been removed from the local cache
     When the user runs "jolt build -vv app"
     Then no command is executed
     And the lookups of the compiles of "lib" match include records
