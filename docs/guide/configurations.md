@@ -98,7 +98,7 @@ The attributes of a `config` block:
 | `toolchain` | yes | A toolchain: builtin (`gcc`, `clang`, `msvc`, `go`, `rust`, `zig`, `python`, `perl`, `java`, `dotnet` or `node`) or [defined](#named-toolchains), or a list of them, at most one of each language, as `["gcc14", "go", "rust"]`. |
 | `sysroot` | no | The sysroot every compile and link passes with `--sysroot`. |
 | `exec { os, arch }` | for `os = "none"` | The execution platform: the OS and architecture the configuration's jobs run on. Defaults to the configuration's own. |
-| anything else | no | Your own attributes, such as `board`, read as `config.board`. |
+| anything else | no | Your own attributes, such as `board`, read as `config.board`. Their values are strings, numbers, bools, lists, maps, or names (see below). |
 
 Jolt checks these attributes:
 
@@ -115,6 +115,44 @@ for example to compile other sources for another OS (see
 [Switch and configuration reads](../language/switch.md)).
 `config.toolchain` reads the kind of the configuration's C/C++ toolchain:
 `gcc`, `clang` or `msvc`, also for a defined toolchain such as `gcc14`.
+
+An attribute of your own can also hold a name, written without quotes,
+for a value that a task passes on to a param of an
+[enum type](../language/types.md#enum-types), such as `cxx.optimize`,
+whose values are the names `off`, `debug`, `speed` and `size`:
+
+```
+config debug {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  optimize  = off
+}
+
+config release {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  optimize  = speed
+}
+```
+
+```
+task app {
+  use rule.cxx.executable
+  cxx.sources  = ["main.cpp"]
+  cxx.optimize = config.optimize
+}
+```
+
+A string wouldn't do here: `cxx.optimize` takes a name, and
+`optimize = "speed"` in the configuration would be a type error in the
+task. The name may be written alone, as above, or as an element of a
+list, as `sanitize = [address, thread]`. Jolt takes the names that your
+configurations give an attribute as the attribute's type, here
+`enum { off, speed }`, so `config.optimize == sped` or a `case sped` in a
+`switch config.optimize` is an error that names `off` and `speed`,
+rather than a condition that is quietly never true.
 
 A configuration only names its toolchains. A toolchain's version, its
 drivers (its compiler programs, such as `gcc` and `g++`) and the task

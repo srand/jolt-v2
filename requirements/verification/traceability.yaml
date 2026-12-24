@@ -7368,10 +7368,15 @@ requirements:
       - src/engine/session.cpp
       - src/cli/inspect.cpp
       - src/lsp/server.cpp
+      - src/dsl/config.cpp
       - docs/language/types.md
       - docs/language/switch.md
       - docs/reference/language.md
+      - docs/guide/configurations.md
     evidence:
+      # S14-S18 (rule 14): a configuration's own attribute as an enum
+      # value, in the same file, and the loader's part in
+      # tests/dsl/enum_test.cpp#DSL041.R14.
       # S01-S13, with a rule warn in place of the Background's rule lint
       # (rule.lint is a builtin rule, LINT-001) and the jolt test helper in
       # place of sh. S09: the language has no ordering operators, so

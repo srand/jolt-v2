@@ -273,7 +273,10 @@ values are converted. The types are:
 - `list<T>` and `map<string, T>`;
 - `enum { a, b, ... }`, whose values are the names it lists, written
   without quotes where a value of the type is expected. `jolt fmt` writes
-  it with one space inside each brace. See
+  it with one space inside each brace. A configuration's own attribute
+  declares no type: there, a single name alone or as an element of a
+  list, as `optimize = off`, is an enum value whose type is the names
+  the workspace's configurations give that attribute. See
   [Enum types](../language/types.md#enum-types);
 - for a param or a `let`, the optional type `T?` of a type `T` that isn't
   a list or a map. Its values are those of `T` and `none`. `jolt fmt`

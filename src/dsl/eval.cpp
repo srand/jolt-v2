@@ -1185,7 +1185,14 @@ private:
                 v = Value::Enum(v.tag->bare, names);
                 return;
             }
-            if (!v.tag->unknown.empty()) throw EvalError{v.tag->file, Pos{v.tag->line, v.tag->col}, v.tag->unknown};
+            if (!v.tag->unknown.empty()) {
+                // A name that the other operand's enum type doesn't list
+                // either: the error says which names it has (DSL-041
+                // rules 4 and 14).
+                std::string msg = v.tag->unknown;
+                if (names) msg += std::format(": it isn't a name of {}, the type of the value it is compared with", ValueType::EnumOf(*names).String());
+                throw EvalError{v.tag->file, Pos{v.tag->line, v.tag->col}, std::move(msg)};
+            }
             v = Unbare(std::move(v));
         };
         Value l = operand(*e.args[0]);

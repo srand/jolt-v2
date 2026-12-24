@@ -392,6 +392,67 @@ as its name and the type as it is written; with `--json` the value is a
 string and the param's `allowed` lists the names. A job written in Python
 gets the value as a `str`.
 
+**In a configuration.** A configuration's own attribute, one that you
+made up such as `level` below, declares no type, so nothing tells Jolt
+which names its value may be. There, a value written as a single name is
+an enum value all the same, and Jolt works the type out from the
+workspace: it is the names that the configurations give the attribute.
+
+```
+config quiet {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  level     = default
+}
+
+config loud {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  level     = extra
+}
+```
+
+`config.level` is of the type `enum { default, extra }` here, in both
+configurations, and a task passes it to a param as it would pass a param
+of its own:
+
+```
+task checked {
+  use rule.warn
+  warn.warnings = config.level
+}
+```
+
+`jolt build checked@loud` runs the rule with `-Wextra`, and
+`jolt build checked@quiet` with `-Wdefault`. The param's type decides
+what it accepts, as before: a configuration with `level = everything`
+would be an error in this task, which says that `warn.warnings` is one of
+`default`, `all`, `extra`.
+
+Everything in the table above works on `config.level` too. Because the
+type is the names the configurations give it, Jolt can tell a misspelt
+name from one that just doesn't apply in this configuration:
+`config.level == extra` is false in `quiet`, while `config.level == exta`
+and `case exta` in a `switch config.level` are errors that name
+`default` and `extra`:
+
+```text
+checked/jolt.build:3:35: unknown name "exta": it isn't a name of enum { default, extra }, the type of the value it is compared with
+```
+
+A list of names works the same way, for a param whose type is a list of
+enum values: with `checks = [address, thread]` in a configuration, a
+task writes `san.checks = config.checks`. The names of a list and the
+names written alone count together as the attribute's type.
+
+Only these two forms are names: the whole value, and an element of a
+list written in the config block. A name anywhere else in a
+configuration's value, such as in parentheses or as a value of a map, is
+the error that the name is unknown, and so is one as the value of `os`,
+`arch`, `toolchain` or `sysroot`, which take strings.
+
 ### More about paths
 
 A `*.classes` file is the exception to "relative to the file it is written

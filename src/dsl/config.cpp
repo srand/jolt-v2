@@ -431,6 +431,25 @@ public:
             stmts_.emplace(name, &s);
             order.push_back(name);
         }
+        // The names each own attribute is given, in any config block: its
+        // enum type (DSL-041 rule 14).
+        for (const auto& name : order) {
+            for (const auto& st : stmts_.at(name)->body->stmts) {
+                if (st.kind != Stmt::Kind::assign || st.op != "=" || !st.value) continue;
+                const std::string attr = joined(st.target);
+                if (!ownAttribute(attr)) continue;
+                auto add = [&](const Expr& e) {
+                    if (!bareName(e)) return;
+                    auto& names = names_[attr];
+                    if (!names) names = std::make_shared<std::vector<std::string>>();
+                    if (std::find(names->begin(), names->end(), e.text) == names->end()) names->push_back(e.text);
+                };
+                add(*st.value);
+                if (st.value->kind == Expr::Kind::list) {
+                    for (const auto& a : st.value->args) add(*a);
+                }
+            }
+        }
         // Each with the lines it inherits from its bases (DSL-035), in
         // any order of the config blocks.
         std::map<std::string, Config> out;
@@ -468,6 +487,46 @@ private:
         bool has_exec = false;
     };
     std::map<std::string, const Stmt*> stmts_;  // the config blocks, by name
+    // The names an own attribute is given in the config blocks, in the
+    // order they are first written: its enum type (DSL-041 rule 14).
+    std::map<std::string, std::shared_ptr<std::vector<std::string>>> names_;
+
+    // An attribute of the workspace's own: not one Jolt gives a meaning
+    // (DSL-005 rule 4).
+    static bool ownAttribute(const std::string& attr) {
+        return attr != "os" && attr != "arch" && attr != "toolchain" && attr != "toolchain.version" && attr != "toolchain.task" && attr != "root" &&
+               attr != "sysroot";
+    }
+    // A value written as a single identifier.
+    static bool bareName(const Expr& e) { return e.kind == Expr::Kind::name && e.parts.empty(); }
+
+    Value evaluated(const Expr& e) const {
+        auto r = Evaluate(e, Scope(), ctx_);
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        return std::get<Value>(r);
+    }
+    // The value of the own attribute attr: a single identifier, alone or
+    // as an element of a list written in place, is the value of that name
+    // of the attribute's enum type (DSL-041 rule 14); anything else is
+    // evaluated as it is anywhere, where an identifier names nothing.
+    Value ownValue(const std::string& attr, const Expr& e) const {
+        auto it = names_.find(attr);
+        if (it == names_.end()) return evaluated(e);
+        const std::shared_ptr<const std::vector<std::string>> names = it->second;
+        if (bareName(e)) return Value::Enum(e.text, names);
+        if (e.kind != Expr::Kind::list || std::none_of(e.args.begin(), e.args.end(), [](const auto& a) { return bareName(*a); })) return evaluated(e);
+        std::vector<Value> items;
+        for (const auto& a : e.args) {
+            if (bareName(*a)) {
+                items.push_back(Value::Enum(a->text, names));
+                continue;
+            }
+            Value v = evaluated(*a);
+            if (v.IsNone()) fail(a->pos, "the value is none, and an element of a list needs a value; test it with != none, or give a fallback with ??");
+            items.push_back(std::move(v));
+        }
+        return Value::List(std::move(items));
+    }
     std::map<std::string, Resolved> resolved_;
     std::vector<std::string> chain_;  // the configurations being resolved, outermost first
 
@@ -680,9 +739,7 @@ private:
                 c.root = Config::Root{v.text, v.producer.empty() ? std::string("host") : v.producer, st.pos};
                 c.attrs[attr] = v;
             } else {
-                auto r = Evaluate(*st.value, Scope(), ctx_);
-                if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
-                c.attrs[attr] = std::get<Value>(r);
+                c.attrs[attr] = ownAttribute(attr) ? ownValue(attr, *st.value) : evaluated(*st.value);
             }
         }
         // Required, unless the base has them (DSL-035).

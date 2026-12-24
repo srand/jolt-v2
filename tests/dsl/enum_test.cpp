@@ -1,6 +1,7 @@
 // Tests of enum types (DSL-041): enum { a, b, ... } in the parser, the
 // formatter and the evaluator. The scenarios run end to end in
 // tests/acceptance/enum_test.cpp.
+#include "dsl/config.hpp"
 #include "dsl/eval.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
@@ -295,7 +296,9 @@ TEST(DSL041, ComparingWithAStringOrAnUnknownNameIsAnError) {
     auto e = err(eval("warnings == \"all\"", withWarnings("all")));
     expectHas(e.message, {"\"==\" compares values of one type", "enum { default, all, extra }", "string", "without the quotes"});
     auto u = err(eval("warnings == pedantic", withWarnings("all")));
-    expectHas(u.message, {"unknown name \"pedantic\""});
+    expectHas(u.message, {"unknown name \"pedantic\"", "enum { default, all, extra }"});
+    expectHas(err(eval("pedantic != warnings", withWarnings("all"))).message, {"unknown name \"pedantic\"", "enum { default, all, extra }"});
+    expectHas(err(eval("warnings in [all, pedantic]", withWarnings("all"))).message, {"unknown name \"pedantic\"", "enum { default, all, extra }"});
     // Other comparisons are as they were.
     EXPECT_EQ(ok(eval("\"a\" == \"a\"")), Value::Bool(true));
     Scope s;
@@ -383,4 +386,113 @@ TEST(DSL041, ParserDumpsAnEnumType) {
     auto bad = paramType("param p: enum = 1");
     ASSERT_TRUE(std::holds_alternative<EvalError>(bad));
     EXPECT_NE(std::get<EvalError>(bad).message.find("unknown type \"enum\""), std::string::npos) << std::get<EvalError>(bad).message;
+}
+
+// A configuration's own attributes (DSL-041 rule 14).
+namespace {
+
+std::variant<std::map<std::string, Config>, Error> configsOf(const std::string& blocks) {
+    auto r = Parse(SourceFile{"jolt.workspace", "workspace {\n  default_config = a\n}\n\n" + blocks, FileKind::workspace});
+    if (r.error) return *r.error;
+    return LoadConfigs(*r.file, BuiltinToolchains());
+}
+
+std::string configBlock(const std::string& name, const std::string& lines) {
+    return "config " + name + " {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n" + lines + "}\n\n";
+}
+
+std::string configError(const std::string& blocks) {
+    auto r = configsOf(blocks);
+    if (auto* e = std::get_if<Error>(&r)) return e->String();
+    ADD_FAILURE() << "expected an error";
+    return {};
+}
+
+}  // namespace
+
+TEST(DSL041, R14_AConfigurationsOwnAttributeWrittenAsANameIsAnEnumValue) {
+    auto r = configsOf(configBlock("a", "  optimize = off\n") + configBlock("b", "  optimize = speed\n") + configBlock("c", "  board = \"nrf52\"\n"));
+    ASSERT_FALSE(std::holds_alternative<Error>(r)) << std::get<Error>(r).String();
+    const auto& m = std::get<std::map<std::string, Config>>(r);
+    const Value& a = m.at("a").attrs.at("optimize");
+    const Value& b = m.at("b").attrs.at("optimize");
+    ASSERT_TRUE(a.IsEnum());
+    ASSERT_TRUE(b.IsEnum());
+    EXPECT_FALSE(a.IsBare());
+    EXPECT_EQ(a.Plain(), "off");
+    EXPECT_EQ(b.Plain(), "speed");
+    // One type for the attribute: the names its configurations give it, in
+    // the order they are first written.
+    const std::vector<std::string> names{"off", "speed"};
+    EXPECT_EQ(*a.tag->names, names);
+    EXPECT_EQ(*b.tag->names, names);
+    // A string stays a string, and a configuration without the attribute has none.
+    EXPECT_FALSE(m.at("c").attrs.at("board").IsEnum());
+    EXPECT_FALSE(m.at("c").attrs.contains("optimize"));
+}
+
+TEST(DSL041, R14_AConfigurationsListOfNamesIsAListOfEnumValues) {
+    auto r = configsOf(configBlock("a", "  sanitize = [address, thread]\n") + configBlock("b", "  sanitize = undefined\n") +
+                       configBlock("c", "  sanitize = [\n    address,\n  ]\n  flags    = [\"-g\", fast]\n"));
+    ASSERT_FALSE(std::holds_alternative<Error>(r)) << std::get<Error>(r).String();
+    const auto& m = std::get<std::map<std::string, Config>>(r);
+    const Value& a = m.at("a").attrs.at("sanitize");
+    ASSERT_EQ(a.kind, Value::Kind::list);
+    ASSERT_EQ(a.items.size(), 2u);
+    const std::vector<std::string> names{"address", "thread", "undefined"};
+    for (const auto& item : a.items) {
+        ASSERT_TRUE(item.IsEnum());
+        EXPECT_FALSE(item.IsBare());
+        EXPECT_EQ(*item.tag->names, names);
+    }
+    EXPECT_EQ(a.items[0].Plain(), "address");
+    EXPECT_EQ(a.items[1].Plain(), "thread");
+    // Alone in one configuration and in a list in another: one type.
+    ASSERT_TRUE(m.at("b").attrs.at("sanitize").IsEnum());
+    EXPECT_EQ(*m.at("b").attrs.at("sanitize").tag->names, names);
+    // The other elements of a list are what they were.
+    const Value& flags = m.at("c").attrs.at("flags");
+    ASSERT_EQ(flags.items.size(), 2u);
+    EXPECT_FALSE(flags.items[0].IsEnum());
+    EXPECT_EQ(flags.items[0].Plain(), "-g");
+    EXPECT_TRUE(flags.items[1].IsEnum());
+}
+
+TEST(DSL041, R14_AnInheritedAttributeKeepsItsEnumValue) {
+    auto r = configsOf(configBlock("a", "  optimize = off\n") + "config b : a {\n  board = \"x\"\n}\n\nconfig c : a {\n  optimize = speed\n}\n");
+    ASSERT_FALSE(std::holds_alternative<Error>(r)) << std::get<Error>(r).String();
+    const auto& m = std::get<std::map<std::string, Config>>(r);
+    ASSERT_TRUE(m.at("b").attrs.at("optimize").IsEnum());
+    EXPECT_EQ(m.at("b").attrs.at("optimize").Plain(), "off");
+    EXPECT_EQ(m.at("c").attrs.at("optimize").Plain(), "speed");
+    const std::vector<std::string> names{"off", "speed"};
+    EXPECT_EQ(*m.at("b").attrs.at("optimize").tag->names, names);
+}
+
+TEST(DSL041, R14_AnIdentifierAnywhereElseInAConfigBlockIsUnknown) {
+    for (const char* line : {"  optimize = (off)\n", "  optimize = true ? off : speed\n", "  optimize = { level = off }\n", "  optimize = [[off]]\n",
+                             "  optimize = off.x\n", "  sysroot = off\n", "  sysroot = [off]\n"}) {
+        const std::string e = configError(configBlock("a", line));
+        EXPECT_NE(e.find("jolt.workspace:9:"), std::string::npos) << line << e;
+        EXPECT_NE(e.find("off"), std::string::npos) << line << e;
+        EXPECT_TRUE(e.find("unknown name") != std::string::npos || e.find("no configuration applies") != std::string::npos ||
+                    e.find("has no member") != std::string::npos)
+            << line << e;
+    }
+    // os, arch and toolchain take what they took.
+    EXPECT_NE(configError("config a {\n  os        = linux\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n").find("jolt.workspace:6:"), std::string::npos);
+}
+
+TEST(DSL041, R14_AConfigurationsEnumValueIsKeptWithItsNames) {
+    auto r = configsOf(configBlock("a", "  optimize = off\n") + configBlock("b", "  optimize = speed\n"));
+    ASSERT_FALSE(std::holds_alternative<Error>(r)) << std::get<Error>(r).String();
+    const auto& m = std::get<std::map<std::string, Config>>(r);
+    // What a kept evaluation is kept under says the type too (ENGINE-020):
+    // another configuration's name changes it.
+    auto other = configsOf(configBlock("a", "  optimize = off\n") + configBlock("b", "  optimize = size\n"));
+    ASSERT_FALSE(std::holds_alternative<Error>(other)) << std::get<Error>(other).String();
+    EXPECT_NE(jolt::keep::DigestOf(m.at("a")), jolt::keep::DigestOf(std::get<std::map<std::string, Config>>(other).at("a")));
+    auto same = configsOf(configBlock("a", "  optimize = off\n") + configBlock("b", "  optimize = speed\n  board    = \"x\"\n"));
+    ASSERT_FALSE(std::holds_alternative<Error>(same)) << std::get<Error>(same).String();
+    EXPECT_EQ(jolt::keep::DigestOf(m.at("a")), jolt::keep::DigestOf(std::get<std::map<std::string, Config>>(same).at("a")));
 }

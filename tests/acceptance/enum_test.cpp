@@ -327,3 +327,122 @@ TEST_F(EnumTest, DSL041_AClassParamOfAnEnumType) {
     write("t/jolt.build", "component two {\n  use class.kinds\n  level = pedantic\n}\n");
     failsNaming(evaluate({"two"}), {"t/jolt.build:3:", "level", "pedantic", "all, extra"});
 }
+
+// A configuration's own attributes (DSL-041 rule 14).
+namespace {
+
+std::string configBlock(const std::string& name, const std::string& lines) {
+    return "\nconfig " + name + " {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n" + lines + "}\n";
+}
+
+}  // namespace
+
+TEST_F(EnumTest, DSL041_S14_AConfigurationsOwnAttributeHoldsAnEnumValueThatATaskPassesToAParam) {
+    NEED_SANDBOX();
+    write("jolt.workspace", workspace(configBlock("quiet", "  level     = default\n") + configBlock("loud", "  level     = extra\n")));
+    write("t/jolt.build", "task t {\n  use rule.warn\n  warn.warnings = config.level\n}\n");
+    auto r = session({"t@loud", "t@quiet"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(flag(r, "t@loud"), "-Wextra");
+    EXPECT_EQ(flag(r, "t@quiet"), "-Wdefault");
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/loud/t/doc/flags.txt")), "-Wextra\n");
+}
+
+TEST_F(EnumTest, DSL041_S14_AConfigurationsEnumValueIsComparedInsertedAndInspectedAsItsName) {
+    write("jolt.workspace", workspace(configBlock("quiet", "  level     = default\n") + configBlock("loud", "  level     = extra\n")));
+    write("rules/say.rules", "rule say {\n  param text: string = \"\"\n  use host.jolttest\n  job {\n    outputs = [\"flags.txt\"]\n"
+                             "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"write\", \"${out}/flags.txt\", text]\n  }\n}\n");
+    write("t/jolt.build", "task a {\n  use rule.say\n  say.text = config.level == extra ? \"is-extra\" : \"is-not\"\n}\n\n"
+                          "task b {\n  use rule.say\n  say.text = config.level in [default, extra] ? \"level-${config.level}\" : \"\"\n}\n\n"
+                          "task c {\n  use rule.say\n  switch config.level {\n    case extra {\n      say.text = \"loud\"\n    }\n"
+                          "    case default {\n      say.text = \"quiet\"\n    }\n  }\n}\n");
+    auto r = evaluate({"a@loud", "a@quiet", "b@loud", "c@loud", "c@quiet"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(flag(r, "a@loud"), "is-extra");
+    EXPECT_EQ(flag(r, "a@quiet"), "is-not");
+    EXPECT_EQ(flag(r, "b@loud"), "level-extra");
+    EXPECT_EQ(flag(r, "c@loud"), "loud");
+    EXPECT_EQ(flag(r, "c@quiet"), "quiet");
+    // A string isn't an enum value (rule 5).
+    write("t/jolt.build", "task a {\n  use rule.say\n  say.text = config.level == \"extra\" ? \"is-extra\" : \"is-not\"\n}\n");
+    failsNaming(evaluate({"a@loud"}), {"t/jolt.build:3:", "without the quotes"});
+    // jolt inspect shows the read as the name.
+    write("t/jolt.build", "task t {\n  use rule.warn\n  warn.warnings = config.level\n}\n");
+    auto [code, text] = cli({"inspect", "t@loud"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("reads level = extra"), std::string::npos) << text;
+    EXPECT_NE(text.find("warnings = extra"), std::string::npos) << text;
+    auto [jcode, json] = cli({"inspect", "--json", "t@loud"});
+    ASSERT_EQ(jcode, 0) << json;
+    EXPECT_NE(json.find("\"level\":\"extra\""), std::string::npos) << json;
+}
+
+TEST_F(EnumTest, DSL041_S15_ASwitchOnAConfigurationsAttributeTakesTheNamesItsConfigurationsGiveIt) {
+    write("jolt.workspace", workspace(configBlock("quiet", "  level     = default\n") + configBlock("loud", "  level     = extra\n")));
+    write("t/jolt.build", "task t {\n  use rule.warn\n  switch config.level {\n    case extra {\n      warn.warnings = extra\n    }\n"
+                          "    case all {\n      warn.warnings = all\n    }\n  }\n}\n");
+    failsNaming(evaluate({"t@loud"}), {"t/jolt.build:7:10", "all", "config.level", "default or extra"});
+}
+
+TEST_F(EnumTest, DSL041_S18_ComparingAConfigurationsAttributeWithANameNoConfigurationGivesItIsAnError) {
+    write("jolt.workspace", workspace(configBlock("quiet", "  level     = default\n") + configBlock("loud", "  level     = extra\n")));
+    write("t/jolt.build", "task t {\n  use rule.warn\n  warn.warnings = config.level == exta ? extra : all\n}\n");
+    failsNaming(evaluate({"t@loud"}), {"t/jolt.build:3:35", "exta", "enum { default, extra }"});
+    write("t/jolt.build", "task t {\n  use rule.warn\n  warn.warnings = config.level in [default, exta] ? extra : all\n}\n");
+    failsNaming(evaluate({"t@loud"}), {"t/jolt.build:3:", "exta", "enum { default, extra }"});
+    // A name of the type compares, in a configuration that has another value too.
+    write("t/jolt.build", "task t {\n  use rule.warn\n  warn.warnings = config.level == extra ? extra : all\n}\n");
+    auto r = evaluate({"t@loud", "t@quiet"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(flag(r, "t@loud"), "-Wextra");
+    EXPECT_EQ(flag(r, "t@quiet"), "-Wall");
+}
+
+TEST_F(EnumTest, DSL041_S16_AConfigurationsAttributeHoldsAListOfEnumValues) {
+    write("jolt.workspace", workspace(configBlock("checked", "  checks    = [address, thread]\n") + configBlock("plain", "  checks    = []\n")));
+    write("rules/san.rules", "rule san {\n  param checks: list<enum { address, undefined, thread }> = []\n  use host.jolttest\n  job {\n    outputs = [\"flags.txt\"]\n"
+                             "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"write\", \"${out}/flags.txt\"] + [for c in checks: \"-fsanitize=${c}\"]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.san\n  san.checks = config.checks\n}\n");
+    auto r = evaluate({"t@checked", "t@plain"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const InstanceInfo* i = instance(r, "t@checked");
+    ASSERT_TRUE(i);
+    ASSERT_EQ(i->jobs.size(), 1u);
+    ASSERT_EQ(i->jobs[0].run.size(), 6u);
+    EXPECT_EQ(i->jobs[0].run[4].Plain(), "-fsanitize=address");
+    EXPECT_EQ(i->jobs[0].run[5].Plain(), "-fsanitize=thread");
+    ASSERT_TRUE(instance(r, "t@plain"));
+    EXPECT_EQ(instance(r, "t@plain")->jobs[0].run.size(), 4u);
+    // A name the param's type doesn't list.
+    write("jolt.workspace", workspace(configBlock("checked", "  checks    = [address, memory]\n")));
+    failsNaming(evaluate({"t@checked"}), {"memory", "address, undefined, thread"});
+}
+
+TEST_F(EnumTest, DSL041_S17_AConfigurationsNameThatTheParamsTypeDoesntListIsAnError) {
+    write("jolt.workspace", workspace(configBlock("loudest", "  level     = everything\n")));
+    write("t/jolt.build", "task t {\n  use rule.warn\n  warn.warnings = config.level\n}\n");
+    failsNaming(evaluate({"t@loudest"}), {"t/jolt.build:3:", "everything", "default, all, extra"});
+}
+
+TEST_F(EnumTest, DSL041_AConfigurationsEnumValueCountsInFingerprintsAsItsName) {
+    NEED_SANDBOX();
+    // Read as a name or as the string of that text: the same fingerprint (rule 9).
+    write("rules/say.rules", "rule say {\n  param text: string = \"\"\n  use host.jolttest\n  job {\n    outputs = [\"flags.txt\"]\n"
+                             "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"write\", \"${out}/flags.txt\", text]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.say\n  say.text = \"-W${config.level}\"\n}\n");
+    write("jolt.workspace", workspace(configBlock("loud", "  level     = extra\n")));
+    auto first = session({"t@loud"}, true);
+    ASSERT_EQ(first.exit_code, 0) << errors(first);
+    ASSERT_TRUE(instance(first, "t@loud"));
+    write("jolt.workspace", workspace(configBlock("loud", "  level     = \"extra\"\n")));
+    auto second = session({"t@loud"}, true);
+    ASSERT_EQ(second.exit_code, 0) << errors(second);
+    ASSERT_TRUE(instance(second, "t@loud"));
+    EXPECT_EQ(instance(first, "t@loud")->fingerprints, instance(second, "t@loud")->fingerprints);
+    // Another configuration's name for the attribute changes its type, not the fingerprint.
+    write("jolt.workspace", workspace(configBlock("loud", "  level     = extra\n") + configBlock("quiet", "  level     = default\n")));
+    auto third = session({"t@loud"}, true);
+    ASSERT_EQ(third.exit_code, 0) << errors(third);
+    ASSERT_TRUE(instance(third, "t@loud"));
+    EXPECT_EQ(instance(first, "t@loud")->fingerprints, instance(third, "t@loud")->fingerprints);
+}

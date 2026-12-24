@@ -96,3 +96,39 @@ Feature: Declare a param or let whose values are a fixed set of names with the t
     Given the task "t" uses rule.lint and sets lint.warnings = extra
     When the user runs "jolt inspect --json t"
     Then the param lint.warnings has the value "extra", the type "enum { default, all, extra }" and the allowed values "default", "all" and "extra"
+
+  @DSL-041-S14
+  Scenario: A configuration's own attribute holds an enum value that a task passes to a param
+    Given the configuration "quiet" sets level = default and the configuration "loud" sets level = extra
+    And the task "t" uses rule.lint and sets lint.warnings = config.level
+    When the user runs "jolt build t@loud"
+    Then the build succeeds and flags.txt holds "-Wextra"
+
+  @DSL-041-S15
+  Scenario: A switch on a configuration's attribute takes the names its configurations give it
+    Given the configuration "quiet" sets level = default and the configuration "loud" sets level = extra
+    And the task "t" has switch config.level { case extra { ... } case all { ... } }
+    When the user runs "jolt build t@loud"
+    Then evaluation fails with an error at all naming all, config.level and the names default and extra
+
+  @DSL-041-S18
+  Scenario: Comparing a configuration's attribute with a name no configuration gives it is an error
+    Given the configuration "quiet" sets level = default and the configuration "loud" sets level = extra
+    And the task "t" uses rule.lint and sets lint.warnings = config.level == exta ? extra : all
+    When the user runs "jolt build t@loud"
+    Then evaluation fails with an error at exta naming exta and the names default and extra
+
+  @DSL-041-S16
+  Scenario: A configuration's attribute holds a list of enum values
+    Given a workspace rule declares param checks: list<enum { address, undefined, thread }> = []
+    And the configuration "checked" sets checks = [address, thread]
+    And the task "t" uses that rule and sets its checks = config.checks
+    When the user runs "jolt build t@checked"
+    Then the build succeeds and the rule's job gets address and thread
+
+  @DSL-041-S17
+  Scenario: A configuration's name that the param's type doesn't list is an error naming the type's names
+    Given the configuration "loudest" sets level = everything
+    And the task "t" uses rule.lint and sets lint.warnings = config.level
+    When the user runs "jolt build t@loudest"
+    Then evaluation fails with an error naming everything and the names default, all and extra
