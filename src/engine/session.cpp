@@ -11361,7 +11361,14 @@ private:
                     std::rotate(kept.records.begin(), it, it + 1);
                     WriteInstanceFingerprints(*store, name, kept.records);
                 }
-                used = std::make_shared<const InstanceFingerprints>(kept.records.front());
+                if (checkKept_) {
+                    used = std::make_shared<const InstanceFingerprints>(kept.records.front());
+                } else {
+                    // The others aren't written again (keepInstanceFingerprints).
+                    used = std::make_shared<const InstanceFingerprints>(std::move(kept.records.front()));
+                    kept.records.clear();
+                    kept.records_read = false;
+                }
             }
         }
         kept.used = used;
@@ -11538,6 +11545,10 @@ private:
                 if ((kept.used && !checkKept_) || !kept.evaluation || !kept.unsupported.empty() || kept.changed) continue;
                 all.emplace_back(name, std::move(kept));
             }
+            // A session whose process exits after it leaves the rest as it
+            // is (SessionOptions::exits_after): a record of every task
+            // instance takes a while to destroy.
+            if (opts_.exits_after) (void)new std::map<std::string, InstanceKept>(std::move(instanceKept_));
             instanceKept_.clear();
             instanceEvaluations_.clear();
         }
