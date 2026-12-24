@@ -11532,7 +11532,7 @@ private:
         ident::Digest record{};
         std::vector<std::string> dirs;  // in the order of their paths
         ident::Digest content{};
-        std::vector<ident::Digest> producers;
+        std::vector<std::pair<ident::Digest, ident::Digest>> producers;
     };
     gopp::sync::Mutex listsMu_;
     bool listsRead_ = false;
@@ -11556,10 +11556,10 @@ private:
     }
     // Whether a task instance's record is one whose lists were found the
     // same, when the directories that hold their files were what they are
-    // now, and the local cache has the artifacts the generated ones were
-    // read in, as comparing the lists would read them.
+    // now, and the local cache's artifacts that the generated ones were
+    // read in hold what they held, read as comparing the lists reads them.
     bool listsFound(const std::string& name, const ident::Digest& record) {
-        std::vector<ident::Digest> producers;
+        std::vector<std::pair<ident::Digest, ident::Digest>> producers;
         {
             std::lock_guard lock(listsMu_);
             readListsLocked();
@@ -11574,7 +11574,10 @@ private:
             if (DirectoriesContent(now) != it->second.content) return false;
             producers = it->second.producers;
         }
-        return std::all_of(producers.begin(), producers.end(), [&](const ident::Digest& fp) { return cache_->Contains(ident::Hex(fp)); });
+        return std::all_of(producers.begin(), producers.end(), [&](const auto& producer) {
+            auto now = executor_->ArtifactContent(producer.first);
+            return now && *now == producer.second;
+        });
     }
     // Its lists were compared and are the same: with the directories of
     // their files, if every one is a file of the workspace index's
@@ -11601,7 +11604,9 @@ private:
         for (const auto& producer : in.producers) {
             auto fp = producers.find(producer);
             if (fp == producers.end()) return;
-            found.producers.push_back(fp->second);
+            auto held = executor_->ArtifactContent(fp->second);
+            if (!held) return;
+            found.producers.emplace_back(fp->second, *held);
         }
         std::lock_guard lock(listsMu_);
         listsNow_.insert_or_assign(name, std::move(found));
@@ -11690,10 +11695,11 @@ private:
                 for (std::size_t k = 0; k < rec.jobs.size(); ++k) {
                     if (!rec.jobs[k].candidates) continue;
                     auto now = executor_->CandidatesContent(te.jobs[k], producers, &dirs);
-                    if (found && now && *now != *rec.jobs[k].candidates) {
+                    if (found && (!now || *now != *rec.jobs[k].candidates)) {
                         failure = std::format("{}: JOLT_CHECK_KEPT: the list of candidate headers of its job {} was found the same, with the "
                                               "directories of its files as they are now, and isn't: its hash {} isn't the kept fingerprints' {}",
-                                              name, rec.jobs[k].name, ident::Hex(*now), ident::Hex(*rec.jobs[k].candidates));
+                                              name, rec.jobs[k].name, now ? ident::Hex(*now) : std::string("can't be made"),
+                                              ident::Hex(*rec.jobs[k].candidates));
                     }
                     if (!now || *now != *rec.jobs[k].candidates) return "a list of candidate headers changed";
                 }

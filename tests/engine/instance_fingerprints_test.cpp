@@ -137,7 +137,7 @@ TEST(IDENT005, Lists_WhatIsWrittenIsRead) {
     app.record = ListsRecord(record("two"));
     app.dirs = {0, 2};
     app.content = digest("the root and lib/include");
-    app.producers = {digest("gen"), digest("proto")};
+    app.producers = {{digest("gen"), digest("gen's files")}, {digest("proto"), digest("proto's files")}};
     lists.records["app@linux-amd64-gcc"] = app;
     lists.records["none@linux-amd64-gcc"] = VerifiedLists::Record{};
     WriteVerifiedLists(store, lists);

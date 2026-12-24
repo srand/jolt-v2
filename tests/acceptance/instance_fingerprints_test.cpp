@@ -2,6 +2,7 @@
 // task instance whose jobs are C++ compiles, archives and links, and none
 // of what computing their fingerprints read changed, gets them from what an
 // earlier build kept, without a lookup of any of its jobs.
+#include "cache/local.hpp"
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
@@ -14,6 +15,7 @@
 
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -38,8 +40,10 @@ protected:
     // The jobs whose lookups were made, by name, in order.
     gopp::sync::Mutex lookedMu;
     std::vector<std::string> looked;
-    // The jobs declared with what executing them needs, by name.
+    // The jobs declared with what executing them needs, by name; and what
+    // a test does as one is.
     std::vector<std::string> declared;
+    std::function<void(const std::string&)> onDeclared;
 
     // The Background: lib, with a.cpp, which includes x.h, and b.cpp, which
     // includes y.h; app, whose main.cpp includes x.h; and app built.
@@ -172,8 +176,11 @@ rule gen.header {
             looked.push_back(name);
         };
         o.declared = [this](const std::string& name) {
-            std::lock_guard lock(lookedMu);
-            declared.push_back(name);
+            {
+                std::lock_guard lock(lookedMu);
+                declared.push_back(name);
+            }
+            if (onDeclared) onDeclared(name);
         };
         return RunSession(o);
     }
@@ -442,6 +449,54 @@ TEST_F(InstanceFingerprintsTest, IDENT005_AJobWhoseArtifactIsFoundCorruptAtItsLo
     EXPECT_EQ(declaredOf("app"), 0u) << printed;
 }
 
+// A job that runs after all, because the local cache lost the artifact of
+// a job whose output it reads since its task instance's record was
+// matched, gets that job run again too: a compile, declared then with the
+// headers staged for it.
+TEST_F(InstanceFingerprintsTest, IDENT005_ACompileWhoseArtifactIsGoneWhenItsLinkRunsAgainIsDeclaredAndRunsAgain) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    const std::string link = fingerprintOf("app", "cxx.link"), compile = fingerprintOf("app", "cxx.compile");
+    ASSERT_EQ(link.size(), 64u);
+    ASSERT_EQ(compile.size(), 64u);
+    const std::string files = Join(cache, "artifacts", link.substr(0, 2), link, "files");
+    std::string program;
+    for (const auto& rel : WalkTree(files)) {
+        if (IsRegular(Join(files, rel))) program = Join(files, rel);
+    }
+    ASSERT_FALSE(program.empty()) << files;
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    {
+        ASSERT_TRUE(Chmod(program, 0755));
+        auto [f, err] = gopp::os::OpenFile(program, gopp::os::O_RDWR_, 0);
+        ASSERT_FALSE(err) << err.Error().view();
+        f->WriteAt(gopp::as_bytes(std::string_view("corrupt")), 0);
+        f->Close();
+    }
+    // The compile's artifact goes as app's jobs are declared for the link.
+    bool removed = false;
+    onDeclared = [&](const std::string&) {
+        if (removed) return;
+        removed = true;
+        RemoveAll(Join(cache, "artifacts", compile.substr(0, 2), compile));
+    };
+    auto r = run({"app"});
+    onDeclared = nullptr;
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    EXPECT_TRUE(removed);
+    EXPECT_EQ(executed(r, "main.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "cxx.link"), 1u) << printed;
+    EXPECT_EQ(executed(r, ""), 2u) << printed;
+    EXPECT_EQ(declaredOf("app"), 2u) << printed;
+    EXPECT_EQ(declaredOf("lib"), 0u) << printed;
+    const std::string placed = ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
+    EXPECT_TRUE(placed.starts_with("\x7f" "ELF")) << placed.substr(0, 8);
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(executed(again, ""), 0u) << printed;
+}
+
 // Rule 3: the lists of candidate headers are compared against the
 // workspace index. A build that finds a record's lists the same keeps
 // that, with the directories that hold the lists' files as the workspace
@@ -512,6 +567,92 @@ TEST_F(InstanceFingerprintsTest, IDENT005_ADirectoryOfAListsFilesThatChangesComp
     EXPECT_TRUE(uses("app")) << printed;
 }
 
+// A header that changes changes its directory in the workspace index: with
+// the lists kept as found the same, the result is S03's.
+TEST_F(InstanceFingerprintsTest, IDENT005_AHeaderThatChangesAfterItsListsWereFoundTheSameIsRead) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    ASSERT_TRUE(uses("lib")) << printed;
+    ASSERT_TRUE(jolt::engine::ReadVerifiedLists(store()).has_value());
+    write("lib/y.h", "#pragma once\nint lib_b();\nint lib_c();\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "b.cpp"), 1u) << printed;
+    EXPECT_EQ(executed(r, "a.cpp"), 0u) << printed;
+    EXPECT_EQ(executed(r, "main.cpp"), 0u) << printed;
+    EXPECT_TRUE(usesNoneBecause("lib", "a list of candidate headers changed")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "a list of candidate headers changed")) << printed;
+}
+
+// A header in a directory the workspace index's walk doesn't list, such as
+// a hidden one, is in no directory of the index: the lists that hold it
+// are compared in every build, and a change to it is found.
+TEST_F(InstanceFingerprintsTest, IDENT005_ListsWithAHeaderTheWorkspaceIndexDoesntListAreAlwaysCompared) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("lib/jolt.build", R"(task lib {
+  cxx.sources = ["a.cpp", "b.cpp"]
+  cxx.headers = ["x.h", "y.h", ".more/z.h"]
+  export headers {
+    incpaths = ["."]
+  }
+  use rule.cxx.library
+}
+)");
+    write("lib/.more/z.h", "#pragma once\nint lib_z();\n");
+    write("lib/b.cpp", "#include \"y.h\"\n#include \".more/z.h\"\nint lib_b() { return 2; }\n");
+    built();
+    for (int k = 0; k < 2; ++k) {
+        ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+        EXPECT_TRUE(uses("lib")) << printed;
+        EXPECT_TRUE(uses("app")) << printed;
+        auto lists = jolt::engine::ReadVerifiedLists(store());
+        EXPECT_TRUE(!lists || (!lists->records.contains(instance("lib")) && !lists->records.contains(instance("app")))) << k;
+    }
+    write("lib/.more/z.h", "#pragma once\nint lib_z();\nint lib_zz();\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "b.cpp"), 1u) << printed;
+    EXPECT_TRUE(usesNoneBecause("lib", "a list of candidate headers changed")) << printed;
+}
+
+// The lists of a record with a generated header aren't compared again
+// either, while the artifact the header was read in holds the same files:
+// not once the local cache holds another artifact under the generating
+// job's fingerprint, as when it was removed and the job ran again with
+// another result.
+TEST_F(InstanceFingerprintsTest, IDENT005_ListsWithAGeneratedHeaderArentComparedAgainWhileItsArtifactHoldsTheSame) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    withGen();
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    ASSERT_TRUE(uses("app")) << printed;
+    auto lists = jolt::engine::ReadVerifiedLists(store());
+    ASSERT_TRUE(lists.has_value());
+    ASSERT_EQ(lists->records.at(instance("app")).producers.size(), 1u);
+    const std::string fp = jolt::ident::Hex(lists->records.at(instance("app")).producers.front().first);
+    markFound("app");
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    EXPECT_TRUE(uses("app")) << printed;
+    // The artifact again, with another gen.h.
+    {
+        auto opened = jolt::cache::LocalCache::Open(cache);
+        ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened)) << std::get<std::string>(opened);
+        auto& lc = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+        auto read = lc.Read(fp, false);
+        ASSERT_TRUE(std::holds_alternative<jolt::cache::Artifact>(read)) << std::get<std::string>(read);
+        const auto artifact = std::get<jolt::cache::Artifact>(read);
+        ASSERT_EQ(artifact.files.size(), 1u);
+        RemoveAll(Join(cache, "artifacts", fp.substr(0, 2), fp));
+        const std::string src = Join(Dir(ws), "again");
+        WriteFile(Join(src, artifact.files.front().path), "#define GEN 2\n");
+        auto err = lc.Store(fp, src, {artifact.files.front().path}, artifact.output);
+        ASSERT_FALSE(err) << *err;
+    }
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "a list of candidate headers changed")) << printed;
+}
+
 // A generated header of a list is read in the artifact of the job that
 // generates it: a record whose lists were found the same is compared
 // again when the local cache no longer has that artifact, as it is without
@@ -528,7 +669,7 @@ TEST_F(InstanceFingerprintsTest, IDENT005_ListsWithAGeneratedHeaderAreComparedAg
     // Found the same again, with the artifact there.
     ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
     ASSERT_TRUE(uses("app")) << printed;
-    const std::string fp = jolt::ident::Hex(found.producers.front());
+    const std::string fp = jolt::ident::Hex(found.producers.front().first);
     ASSERT_TRUE(IsDir(Join(cache, "artifacts", fp.substr(0, 2), fp)));
     RemoveAll(Join(cache, "artifacts", fp.substr(0, 2), fp));
     auto r = run({"app"});

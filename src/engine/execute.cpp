@@ -6948,8 +6948,32 @@ std::shared_ptr<const Executor::ArtifactFiles> Executor::artifactFiles(const ide
     auto files = std::make_shared<ArtifactFiles>();
     files->reserve(art->files.size());
     for (const auto& f : art->files) files->insert_or_assign(f.path, cache::ContentDigest(f));
+    std::vector<const ArtifactFiles::value_type*> byPath;
+    byPath.reserve(files->size());
+    for (const auto& f : *files) byPath.push_back(&f);
+    std::sort(byPath.begin(), byPath.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.List(byPath.size());
+    for (const auto* f : byPath) {
+        e.String(f->first);
+        e.Bytes(f->second);
+    }
+    entry->content = h.Final();
     entry->files = std::move(files);
     return entry->files;
+}
+
+std::optional<ident::Digest> Executor::ArtifactContent(const ident::Digest& fingerprint) {
+    if (!artifactFiles(fingerprint)) return std::nullopt;
+    std::shared_ptr<ArtifactRead> entry;
+    {
+        std::lock_guard lock(candidateListsMu_);
+        entry = artifactReads_.at(fingerprint);
+    }
+    std::lock_guard reading(entry->mu);
+    if (!entry->files) return std::nullopt;
+    return entry->content;
 }
 
 std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root) {
@@ -8013,7 +8037,10 @@ std::optional<VerifiedLists> ReadVerifiedLists(const keep::Store& store) {
         }
         record.content = r.Digest();
         const std::uint64_t producers = r.Number();
-        for (std::uint64_t p = 0; r.ok && p < producers; ++p) record.producers.push_back(r.Digest());
+        for (std::uint64_t p = 0; r.ok && p < producers; ++p) {
+            const ident::Digest fp = r.Digest();
+            record.producers.emplace_back(fp, r.Digest());
+        }
         out.records.insert_or_assign(std::move(instance), std::move(record));
     }
     if (!r.ok || r.at != bytes->size()) return std::nullopt;
@@ -8032,7 +8059,10 @@ void WriteVerifiedLists(const keep::Store& store, const VerifiedLists& lists) {
         for (std::uint32_t dir : record.dirs) putNumber(out, dir);
         putDigest(out, record.content);
         putNumber(out, record.producers.size());
-        for (const auto& fp : record.producers) putDigest(out, fp);
+        for (const auto& [fp, content] : record.producers) {
+            putDigest(out, fp);
+            putDigest(out, content);
+        }
     }
     store.Write(verifiedListsName, ident::Digest{}, out);
 }

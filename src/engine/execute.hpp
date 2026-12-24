@@ -151,9 +151,11 @@ struct VerifiedLists {
         std::vector<std::uint32_t> dirs;  // in dirs below, in the order of their paths
         ident::Digest content{};          // DirectoriesContent of them, as they were
         // The fingerprints of the jobs that generate files of its lists,
-        // which were read in their artifacts: a later build has to find
-        // those in the local cache too.
-        std::vector<ident::Digest> producers;
+        // which were read in their artifacts, each with what its artifact
+        // held (Executor::ArtifactContent): a later build has to find the
+        // same in the local cache, where an artifact that was removed may
+        // be stored again with other files.
+        std::vector<std::pair<ident::Digest, ident::Digest>> producers;
         bool operator==(const Record&) const = default;
     };
     // Relative to the workspace's root; "" is the root.
@@ -808,6 +810,11 @@ public:
     // workspace whole, or the snapshot has no such directory. Waits for
     // the snapshot.
     std::optional<ident::Digest> DirectoryNow(const std::string& dir);
+    // What the local cache's artifact of a fingerprint holds, as a list of
+    // candidate headers reads it: every file's path and content. Read once
+    // in a build, which counts a use of the artifact; nothing if the cache
+    // has none or it can't be read.
+    std::optional<ident::Digest> ArtifactContent(const ident::Digest& fingerprint);
     // The include record a compile's fingerprint came from, as its task
     // instance's kept fingerprints have it (IDENT-004); nothing if none
     // has that fingerprint.
@@ -1437,6 +1444,7 @@ private:
     struct ArtifactRead {
         gopp::sync::Mutex mu;
         std::shared_ptr<const ArtifactFiles> files;
+        ident::Digest content{};  // of files, by path
     };
     std::map<ident::Digest, std::shared_ptr<ArtifactRead>> artifactReads_;
     std::shared_ptr<const ArtifactFiles> artifactFiles(const ident::Digest& fingerprint);

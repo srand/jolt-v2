@@ -374,6 +374,16 @@ TEST_F(SbomTest, SBOM001_S05_TheDocumentIsCachedUntilATaskOfTheClosureChanges) {
 // which names the versions, is found in the cache.
 TEST_F(SbomTest, SBOM001_TheVersionsOfTaskInstancesThatUseTheirKeptFingerprintsAreTheSame) {
     JOLT_SKIP_LINUX_WORKSPACE();
+    // As a build without the check does it: with it, every job is
+    // declared at once.
+    const std::string check(gopp::os::Getenv("JOLT_CHECK_KEPT").view());
+    gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+    struct Restore {
+        const std::string& check;
+        ~Restore() {
+            if (!check.empty()) gopp::os::Setenv("JOLT_CHECK_KEPT", check);
+        }
+    } restore{check};
     // The program links here: zlib.c is C.
     write("app/main.cpp", "extern \"C\" int zlib_version();\nint main() { return zlib_version() == 131 ? 0 : 1; }\n");
     auto o = options({"app.sbom"});
