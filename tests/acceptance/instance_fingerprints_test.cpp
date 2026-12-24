@@ -545,11 +545,18 @@ TEST_F(InstanceFingerprintsTest, IDENT005_S10_AChangedInputOfAJobOfAnotherKindSe
     write("gen/gen.h.in", "#define GEN 1\n#define MORE 2\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(executed(r, instance("gen")), 1u) << printed;
-    EXPECT_EQ(executed(r, ""), 1u) << printed;
+    // The commands that ran: the compile of main.cpp, which waited for the
+    // header, is a hit once it is there, as it doesn't include it.
+    std::vector<std::string> ran;
+    for (const auto& l : lines()) {
+        if (l.starts_with("run ")) ran.push_back(l.substr(4));
+    }
+    ASSERT_EQ(ran.size(), 1u) << printed;
+    EXPECT_TRUE(ran[0].starts_with(instance("gen") + " ")) << printed;
     EXPECT_GT(lookedUp("app", "main.cpp"), 0u) << printed;
     EXPECT_TRUE(uses("lib")) << printed;
-    EXPECT_TRUE(usesNoneBecause("app", "of the task instance \"" + instance("gen") + "\" has another fingerprint")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "the job " + instance("gen") + " ")) << printed;
+    EXPECT_TRUE(usesNoneBecause("app", "has another fingerprint")) << printed;
     // And the build after it uses the record that one kept.
     auto again = run({"app"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
