@@ -128,8 +128,8 @@ the connection fails in both. What an audit adds is the report, and the
 report is expensive. To know what a command tried, Jolt has the Linux
 kernel stop the command at every system call that names a path or an
 address and ask Jolt about it, and a compiler makes thousands of those.
-On a workspace of 20,000 small C++ files, a build from scratch took 553 s
-with every job watched and 325 s without, on the same 8 CPUs. So builds
+On a workspace of 20,000 small C++ files, a build from scratch took 504 s
+with `--audit` and 313 s without, on the same 8 CPUs. So builds
 run without it, and you audit when you want the answer.
 
 **When to audit.** Audit when a command fails because it can't find
