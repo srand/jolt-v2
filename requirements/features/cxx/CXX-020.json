@@ -3,7 +3,7 @@
   "title": "Write a configuration header from named values with rule.cxx.config, alone or into a config.h.in template of Meson or autoheader",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors whose sources read a config.h get that header from the values of the recipe, the results of checks (CXX-019) among them, as a cached job: either written whole, as Meson's configure_file writes one from configuration data, or by filling the config.h.in that the project already has for Meson or for autoconf.",
   "preconditions": [
     "A task uses rule.cxx.config (DSL-008)."
@@ -41,11 +41,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "User's decisions 2026-12-25: the results of checks reach sources through a header of defines and through a project's own templates; names are the recipe's, as in Meson. CMake's templates are CMAKE-004's rule.cmake.template, which takes check results in its values as they are. Rule 6 is tested against the meson of the test machine (shell.nix): the same template and configuration data give the same bytes."
+    "notes": "User's decisions 2026-12-25: the results of checks reach sources through a header of defines and through a project's own templates; names are the recipe's, as in Meson. CMake's templates are CMAKE-004's rule.cmake.template, which takes check results in its values as they are. Rule 6 is tested against the meson of the test machine (shell.nix): the same template and configuration data give the same bytes. User's decisions 2026-12-25 on the draft's questions (\"otherwise looking good\"): an entry that the template never uses fails the job; a false define writes #undef <name> in a header without a template; the rule is rule.cxx.config in the family cxx, with params that only a use block sets."
   },
-  "open_questions": [
-    "Rule 8 fails the job for an entry that the template never uses (strict, as CMAKE-004 rule 5 is strict about a reference without a value). Meson only warns in that case. Fail, warn or accept?",
-    "defines false writes #undef <name>, as Meson does, in a header without a template; autoconf writes /* #undef <name> */, which doesn't undefine a macro that a compile's -D set. Keep Meson's?",
-    "The rule's name and family: rule.cxx.config in the family cxx, with params that a use block sets and task scope doesn't fill (rule 2)."
-  ]
+  "open_questions": []
 }

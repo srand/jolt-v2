@@ -3,7 +3,7 @@
   "title": "Read the result of a check job while a task is evaluated, with builtin check functions",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors whose project adapts to its platform, in the sources it compiles, the libraries it requires and the defines it sets, decide those in the recipe from what the toolchain and its target provide, as configure scripts and Meson projects do, and get each answer from a job that is cached and shared like any other instead of from a script that runs before every build.",
   "preconditions": [
     "A task, or a rule it uses, calls a check function (CXX-019)."
@@ -18,7 +18,8 @@
     "The evaluations of different task instances wait for their checks independently of each other. Within one task instance, the check calls whose arguments are all literals are declared when its evaluation begins and run in parallel, those in a branch that the evaluation then doesn't take included; a call with another argument is declared when the evaluation reaches it. A check that was declared and whose result the evaluation never reads counts for nothing: it is no influence of the task instance, it isn't shown for it (rule 10), and its failure (rule 6) fails nothing.",
     "With a toolchain from a task (DSL-016), a check job waits for the toolchain artifact, as a compile does (DSL-016 rule 4), so the evaluation of a task instance that reads a check waits for the jobs that produce that artifact, and for nothing else of the toolchain task. A task instance whose evaluation waits, through a check, for an artifact that the same task instance's jobs produce, as a toolchain task that calls a check in the configuration that uses its own toolchain does, is a cycle: the build fails with the error of ENGINE-INV-001, naming the jobs in the cycle.",
     "A check job's log (ENGINE-006) holds the source it compiled, the command, what the compiler and linker printed and the result, so that a surprising answer can be explained as with autoconf's config.log. When a check job has run, its line names the call and its result, and the task instance whose evaluation declared it first, for example \"succeeded calc@linux-amd64-gcc cxx.check cc.has_header(\\\"unistd.h\\\") = true (0.1 s)\". A check found in a cache gets no line at the default level, like any lookup.",
-    "jolt inspect (ENGINE-009) shows, for the task instance, each check whose result its evaluation read: the call with the values of its arguments, and the result. jolt inspect, jolt list and jolt generate look up and run the check jobs that the evaluations they make read, as jolt build does. jolt lsp (IDE-001) never runs a check job: it uses a result that the local cache has, and for a call whose result isn't there it reports an information diagnostic at the call, saying that the check hasn't run and that building the task runs it, and reports no other diagnostic that depends on the evaluation of that task instance.",
+    "jolt inspect (ENGINE-009) shows, for the task instance, each check whose result its evaluation read: the call with the values of its arguments, and the result. jolt inspect, jolt list and jolt generate look up and run the check jobs that the evaluations they make read, as jolt build does.",
+    "jolt lsp (IDE-001) runs the check jobs its diagnostics need, in the background, without holding back its answers to the editor. When the evaluation of a task instance for diagnostics reads a check, the server uses the result the local cache has; otherwise, when the document is opened or saved, it runs the check job on its own machine, in the sandbox and counted against the machine's CPU limit (ENGINE-005), and adds its artifact to the local cache, where the next build finds it. It never asks the shared cache or a scheduler, and never builds a toolchain task: a check whose toolchain artifact (rule 8) the local cache doesn't have isn't run. While a check that a task instance reads has no result, the server reports an information diagnostic at the call, saying that the check is running, or that saving the file or building the task runs it, and reports no other diagnostic that depends on that task instance's evaluation; when the result arrives, it evaluates the task instance again and publishes its diagnostics. A check job that fails (rule 6) is an error diagnostic at the call. A check job that no open document's evaluation reads any more is cancelled.",
     "A kept evaluation (ENGINE-020) records, for each check whose result the evaluation read, the check job as declared and its result. It is usable while the fingerprint of each such job, computed now as its lookup would compute it, is the recorded one; no check job is declared or looked up for a task instance that uses its kept evaluation. With -vv, a kept evaluation that isn't used because of a check names the call. With JOLT_CHECK_KEPT=1 the checks are looked up, and run if missing, and the command fails when a result differs from the recorded one.",
     "Evaluation stays without hidden inputs (DSL-003): a check's result depends only on what its job's fingerprint covers, so evaluating the same recipe with the same parameters, configuration, glob results and toolchain gives the same result on every machine (DSL-003 rule 6)."
   ],
@@ -36,7 +37,8 @@
     "DSL-044-S06",
     "DSL-044-S07",
     "DSL-044-S08",
-    "DSL-044-S09"
+    "DSL-044-S09",
+    "DSL-044-S10"
   ],
   "contracts": [],
   "decisions": [
@@ -49,12 +51,7 @@
       "integration",
       "unit"
     ],
-    "notes": "User's request 2026-12-25: autoconf/Meson-style tests of headers, symbols, type sizes and so on, whose results recipes can also use in conditions; checks never run the program they build. Integration: a check job on a worker (--remote) and from the shared cache; rule 7's parallel checks. On approval, three approved requirements get a sentence each and need the user's word for it: ENGINE-020 rule 2 gets the item of rule 11 (without it, rule 5 there keeps no evaluation that read a check); DSL-003 rule 5 lists the check functions among the built-in operations and rule 6 names the toolchain; ENGINE-009 gets rule 10's section."
+    "notes": "User's request 2026-12-25: autoconf/Meson-style tests of headers, symbols, type sizes and so on, whose results recipes can also use in conditions; checks never run the program they build. User's decisions 2026-12-25 on the draft's questions (\"Lsp runs checks in background, otherwise looking good\"): calls are written cc.<name>(...) and cxx.<name>(...); a task instance's checks with literal arguments start up front and in parallel (rule 7); jolt lsp runs check jobs in the background (rule 11), which amended IDE-001 rule 4; ENGINE-020 rule 2 got item (j), DSL-003 rules 5 and 6 name the check functions and their results, and ENGINE-009 got rule 17. In rule 11, that the server starts a check when a document is opened or saved and not on each change, uses the local cache only and never builds a toolchain task are the drafter's, so that typing doesn't start a compile for every keystroke. Integration: a check job on a worker (--remote) and from the shared cache; rule 7's parallel checks; rule 8's cycle."
   },
-  "open_questions": [
-    "Is a call written cc.has_header(...), under the names cc (C) and cxx (C++) as CXX-019 drafts, or otherwise: one name with a language argument, such as check.has_header(\"x.h\", language = cxx)?",
-    "Rule 7 starts a task instance's checks with literal arguments up front and in parallel, those of branches that aren't taken included (at most wasted compiles, each cached). The alternative runs each check when the evaluation reaches it, one after the other within a task instance: nothing wasted, but a task with 100 checks waits for 100 compiles in a row the first time.",
-    "Rule 10 for jolt lsp: never run a check, use what the local cache has, and otherwise show a hint at the call. The alternative lets the language server run check jobs in the background, which makes an editor compile on its own.",
-    "Rule 11 adds an item to ENGINE-020 rule 2, and rules 1 and 12 add to DSL-003 rules 5 and 6: approved requirements that need re-approval of those sentences. Without the ENGINE-020 change, a task instance that reads a check is evaluated in every build."
-  ]
+  "open_questions": []
 }

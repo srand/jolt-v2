@@ -3,7 +3,7 @@
   "title": "Test the toolchain for headers, functions, types, sizes, flags and libraries with the check functions cc.* and cxx.*",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors who port or maintain a C or C++ project that used a configure script or Meson's compiler checks ask the same questions in a recipe: whether a header, a function, a type or a library is there, how large a type is, whether the compiler takes a flag. They get the answers for the configuration's target, cross-compiled ones included, without running a program.",
   "preconditions": [
     "The configuration of the task instance has a gcc, clang or msvc toolchain (CXX-004)."
@@ -52,12 +52,7 @@
       "unit",
       "integration"
     ],
-    "notes": "User's decisions 2026-12-25: all four groups of checks (have-checks, sizes and layout, custom snippets, flags and libraries); no check ever runs the program it built; names of defines are the recipe's, as in Meson. The includes argument is the drafter's addition, because a string is written on one line (DSL-001 rule 9) and a prefix of several #include lines reads badly. Integration: the scenarios against the gcc of shell.nix, the msvc toolchain of JOLT_TEST_XWIN (clang-cl) and a cross-compiling configuration (windows-amd64-gcc), where sizeof(long) is 4."
+    "notes": "User's decisions 2026-12-25: all four groups of checks (have-checks, sizes and layout, custom snippets, flags and libraries); no check ever runs the program it built; names of defines are the recipe's, as in Meson. The includes argument is the drafter's addition, because a string is written on one line (DSL-001 rule 9) and a prefix of several #include lines reads badly. Integration: the scenarios against the gcc of shell.nix, the msvc toolchain of JOLT_TEST_XWIN (clang-cl) and a cross-compiling configuration (windows-amd64-gcc), where sizeof(long) is 4. User's decisions 2026-12-25 on the draft's questions (\"otherwise looking good\"): the names as drafted; requires takes system libraries only, and a check against a task's artifacts is out of scope; cc.has_function is false for a function that is only a compiler builtin; a check doesn't get the task's cxx.* values."
   },
-  "open_questions": [
-    "Names: cc.<name> for C and cxx.<name> for C++, with Meson's function names (has_header, check_header, has_header_symbol, has_function, has_type, has_member, sizeof, alignment, compiles, links, has_argument, has_link_argument), plus endian and has_library, which Meson spells host_machine.endian() and find_library(). See DSL-044's first question.",
-    "requires takes system libraries only. Meson's dependencies: also takes a library the project builds, which here would make a task's evaluation wait for another task's jobs. Drafted as out of scope: a check against a task's artifacts.",
-    "cc.has_function is false for a function that exists only as a compiler builtin (Meson answers true when __builtin_<name> links, and warns that this gives false positives). Keep it strict?",
-    "A check doesn't get the task's cxx.flags or cxx.defines (rule 3): a task that compiles with -D_GNU_SOURCE passes defines = [\"_GNU_SOURCE\"] to the checks that need it. The alternative, checks that follow the task's values, makes a value that depends on a check of itself a cycle."
-  ]
+  "open_questions": []
 }

@@ -86,3 +86,12 @@ Feature: Read the result of a check job while a task is evaluated
   Scenario: jolt inspect shows the checks a task instance read
     When the user runs "jolt inspect net@linux-amd64-gcc"
     Then the output lists the check cc.has_header("sys/epoll.h") with the result true
+
+  @DSL-044-S10
+  Scenario: The language server runs a check in the background and then reports
+    Given no cache has the check
+    And "net/jolt.build" also sets cxx.std to "c++99", a value the param doesn't allow
+    When an editor opens "net/jolt.build" with "jolt lsp"
+    Then the server first publishes an information diagnostic at cc.has_header("sys/epoll.h") saying that the check is running
+    And one cxx.check job runs on the machine and its artifact is in the local cache
+    And the server then publishes the evaluation error of cxx.std, without the information diagnostic
