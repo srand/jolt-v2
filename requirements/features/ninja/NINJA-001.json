@@ -46,7 +46,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Reuses the Ninja import of CMAKE-002 and MESON-002 (parsing, phony, generator, dyndep, depfile fingerprints). Amends DSL-008 rule 3 (family ninja). User's decisions 2026-12-15: build file from the workspace or another job; both modes, import by default; toolchain on PATH plus granted host programs; files artifact of the targets. Amended 2026-12-15 (user-approved): rule 9 widened: paths in commands and absolute paths into the same workspace or artifact extend the candidate tree."
+    "notes": "Reuses the Ninja import of CMAKE-002 and MESON-002 (parsing, phony, generator, dyndep, depfile fingerprints). Amends DSL-008 rule 3 (family ninja). User's decisions 2026-12-15: build file from the workspace or another job; both modes, import by default; toolchain on PATH plus granted host programs; files artifact of the targets. Amended 2026-12-15 (user-approved): rule 9 widened: paths in commands and absolute paths into the same workspace or artifact extend the candidate tree. Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S06 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }

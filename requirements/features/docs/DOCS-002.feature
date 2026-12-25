@@ -62,5 +62,5 @@ Feature: Generate API documentation with doxygen using rule.doxygen
   @DOCS-002-S08
   Scenario: A file the Doxyfile names but the task doesn't declare fails the build
     Given "lib/Doxyfile" sets LAYOUT_FILE = "layout.xml", which the task doesn't declare in data
-    When the user runs "jolt build lib.docs"
+    When the user runs "jolt build --audit lib.docs"
     Then the doxygen job fails with the sandbox's error naming "lib/layout.xml"

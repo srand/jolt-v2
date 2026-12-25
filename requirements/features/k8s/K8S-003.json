@@ -36,7 +36,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Tests build overlays of the test workspace with the kustomize of shell.nix (granted with use host.kustomize in jolt.verify). User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: inputs are listed (default every file below dir), Jolt doesn't follow kustomization files; an overlay using a dependency's manifests as a resource is not part of this requirement."
+    "notes": "Tests build overlays of the test workspace with the kustomize of shell.nix (granted with use host.kustomize in jolt.verify). User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: inputs are listed (default every file below dir), Jolt doesn't follow kustomization files; an overlay using a dependency's manifests as a resource is not part of this requirement. Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S02 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }

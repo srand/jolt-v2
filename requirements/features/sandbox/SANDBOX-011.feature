@@ -66,9 +66,10 @@ Feature: Check jobs for sandbox violations only in a build that audits
   @SANDBOX-011-S08
   Scenario: A worker audits the jobs of a build that audits
     Given a scheduler, a shared cache and a worker "w1" that offers the toolchain of "linux-amd64-gcc"
+    And the job's command also connects to 93.184.216.34 port 443, ignoring the error
     When the user runs "jolt build --remote-only --audit gen" in "ws"
     Then the job runs on "w1" and fails
-    And the error names the job, the path of "gen/secret.txt" in the worker's workspace and the access "read"
+    And the error names the job and the connection to "93.184.216.34:443"
     And "jolt build --remote-only --salt other gen" runs the job on "w1" again, where it succeeds
 
   @SANDBOX-011-S09

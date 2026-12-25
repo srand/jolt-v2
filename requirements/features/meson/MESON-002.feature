@@ -47,7 +47,7 @@ Feature: Build a Meson project as one job per edge of its Ninja graph, rule.meso
   @MESON-002-S05
   Scenario: A custom target that runs a host program the task doesn't grant fails its job
     Given the use block of "pix" has no use host.python3 and the custom target runs python3
-    When the user runs "jolt build pix"
+    When the user runs "jolt build --audit pix"
     Then the meson.edge job for "version.h" fails with the sandbox's error naming the job and the path of python3
 
   @MESON-002-S06

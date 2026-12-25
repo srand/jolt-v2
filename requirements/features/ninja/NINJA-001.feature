@@ -43,7 +43,7 @@ Feature: Build a Ninja build file with rule.ninja, one job per edge or as one op
   @NINJA-001-S06
   Scenario: A program that isn't granted
     Given an edge of "hello/build.ninja" runs "python3 gen.py" and hello grants no host python3
-    When the user runs "jolt build hello"
+    When the user runs "jolt build --audit hello"
     Then that edge's job fails with the sandbox's error naming the job and the python3 it tried to run
 
   @NINJA-001-S07

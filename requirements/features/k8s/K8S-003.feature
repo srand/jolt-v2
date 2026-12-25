@@ -25,7 +25,7 @@ Feature: Build a Kustomize overlay into a manifests artifact with rule.kustomize
   @K8S-003-S02
   Scenario: A file left out of inputs isn't readable
     Given the use block sets inputs = glob("**")
-    When the user runs "jolt build app.prod"
+    When the user runs "jolt build --audit app.prod"
     Then the build fails with the sandbox's error naming "deploy/base/kustomization.yaml"
 
   @K8S-003-S03

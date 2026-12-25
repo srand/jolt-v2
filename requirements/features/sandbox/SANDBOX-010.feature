@@ -40,7 +40,7 @@ Feature: Run 32-bit programs, and programs a registered emulator runs, in a job'
   Scenario: Without caps.emulation, an emulator registered without the F flag is named in the error
     Given the machine has qemu-arm registered with binfmt_misc without the F flag, as "/usr/bin/qemu-arm"
     And the rule of "armtest" doesn't declare caps.emulation
-    When the user runs "jolt build armtest" in "ws"
+    When the user runs "jolt build --audit armtest" in "ws"
     Then the job fails with an error naming "bin/test-arm", "/usr/bin/qemu-arm" and caps.emulation
 
   @SANDBOX-010-S07

@@ -79,7 +79,7 @@ Feature: Run googletest programs with rule.googletest.run and publish their JUni
     And the use block of "unittests" also has use host.sh
     When the user runs "jolt build unittests"
     Then "Shell.Runs" passes
-    And without use host.sh the googletest.run job fails with the sandbox's error naming the path of sh
+    And without use host.sh the googletest.run job of "jolt build --audit unittests" fails with the sandbox's error naming the path of sh
 
   @CXX-007-S11
   Scenario: A task runs a googletest program it builds itself

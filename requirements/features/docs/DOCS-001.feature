@@ -48,7 +48,7 @@ Feature: Build a MkDocs site with rule.mkdocs as an html artifact
   @DOCS-001-S06
   Scenario: An undeclared file fails the build
     Given "site/mkdocs.yml" sets the theme's custom_dir "overrides", which the task doesn't declare in data
-    When the user runs "jolt build site@linux-amd64"
+    When the user runs "jolt build --audit site@linux-amd64"
     Then the mkdocs.build job fails with the sandbox's error naming "site/overrides"
 
   @DOCS-001-S07

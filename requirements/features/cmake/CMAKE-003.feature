@@ -106,7 +106,7 @@ Feature: Run a CMake project's ctest tests with rule.cmake.test and publish a JU
   Scenario: A test that reads a source file outside test_data fails with the sandbox's error
     Given the use block of rule.cmake.test sets test_data = ["src/tests"]
     And test_parse, when run with "empty", also opens "calc/src/README"
-    When the user runs "jolt build calc@linux-amd64-gcc"
+    When the user runs "jolt build --audit calc@linux-amd64-gcc"
     Then the cmake.test job "parse_empty" fails with the sandbox's error naming the fixed path of "calc/src/README"
     And the cmake.test job "parse_long" succeeds, reading "calc/src/data/long.txt", which its command names
 

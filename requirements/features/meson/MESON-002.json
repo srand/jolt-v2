@@ -58,7 +58,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need meson and ninja on the test machine (shell.nix). The Ninja import is shared with CMAKE-002 where the two agree."
+    "notes": "Acceptance tests need meson and ninja on the test machine (shell.nix). The Ninja import is shared with CMAKE-002 where the two agree. Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S05 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }

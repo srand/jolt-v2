@@ -100,7 +100,7 @@ Feature: Build and install a configure-and-make project with rule.autotools
   @AUTOTOOLS-001-S12
   Scenario: A configure that reaches the network fails its job
     Given the use block of rule.autotools in "ffi" has use host.curl, and the project's configure runs curl https://example.com/config.guess
-    When the user runs "jolt build ffi@linux-amd64-gcc"
+    When the user runs "jolt build --audit ffi@linux-amd64-gcc"
     Then the autotools.configure job fails with an error naming the job and the host "example.com"
     And no artifact of "ffi" is published
 
@@ -137,7 +137,7 @@ Feature: Build and install a configure-and-make project with rule.autotools
     Given the project's configure runs sed, grep, awk and expr, and the task grants no host program
     When the user runs "jolt build ffi@linux-amd64-gcc"
     Then the autotools.configure job succeeds, running the sed, grep, awk and expr found on PATH
-    And after configure also runs python3, which the task doesn't grant, the job fails with the sandbox's error naming the path of python3
+    And after configure also runs python3, which the task doesn't grant, the job of "jolt build --audit ffi@linux-amd64-gcc" fails with the sandbox's error naming the path of python3
 
   @AUTOTOOLS-001-S18
   Scenario: A workspace definition of a utility is used instead of the fallback

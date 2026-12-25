@@ -61,7 +61,7 @@ Feature: Run pytest with rule.pytest and publish a JUnit report
   @PYTHON-002-S07
   Scenario: A test that reads an undeclared file fails its job
     Given the use block of rule.pytest in "calc.test" sets data = []
-    When the user runs "jolt build calc.test@linux-amd64"
+    When the user runs "jolt build --audit calc.test@linux-amd64"
     Then the pytest.test job fails with the sandbox's error naming "calc/tests/data/cases.json" and the access read
 
   @PYTHON-002-S08
