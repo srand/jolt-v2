@@ -78,6 +78,7 @@
 #include <ranges>
 #include <set>
 #include <type_traits>
+#include <unordered_set>
 
 namespace jolt::engine {
 
@@ -209,10 +210,51 @@ std::vector<std::string> elements(const std::string& p) {
 // The order of std::filesystem::path: a relative path first, then element
 // by element.
 struct PathLess {
+    // The elements of a path one at a time, as elements() gives them,
+    // without making them: the paths of a job's mounts are compared
+    // thousands of times.
+    struct Cursor {
+        std::string_view p;
+        std::size_t k = 0;
+        enum { rootElement, element, trailing, done } state;
+        explicit Cursor(std::string_view path) : p(path), state(path.starts_with('/') ? rootElement : element) {}
+        std::optional<std::string_view> Next() {
+            switch (state) {
+            case rootElement:
+                k = p.find_first_not_of('/');
+                state = k == std::string_view::npos ? done : element;
+                return std::string_view("/");
+            case element: {
+                if (k >= p.size()) {
+                    state = done;
+                    return std::nullopt;
+                }
+                const std::size_t slashAt = p.find('/', k);
+                if (slashAt == std::string_view::npos) {
+                    state = done;
+                    return p.substr(k);
+                }
+                const std::string_view e = p.substr(k, slashAt - k);
+                k = p.find_first_not_of('/', slashAt);
+                if (k == std::string_view::npos) state = trailing;
+                return e;
+            }
+            case trailing:
+                state = done;
+                return std::string_view();
+            default: return std::nullopt;
+            }
+        }
+    };
     bool operator()(const std::string& a, const std::string& b) const {
         bool ra = a.starts_with('/'), rb = b.starts_with('/');
         if (ra != rb) return rb;
-        return elements(a) < elements(b);
+        Cursor ea(a), eb(b);
+        for (;;) {
+            const auto x = ea.Next(), y = eb.Next();
+            if (!x || !y) return !x && y.has_value();
+            if (const int c = x->compare(*y)) return c < 0;
+        }
     }
 };
 
@@ -10280,10 +10322,34 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A rule.ninja job's source files shown in its build directory, by
     // their paths in it (NINJA-001).
     std::vector<std::string> ninjaShown;
+    // The workspace files it reads, its inputs and its candidate headers:
+    // a directory that holds nothing but files of them is shown whole, one
+    // mount for it and none for each of its files, which a job with the
+    // headers of every task it requires has thousands of.
+    std::vector<std::string> wsFiles;
     if (!native) {
-        for (const auto& in : inf.inputs) mounts.insert(slash(root, in.path));
+        wsFiles.reserve(inf.inputs.size() + candidateFiles.size());
+        for (const auto& in : inf.inputs) wsFiles.push_back(slash(root, in.path));
     }
-    for (const auto& f : candidateFiles) mounts.insert(f);
+    wsFiles.insert(wsFiles.end(), std::make_move_iterator(candidateFiles.begin()), std::make_move_iterator(candidateFiles.end()));
+    candidateFiles.clear();
+    std::shared_ptr<const WholeDirPlan> whole;
+    if (ViewsDependencies()) {
+        whole = wholeDirs_.Plan(root, wsFiles);
+        // A directory that changed since the build listed it, which a
+        // file was added to, say: listed again, so that the job sees no
+        // file but those it reads.
+        if (WholeDirs::Changed(*whole)) {
+            wholeDirs_.Forget(*whole);
+            whole = wholeDirs_.Plan(root, wsFiles);
+        }
+    }
+    for (std::size_t i = 0; i < wsFiles.size(); ++i) {
+        if (!whole || whole->dir_of[i] < 0) mounts.insert(wsFiles[i]);
+    }
+    if (whole) {
+        for (const auto& d : whole->dirs) mounts.insert(d.path);
+    }
     if (native && ninjaJob) {
         // rule.ninja's jobs (NINJA-001): the workspace or artifact that
         // holds the build directory mirrored below /jolt/ninja, a path the
@@ -10801,9 +10867,107 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         }
     }
+    // A workspace directory that it sees whole, whose files are all staged
+    // by name in one directory with nothing else there: shown there, as a
+    // dependency's artifact is, in place of a copy of each of its files for
+    // each job (SANDBOX-001 rule 16). With jolt compdb its files are placed
+    // one by one (IDE-002 rule 6).
+    std::unordered_set<std::string_view> wsViewed;  // the workspace files so shown, as stageDep names them
+    if (ViewsDependencies() && whole && !whole->dirs.empty() && !req.compdb && !req.staged.empty()) {
+        const std::string wsPrefix = root.ends_with('/') ? root : root + "/";
+        // Which directories, found once for the jobs that share the plan
+        // and the map of what is staged where, as a task's compiles do.
+        const auto stagedMap = req.staged.Share();
+        std::shared_ptr<WholeStagedEntry> entry;
+        {
+            std::lock_guard lock(wholeStagedMu_);
+            if (wholeStaged_.size() >= 4096) wholeStaged_.clear();
+            auto& e = wholeStaged_[{whole.get(), stagedMap.get()}];
+            if (!e) e = std::make_shared<WholeStagedEntry>();
+            entry = e;
+        }
+        std::shared_ptr<const WholeStaged> shown;
+        {
+            std::lock_guard one(entry->mu);
+            // Made for this plan and this map, not for others that were
+            // where they are.
+            if (!entry->made || entry->plan.lock() != whole || entry->staged.lock() != stagedMap) {
+                auto made = std::make_shared<WholeStaged>();
+                std::vector<std::string_view> places;  // where anything is staged, sorted
+                places.reserve(req.staged.size());
+                for (const auto& [key, where] : req.staged) places.push_back(where);
+                std::sort(places.begin(), places.end());
+                // By a path as the recipe's values name it: whole, or from
+                // the workspace root (on a worker, Relocate).
+                auto stagedAt = [&](const std::string& path, bool relative) {
+                    if (!relative) return req.staged.find(StagedKey({}, path));
+                    return path.starts_with(wsPrefix) ? req.staged.find(StagedKey({}, path.substr(wsPrefix.size()))) : req.staged.end();
+                };
+                for (std::uint32_t k = 0; k < whole->dirs.size(); ++k) {
+                    const auto& d = whole->dirs[k];
+                    if (d.files.empty()) continue;
+                    const bool relative = stagedAt(wsFiles[d.files.front()], false) == req.staged.end();
+                    std::string at;
+                    bool ok = true;
+                    for (std::uint32_t i : d.files) {
+                        const std::string& f = wsFiles[i];
+                        const auto it = stagedAt(f, relative);
+                        if (it == req.staged.end()) {
+                            ok = false;
+                            break;
+                        }
+                        // "/<its path in the directory>"
+                        const std::string_view rel = std::string_view(f).substr(d.path.size());
+                        const std::string& where = it->second;
+                        if (where.size() <= rel.size() || !where.ends_with(rel)) {
+                            ok = false;
+                            break;
+                        }
+                        const std::string_view dir = std::string_view(where).substr(0, where.size() - rel.size());
+                        if (at.empty()) at = dir;
+                        ok = at == dir;
+                        if (!ok) break;
+                    }
+                    if (!ok || at.empty()) continue;
+                    // Nothing else is staged in it or around it as a view.
+                    const std::string lo = at + "/", hi = at + "0";  // '0' follows '/'
+                    const auto first = std::lower_bound(places.begin(), places.end(), std::string_view(lo));
+                    const auto last = std::lower_bound(places.begin(), places.end(), std::string_view(hi));
+                    if (static_cast<std::size_t>(last - first) != d.files.size()) continue;
+                    // At it, only the directory itself, as an artifact's
+                    // include path is: what the view is.
+                    if (const auto same = std::equal_range(places.begin(), places.end(), std::string_view(at)); same.first != same.second) {
+                        const auto self = stagedAt(d.path, relative);
+                        if (same.second - same.first != 1 || self == req.staged.end() || self->second != at) continue;
+                    }
+                    if (std::any_of(byName.begin(), byName.end(),
+                                    [&](const auto& n) { return !n.second.empty() && (at == n.first || at.starts_with(n.first + "/")); })) {
+                        continue;
+                    }
+                    made->views.push_back(WholeStaged::View{k, std::move(at), relative});
+                }
+                entry->plan = whole;
+                entry->staged = stagedMap;
+                entry->made = std::move(made);
+            }
+            shown = entry->made;
+        }
+        std::size_t files = 0;
+        for (const auto& v : shown->views) files += whole->dirs[v.dir].files.size();
+        wsViewed.reserve(files);
+        for (const auto& v : shown->views) {
+            const auto& d = whole->dirs[v.dir];
+            if (auto e = view(slash(slash(stage, "deps"), v.at), d.path)) {
+                res.error = *e;
+                return res;
+            }
+            for (std::uint32_t i : d.files) wsViewed.insert(v.relative ? std::string_view(wsFiles[i]).substr(wsPrefix.size()) : std::string_view(wsFiles[i]));
+        }
+    }
     // Its dependencies' artifacts, by name: deps/<config>/<task>/<artifact>/
     // (CXX-001).
     auto stageDep = [&](const std::string& producer, const std::string& text) -> std::optional<std::string> {
+        if (producer.empty() && wsViewed.contains(text)) return std::nullopt;
         auto it = req.staged.find(StagedKey(producer, text));
         if (it == req.staged.end()) return std::nullopt;
         std::string to = slash(slash(stage, "deps"), it->second);
@@ -11687,6 +11851,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (auto changed = index_.Changed(p)) {
             res.error = std::format("{}: {}", req.name, *changed);
             return res;
+        }
+    }
+    // Those in the directories it sees whole too.
+    if (whole) {
+        for (const auto& d : whole->dirs) {
+            for (std::uint32_t i : d.files) {
+                if (auto changed = index_.Changed(wsFiles[i])) {
+                    res.error = std::format("{}: {}", req.name, *changed);
+                    return res;
+                }
+            }
         }
     }
     for (const auto& m : fixed) {
@@ -12785,6 +12960,40 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             filter.Write(data, to_stderr);
         };
     }
+    // A directory it sees whole is shown as the machine has it, read-only:
+    // a place below it that the machine doesn't have there, which the
+    // sandbox would have to make, can't be made. Such is the working
+    // directory of a job on a worker, whose workspace holds the job's
+    // files and nothing else. That directory's files are shown one by
+    // one instead.
+    std::unordered_set<std::string> unwholed;
+    auto unwhole = [&] {
+        if (!whole || whole->dirs.empty()) return;
+        std::vector<std::string_view> places;
+        places.reserve(spec.mounts.size() + 1);
+        for (const auto& m : spec.mounts) places.push_back(m.at.empty() ? m.path : m.at);
+        places.push_back(spec.cwd);
+        std::sort(places.begin(), places.end());
+        for (const auto& d : whole->dirs) {
+            if (unwholed.contains(d.path)) continue;
+            const std::string prefix = d.path + "/";
+            bool missing = false;
+            for (auto it = std::lower_bound(places.begin(), places.end(), std::string_view(prefix)); it != places.end() && it->starts_with(prefix); ++it) {
+                if (!exists(std::string(*it))) {
+                    missing = true;
+                    break;
+                }
+            }
+            if (!missing) continue;
+            unwholed.insert(d.path);
+        }
+        if (unwholed.empty()) return;
+        for (const auto& d : whole->dirs) {
+            if (!unwholed.contains(d.path)) continue;
+            if (std::erase_if(spec.mounts, [&](const sandbox::Mount& m) { return m.at.empty() && !m.writable && m.path == d.path; }) == 0) continue;
+            for (std::uint32_t i : d.files) spec.mounts.push_back(sandbox::Mount{wsFiles[i], false});
+        }
+    };
     for (std::size_t k = 0; k < commands.size(); ++k) {
         const cmake::testrun::Step* testStep = testJob && k < testSpec->steps.size() ? &testSpec->steps[k] : nullptr;
         if (testStep) {
@@ -12813,7 +13022,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             auto left = *limit - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
             spec.timeout = std::max(left, std::chrono::milliseconds(1));
         }
+        unwhole();
         r = sandbox::Run(spec);
+        // A file added, while it ran, to a directory it saw whole is one
+        // it may have read, which its fingerprint doesn't cover: as for a
+        // file that changed (DIST-001), the job fails.
+        if (whole) {
+            if (auto dir = WholeDirs::Added(*whole)) {
+                wholeDirs_.Forget(*whole);
+                res.error = std::format("{}: {} changed during the build: a file was added to it while the job ran", req.name,
+                                        relativeTo(*dir, normal(root)));
+                return res;
+            }
+        }
         // configure's description of the machine in config.log
         // (autotools::IsPlatformProbe).
         if (autotools::IsPrimitive(job.kind)) {

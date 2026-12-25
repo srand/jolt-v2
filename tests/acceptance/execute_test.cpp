@@ -9,7 +9,10 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/os.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
@@ -249,6 +252,116 @@ TEST_F(ExecuteTest, SANDBOX001_S02_ReadingAnExistingUndeclaredFileFailsTheJob) {
     r = run({"peek"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(printed.find("failed peek@linux-amd64-gcc job out.txt ("), std::string::npos) << printed;
+}
+
+// The rules of the tests of a dependency's workspace files, staged by name
+// (SANDBOX-001 rule 16): a task that exports headers of the workspace, and
+// a job that looks at them where it sees them. `look` is the job's script,
+// with the staged include path as $0 and the staged files after it.
+std::string headerRules(const std::string& look) {
+    return R"(rule hdr.lib {
+  param headers: list<path>
+  export headers {
+    files: list<path>    = headers
+    incpaths: list<path> = []
+  }
+}
+
+rule hdr.look {
+  use host.sh
+  job {
+    inputs  = deps.headers.files
+    outputs = ["look.txt", "started"]
+    run     = ["${host.sh}", "-c", ")" + look + R"("] + deps.headers.incpaths + deps.headers.files
+  }
+  export out { files = outputs(".txt") }
+}
+)";
+}
+
+TEST_F(ExecuteTest, SANDBOX001_Rule16_AWholeDirectoryOfADependencysWorkspaceFilesIsShownNotCopied) {
+    // Every file of lib's include directory is a header it exports: a job
+    // of a task that requires it sees that directory under deps/ as it is
+    // in the workspace, the same files and not a copy of each of them.
+    if (!ViewsDependencies()) GTEST_SKIP() << "dependencies are shown as views on Linux";
+    write("build/rules/hdr.rules",
+          headerRules("echo started > ${out}/started; cd $0/lib && for f in * sub/*; do echo $f; done > ${out}/look.txt; [ $1 -ef " +
+                      Join(ws, "lib/include/lib/a.h") + " ] && echo same >> ${out}/look.txt; echo $0 >> ${out}/look.txt"));
+    write("lib/include/lib/a.h", "#define A 1\n");
+    write("lib/include/lib/b.h", "#define B 2\n");
+    write("lib/include/lib/sub/c.h", "#define C 3\n");
+    write("lib/jolt.build", "task lib {\n  use rule.hdr.lib { headers = glob(\"include/**/*.h\") }\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("look/jolt.build", "task look {\n  requires = [lib]\n  use rule.hdr.look\n}\n");
+    auto r = run({"look"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/look/out/look.txt")), "a.h\nb.h\nsub\nsub/c.h\nsame\n/jolt/deps/linux-amd64-gcc/lib/headers/include\n");
+}
+
+TEST_F(ExecuteTest, SANDBOX001_Rule5_AFileBesideADependencysHeadersIsntShownWithThem) {
+    // lib's include directory also holds a file that isn't a header it
+    // exports: the job sees the exported one there, and not the other
+    // (SANDBOX-001 rules 2 and 5).
+    write("build/rules/hdr.rules", headerRules("echo started > ${out}/started; cd $0/lib && for f in *; do echo $f; done > ${out}/look.txt"));
+    write("lib/include/lib/a.h", "#define A 1\n");
+    write("lib/include/lib/private.h", "#define SECRET 2\n");
+    write("lib/jolt.build", "task lib {\n  use rule.hdr.lib { headers = [\"include/lib/a.h\"] }\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("look/jolt.build", "task look {\n  requires = [lib]\n  use rule.hdr.look\n}\n");
+    auto r = run({"look"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/look/out/look.txt")), "a.h\n");
+}
+
+TEST_F(ExecuteTest, SANDBOX001_Rule2_AFileAddedToADirectoryAJobSeesWholeFailsTheJob) {
+    // The job sees lib's include directory whole. A file added to it
+    // while the job runs is one the job can read though it isn't declared,
+    // and here it does: the job fails, as for a file that changed during
+    // the build (DIST-001), and nothing is stored.
+    if (!ViewsDependencies()) GTEST_SKIP() << "dependencies are shown as views on Linux";
+    write("build/rules/hdr.rules", headerRules("echo started > ${out}/started; i=0; while [ $i -lt 400000 ] && [ ! -e $0/lib/new.h ]; do i=$((i+1)); done; "
+                                               "echo $i > ${out}/look.txt"));
+    write("lib/include/lib/a.h", "#define A 1\n");
+    write("lib/jolt.build", "task lib {\n  use rule.hdr.lib { headers = glob(\"include/**/*.h\") }\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("look/jolt.build", "task look {\n  requires = [lib]\n  use rule.hdr.look\n}\n");
+    auto result = std::make_shared<SessionResult>();
+    auto done = gopp::make_chan<bool>(1);
+    gopp::go([this, result, done] {
+        *result = run({"look"});
+        done.send(true);
+    });
+    // Once the job runs (its output directory has the file it writes
+    // first), the new header appears.
+    auto started = [&] {
+        for (const char* jobs : {"jobs", "jolt/jobs"}) {
+            auto [entries, err] = gopp::os::ReadDir(Join(cache, jobs));
+            if (err) continue;
+            for (const auto& e : entries) {
+                if (Exists(Join(Join(cache, jobs), e->Name().str(), "out/started"))) return true;
+            }
+        }
+        return false;
+    };
+    bool running = false;
+    for (int k = 0; k < 3000 && !running; ++k) {
+        running = started();
+        if (!running) gopp::time::Sleep(gopp::time::Millisecond * 10);
+    }
+    // Later than the tick of a coarse file system clock after the build
+    // listed the directory.
+    gopp::time::Sleep(gopp::time::Millisecond * 30);
+    write("lib/include/lib/new.h", "#define NEW 1\n");
+    done.recv();
+    ASSERT_TRUE(running) << printed;
+    const auto& r = *result;
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("look@linux-amd64-gcc job look.txt"), std::string::npos) << e;
+    EXPECT_NE(e.find("lib/include/lib changed during the build: a file was added to it while the job ran"), std::string::npos) << e;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/look/out/look.txt")));
+    // The next build lists the directory again: new.h is a header of lib
+    // now, the job's fingerprint covers it, and the job succeeds.
+    auto again = run({"look"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/look/out/look.txt")), "0\n");
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths) {

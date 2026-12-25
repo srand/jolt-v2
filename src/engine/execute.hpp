@@ -9,6 +9,7 @@
 #include "engine/machine.hpp"
 #include "engine/shared_map.hpp"
 #include "engine/terminal.hpp"
+#include "engine/whole_dirs.hpp"
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
@@ -1451,6 +1452,28 @@ private:
         ident::Digest content{};  // of files, by path
     };
     std::map<ident::Digest, std::shared_ptr<ArtifactRead>> artifactReads_;
+    // The directories that hold nothing but workspace files a job reads,
+    // which its sandbox shows whole (SANDBOX-001 rule 16).
+    WholeDirs wholeDirs_;
+    // Which of a plan's directories a map of what is staged where shows
+    // whole under deps/, in place of a copy of each file: found once for
+    // the jobs that share the plan and the map, as a task's compiles do.
+    struct WholeStaged {
+        struct View {
+            std::uint32_t dir;  // in the plan's dirs
+            std::string at;     // below deps/
+            bool relative;      // the map names its files from the workspace root
+        };
+        std::vector<View> views;
+    };
+    struct WholeStagedEntry {
+        gopp::sync::Mutex mu;
+        std::weak_ptr<const WholeDirPlan> plan;
+        std::weak_ptr<const std::map<std::string, std::string>> staged;
+        std::shared_ptr<const WholeStaged> made;
+    };
+    gopp::sync::Mutex wholeStagedMu_;
+    std::map<std::pair<const void*, const void*>, std::shared_ptr<WholeStagedEntry>> wholeStaged_;
     std::shared_ptr<const ArtifactFiles> artifactFiles(const ident::Digest& fingerprint);
     // Of a list that is the whole of a storage, which isn't made for it;
     // of candidates that have no storage of their own.
