@@ -500,8 +500,10 @@ CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation, const std:
         // mu, which the build's own locks mustn't be taken under.
         const bool gaveUp = abandoned && abandoned();
         bool poll;
+        std::size_t waiting;
         {
             std::lock_guard lock(st->mu);
+            waiting = st->waiters.size();
             if (w.granted) break;
             if (gaveUp) {
                 std::erase(st->waiters, &w);
@@ -525,9 +527,15 @@ CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation, const std:
         }
         if (!poll) {
             // Granted, or the poller now; with abandoned, it looks again
-            // every 20 ms.
-            if (!abandoned) w.wake.recv();
-            else gopp::select(gopp::recv(w.wake, [](int) {}), gopp::recv(gopp::time::After(gopp::time::Millisecond * 20), [](gopp::time::Time) {}));
+            // every 20 ms, less often the more jobs wait, half a second
+            // apart at most: thousands of waiting jobs that each wake 50
+            // times a second take a CPU from those that run.
+            if (!abandoned) {
+                w.wake.recv();
+            } else {
+                const auto every = gopp::time::Millisecond * static_cast<std::int64_t>(20 * std::clamp<std::size_t>(waiting / 16, 1, 25));
+                gopp::select(gopp::recv(w.wake, [](int) {}), gopp::recv(gopp::time::After(every), [](gopp::time::Time) {}));
+            }
             continue;
         }
         // The recorded limit, which another process may have replaced

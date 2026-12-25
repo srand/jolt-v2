@@ -4,6 +4,7 @@
 
 #include <gopp/sync.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -206,7 +207,10 @@ private:
     std::vector<std::unique_ptr<Job>> jobs_;
     std::size_t active_ = 0;  // staging or running, or finishing: their callbacks still to run
     std::size_t seq_ = 0;     // the build's event sequence
-    bool stopped_ = false;    // a job failed, without keep_going, or the build was interrupted
+    // A job failed, without keep_going, or the build was interrupted.
+    // Written under mu_; StoppedFor reads it first without, as every job
+    // that waits for a CPU asks every few milliseconds.
+    std::atomic<bool> stopped_{false};
     bool interrupted_ = false;  // Interrupt was called
     // The failures so far (ENGINE-018): the group of every failed job, when
     // they are all of one group; whether they were of several, or of a job

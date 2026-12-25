@@ -348,12 +348,10 @@ bool Build::Interrupt() {
     return true;
 }
 
-bool Build::Stopped() const {
-    std::lock_guard lock(mu_);
-    return stopped_;
-}
+bool Build::Stopped() const { return stopped_.load(std::memory_order_acquire); }
 
 bool Build::StoppedFor(const std::string& group, bool keep_going, bool after_failure) const {
+    if (!stopped_.load(std::memory_order_acquire)) return false;
     std::lock_guard lock(mu_);
     return stopped_ && !sparedLocked(group, keep_going, after_failure);
 }

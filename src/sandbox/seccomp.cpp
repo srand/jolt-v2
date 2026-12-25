@@ -582,10 +582,26 @@ struct Supervisor::Use {
     uint64 oDirectory = 0, oNofollow = 0;
 };
 
+namespace {
+
+// A call that waits for its answer and the process that answers it take
+// turns: each is woken on the CPU the other ran on, where what they share
+// is in the cache, and no other CPU is woken for it (Linux 6.6; an older
+// kernel refuses the flag, and wakes them as it wakes any thread). A
+// compile that looks for each header in hundreds of include directories
+// makes thousands of such calls.
+void wakeOnTheCallersCpu(int listener) {
+    if (listener >= 0) unix::IoctlSeccompNotifSetFlags(listener, unix::SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP_);
+}
+
+}  // namespace
+
 Supervisor::Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::vector<std::string> watched,
                        std::function<void(const Violation&)> record, std::vector<Emulator> emulators)
     : listener_(listener), hostRoot_(hostRoot), writable_(std::move(writable)), watched_(std::move(watched)), record_(std::move(record)),
-      emulators_(std::move(emulators)) {}
+      emulators_(std::move(emulators)) {
+    wakeOnTheCallersCpu(listener_);
+}
 
 bool Supervisor::watched(const std::string& path) const {
     return std::any_of(watched_.begin(), watched_.end(), [&](const std::string& w) { return under(path, w); });
@@ -967,7 +983,9 @@ bool Supervisor::Handle() {
 
 // ---- the recorder
 
-Recorder::Recorder(int listener, std::function<void(const PathUse&)> record) : listener_(listener), record_(std::move(record)) {}
+Recorder::Recorder(int listener, std::function<void(const PathUse&)> record) : listener_(listener), record_(std::move(record)) {
+    wakeOnTheCallersCpu(listener_);
+}
 
 bool Recorder::Handle() {
     unix::SeccompNotif req;

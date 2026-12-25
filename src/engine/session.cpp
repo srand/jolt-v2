@@ -2695,6 +2695,9 @@ private:
     // keep_going or after_failure of the failed job's task instance
     // (ENGINE-018 rules 2 and 3).
     bool halted(const std::string& id) {
+        // Not stopped, for no job: what every job that waits for a CPU
+        // asks, every few milliseconds, most often.
+        if (!build_.Stopped()) return false;
         std::string group;
         bool keepGoing = false, afterFailure = false;
         {
