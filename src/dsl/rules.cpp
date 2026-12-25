@@ -8,6 +8,7 @@
 #include "cmake/native.hpp"
 #include "cmake/template.hpp"
 #include "cmake/testrun.hpp"
+#include "cxx/config.hpp"
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/resources.hpp"
@@ -1862,12 +1863,20 @@ private:
         }
     }
 
+    // rule.cxx.config's params are set in its use block only, and have no
+    // task-scope address: cxx.defines stays the defines of the task's
+    // compiles, which rule.cxx.library and rule.cxx.executable declare, and
+    // a task that uses rule.cxx.config alone declares none of cxx.defines,
+    // cxx.values and so on (CXX-020 rule 2, DSL-008 rules 14 and 15).
+    static bool unaddressed(const RuleDef& def) { return def.name == "cxx.config" && def.file.starts_with("<builtin>/"); }
+
     // rule.oci.pull's name, digest and platform identify the image it pulls:
     // they come only from its use block and their defaults, never from
     // task scope, so neither a task-scope oci.name nor what an earlier
     // unassigned rule.oci.pull provided reaches them (DSL-008 rules 8 and
     // 21, DOCKER-002 rule 9).
     static bool ownBlockOnly(const RuleDef& def, const std::string& param) {
+        if (unaddressed(def)) return true;  // CXX-020 rule 2
         // rule.helm.pull's params too (K8S-005 rule 1).
         if (def.name == "helm.pull" && def.file.starts_with("<builtin>/")) return param == "chart" || param == "version" || param == "digest";
         return def.name == "oci.pull" && def.file.starts_with("<builtin>/") && (param == "name" || param == "digest" || param == "platform");
@@ -2050,6 +2059,7 @@ private:
         for (const auto& u : uses_) {
             auto def = rules_(u.rule);
             if (!def) continue;  // reported when the rule runs
+            if (unaddressed(*def)) continue;  // CXX-020 rule 2
             for (const auto& s : def->stmt->body->stmts) {
                 if (s.kind == Stmt::Kind::param) readable.emplace(Address(*def, s.name), std::format("the param \"{}\" of rule.{}", Address(*def, s.name), def->name));
             }
@@ -2573,7 +2583,7 @@ private:
             // are all known before any read is checked (DSL-008).
             if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
             for (const auto& s : def->stmt->body->stmts) {
-                if (s.kind != Stmt::Kind::param) continue;
+                if (s.kind != Stmt::Kind::param || unaddressed(*def)) continue;  // CXX-020 rule 2
                 declared.insert(Address(*def, s.name));
                 declaredAddresses_.insert(Address(*def, s.name));
                 auto ty = TypeFromAst(s.type, def->file, s.name, true, true);  // an error is reported when the rule runs
@@ -2791,6 +2801,7 @@ private:
                 }
             }
             for (const auto& p : params) {
+                if (unaddressed(*def)) break;  // CXX-020 rule 2: a preset sets task-scope addresses
                 auto it = presets.find(Address(*def, p));
                 if (it == presets.end()) continue;
                 for (const auto& piece : it->second) local[p].pieces.push_back(piece);
@@ -2891,12 +2902,12 @@ private:
             if (s.kind != Stmt::Kind::param) continue;
             const ValueType& type = types.at(s.name);
             const std::string address = Address(*def, s.name);
-            if (auto it = declared.find(address); it != declared.end() && it->second.first.Key() != type.Key()) {
+            if (auto it = declared.find(address); !unaddressed(*def) && it != declared.end() && it->second.first.Key() != type.Key()) {
                 fail(def->file, s.pos,
                      std::format("the rules \"{}\" and \"{}\" both declare \"{}\", as {} and {}", it->second.second, def->name, address,
                                  it->second.first.String(), type.String()));
             }
-            declared.emplace(address, std::pair{type, def->name});
+            if (!unaddressed(*def)) declared.emplace(address, std::pair{type, def->name});  // CXX-020 rule 2
             if (isBuiltin(*def, "tree") && s.name == "files") builtinTreeFiles_.insert(address);
             paramTypes_[s.name] = type;
             if (auto pd = pending.find(s.name); pd != pending.end()) {
@@ -3248,6 +3259,34 @@ private:
         if (auto [it, added] = templateOutputs_.emplace(out, shown); !added) {
             failAtTemplates(def, std::format("the task \"{}\": {} lists the templates \"{}\" and \"{}\", which both give the file \"{}\"", t_.name,
                                              templatesParam(def), it->second, shown, out));
+        }
+    }
+
+    // A cxx.config job's checks (CXX-020 rule 4), each an error naming the
+    // task and the name, found where the use block writes the entry, or
+    // else where it sets the param, or else at the use line.
+    template <typename ParamKey>
+    void configChecks(const cxx::FieldValues& fields, const ParamKey& paramKey, const std::string& file, Pos pos) {
+        auto failParam = [&](const std::string& field, const std::string& key, const std::string& message) {
+            if (const std::string param = paramKey(field); !param.empty()) {
+                if (!key.empty()) {
+                    if (auto at = mapEntryAt(param, key)) fail(at->first, at->second, message);
+                }
+                if (auto b = blockPos_.find(param); b != blockPos_.end()) fail(b->second.first, b->second.second, message);
+            }
+            if (use_) fail(use_->file, use_->stmt->pos, message);
+            fail(file, pos, message);
+        };
+        if (auto e = cxx::config::Check(fields, t_.name)) failParam(e->field, e->key, e->message);
+        // template_format says how the template is filled: set without
+        // one, it is an error where the use block sets it.
+        auto t = fields.find("template");
+        const bool has = t != fields.end() && t->second.kind == Value::Kind::path;
+        if (const std::string param = paramKey("template_format"); !has && !param.empty() && blockPos_.contains(param)) {
+            failParam("template_format", {},
+                      std::format("the task \"{}\": rule.cxx.config sets template_format without a template: template_format says how the "
+                                  "config.h.in that template names is filled; set template, or leave template_format out",
+                                  t_.name));
         }
     }
 
@@ -4162,7 +4201,7 @@ private:
         std::string from;
         for (const auto& u : uses_) {
             auto def = rules_(u.rule);
-            if (!def) continue;
+            if (!def || unaddressed(*def)) continue;  // CXX-020 rule 2
             std::set<std::string> params;
             for (const auto& st : def->stmt->body->stmts) {
                 if (st.kind == Stmt::Kind::param) params.insert(st.name);
@@ -4804,6 +4843,7 @@ private:
         }
         if (kind == "cxx.embed" || kind == "cxx.embed_header") embedChecks(fields, s, file, paramOf, kind == "cxx.embed");  // CXX-014
         if (kind == cmake::tmpl::Kind) templateChecks(fields, run.def, paramOf, failAt);  // CMAKE-004
+        if (kind == cxx::config::Kind) configChecks(fields, paramKey, file, s.pos);  // CXX-020
         if (kind == "go.modules") {  // GO-003
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);

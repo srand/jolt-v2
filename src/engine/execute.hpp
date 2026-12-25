@@ -1240,6 +1240,7 @@ private:
     RunResult runArchive(const RunRequest& req, const std::string& root);
     RunResult runEmbed(const RunRequest& req, const std::string& root);
     RunResult runCMakeTemplate(const RunRequest& req, const std::string& root);  // CMAKE-004, template_run.cpp
+    RunResult runCxxConfig(const RunRequest& req, const std::string& root);  // CXX-020, config_run.cpp
     // Held while a tree or archive job with the fingerprint fp is built,
     // so that two jobs of one build with the same fingerprint, as a tree
     // of workspace files in two configurations, build it once: the second

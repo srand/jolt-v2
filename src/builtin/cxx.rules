@@ -585,3 +585,41 @@ rule cxx.embed {
   provide incpaths += outputs("include/")
   provide candidates += outputs(".bin")
 }
+
+# rule.cxx.config (CXX-020): one cxx.config job, which Jolt performs itself,
+# writes a configuration header from named values. Each entry names one
+# macro: defines gives #define <name> or #undef <name>, defines01
+# #define <name> 1 or 0, values #define <name> <value> and strings
+# #define <name> "<value>", the value as a C string literal. Without a
+# template the header holds a line for each entry, sorted by name; with
+# one, the job fills a config.h.in written for Meson's configure_file
+# (#mesondefine <name> and @<name>@) or, with template_format = autoheader,
+# for autoheader (#undef <name>), and fails when an entry's name is never
+# used there. Its params are set in its use block only, and have no
+# task-scope address: cxx.defines stays the defines of the task's compiles.
+# It provides the header, as file and headers, and the directory it is
+# relative to, as incpaths, so that use <result> in the use block of a
+# later rule.cxx.library or rule.cxx.executable compiles with it.
+rule cxx.config {
+  param output: string = "config.h"
+  param defines: map<string, bool> = {}
+  param defines01: map<string, bool> = {}
+  param values: map<string, string> = {}
+  param strings: map<string, string> = {}
+  param template: path? = none
+  param template_format: enum { meson, autoheader } = meson
+
+  job cxx.config {
+    output          = output
+    defines         = defines
+    defines01       = defines01
+    values          = values
+    strings         = strings
+    template        = template
+    template_format = template_format
+  }
+
+  provide file = outputs("")[0]
+  provide headers += outputs("")
+  provide incpaths += job_dirs("cxx.config")
+}
