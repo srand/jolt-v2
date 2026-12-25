@@ -891,6 +891,10 @@ public:
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         executor_->SetStop(stopCtx_.first);               // ENGINE-003 rule 14
         executor_->SetProbeToolchains(opts_.probe_toolchains);  // IDENT-003
+        // Whether the build audits (SANDBOX-011 rule 1): as its command
+        // line says, else as the workspace root's jolt.workspace says.
+        audit_ = opts_.audit.value_or(settings_.audit.value_or(AuditByDefault()));
+        executor_->SetAudit(audit_);
         executor_->SetMsvcMachine(opts_.msvc_machine);    // CXX-009
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
@@ -1885,6 +1889,7 @@ private:
     bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
     bool inspect_ = false;
+    bool audit_ = false;  // whether the session's jobs are checked for sandbox violations (SANDBOX-011)
     bool list_ = false;  // jolt list (ENGINE-011)
     std::optional<std::string> check_;  // jolt lsp's diagnostics of this recipe (IDE-001)
     // The recipe whose tasks are evaluated, for diagnostics or for their
@@ -3750,6 +3755,8 @@ private:
             // A check job's failure fails nothing by itself (DSL-044 rule
             // 7): the scheduler goes on with the build's other jobs.
             desc.failure_fails_nothing = x.job->kind == cxx::CheckKind;
+            // The build's choice goes with the job (SANDBOX-011 rule 6).
+            desc.audit = audit_;
         }
         desc.name = req.name;
         desc.task_instance = instance;

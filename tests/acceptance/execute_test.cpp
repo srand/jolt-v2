@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <algorithm>
 #include <chrono>
 #include <functional>
@@ -156,9 +157,13 @@ config linux-amd64-gcc {
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         // No stage line, however loaded the machine is (ENGINE-006).
         o.stage_after = std::chrono::hours(1);
         o.cwd = ws;
@@ -239,6 +244,7 @@ TEST_F(ExecuteTest, ENGINE004_JoltOutHoldsOnlyTheLatestBuildsRequests) {
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S02_ReadingAnExistingUndeclaredFileFailsTheJob) {
+    audit = true;
     write("peek/jolt.build", "task peek {\n  use rule.peek\n}\n");
     write("peek/secret.txt", "secret\n");
     auto r = run({"peek"});
@@ -298,6 +304,7 @@ TEST_F(ExecuteTest, SANDBOX001_Rule16_AWholeDirectoryOfADependencysWorkspaceFile
 }
 
 TEST_F(ExecuteTest, SANDBOX001_Rule6_AJobCantWriteBesideWhatItsDependenciesShowIt) {
+    audit = true;
     // The directories that hold what a job sees of its dependencies are
     // made for it, and aren't its to write: making a file beside lib's
     // include directory fails, and fails the job (SANDBOX-001 rule 6).
@@ -418,6 +425,7 @@ TEST_F(ExecuteTest, SANDBOX001_S27_AJobsEnvironmentKeepsPythonFromWritingBytecod
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryFailsTheJob) {
+    audit = true;
     write("scrib/jolt.build", "task scrib {\n  use rule.scribble\n}\n");
     auto r = run({"scrib"});
     EXPECT_EQ(r.exit_code, 1) << printed;
@@ -428,6 +436,7 @@ TEST_F(ExecuteTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryFailsTheJob) 
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S06_RunningAnUndeclaredHostProgramFailsTheJob) {
+    audit = true;
     auto cat = OnPath("cat");
     if (!cat) GTEST_SKIP() << "no cat on PATH";
     write("bad/jolt.build", "task bad {\n  use rule.undeclared\n}\n");

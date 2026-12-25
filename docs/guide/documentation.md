@@ -19,8 +19,9 @@ run doesn't:
 
 - **Every file they read is declared.** Their jobs run in the
   [sandbox](../rules/sandbox.md), which lets a job read only the files
-  its task declares. A page or header the task doesn't declare fails the
-  build. In return, Jolt knows exactly what the documentation depends on,
+  its task declares. A page or header the task doesn't declare isn't
+  there for the tool, which fails or leaves it out;
+  [`jolt build --audit`](../rules/sandbox.md#audits) names the file. In return, Jolt knows exactly what the documentation depends on,
   and builds it again only when one of those files changes.
 - **Timestamps are off.** The same sources give the same pages on every
   machine, so the result can be cached and shared.
@@ -89,8 +90,9 @@ artifact's directory holds the site's files directly, not the job's
 
 **What the job reads.** The job reads `config`, every file below `docs`
 and the files of `data`, and nothing else of the workspace. A theme or
-plugin that reads another file fails the job with the sandbox's error
-naming that file; add the file to `data`. The job has no network, so
+plugin that reads another file doesn't find it, and MkDocs fails or
+leaves it out; [`jolt build --audit`](../rules/sandbox.md#audits) fails
+the job with the sandbox's error naming that file. Add the file to `data`. The job has no network, so
 MkDocs, its plugins and themes come only from the toolchain's packages.
 
 A plugin that runs a program needs the task to grant it that program,
@@ -224,8 +226,9 @@ names the task and the number of warnings.
 
 **What the job reads.** The job reads only the Doxyfile and the files of
 `inputs` and `data`. A file the Doxyfile names that the task doesn't
-declare fails the job with the sandbox's error naming it; add the file to
-`data`.
+declare isn't there for Doxygen, which warns and goes on without it;
+[`jolt build --audit`](../rules/sandbox.md#audits) fails the job
+with the sandbox's error naming the file. Add the file to `data`.
 
 **The same bytes everywhere.** The job runs with `SOURCE_DATE_EPOCH=0`
 and without timestamps, so the pages hold no date, time, user or machine

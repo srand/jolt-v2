@@ -1734,6 +1734,7 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
     spec.home_at = "/jolt/home";
     spec.scratch = slash(stage, "scratch");
     spec.timeout = std::chrono::seconds(60);
+    spec.detect = audit_;  // SANDBOX-011
     sandbox::Result res = sandbox::Run(spec);
     std::string cmd;
     for (const auto& a : argv) cmd += (cmd.empty() ? "" : " ") + a;
@@ -2637,6 +2638,13 @@ std::variant<std::vector<std::string>, std::string> ParseDependencyFile(std::str
     if (auto e = endLine()) return *e;
     return out;
 }
+
+namespace {
+std::atomic<bool> auditByDefault{false};
+}  // namespace
+
+bool AuditByDefault() { return auditByDefault.load(std::memory_order_relaxed); }
+void SetAuditByDefault(bool audit) { auditByDefault.store(audit, std::memory_order_relaxed); }
 
 RunResult Executor::runHttp(const RunRequest& req) {
     RunResult res;
@@ -6131,7 +6139,9 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     spec.timeout = std::chrono::seconds(job.resources.timeout);
     // The network caps.network gives, unless the step says none (rule 6).
     spec.network = std::find(job.caps.begin(), job.caps.end(), "network") != job.caps.end() && st.step.network != "none";
-    spec.detect = std::find(job.caps.begin(), job.caps.end(), "sandbox") == job.caps.end();
+    // Checked for violations in a build that audits, and never with
+    // caps.sandbox (SANDBOX-011, SANDBOX-009).
+    spec.detect = req.audit.value_or(audit_) && std::find(job.caps.begin(), job.caps.end(), "sandbox") == job.caps.end();
     if (st.step.exec) {
         spec.argv = st.step.argv;
     } else {
@@ -10125,7 +10135,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     spec.network = std::find(job.caps.begin(), job.caps.end(), "network") != job.caps.end();
     // No violation listener, so that the sandboxes it starts detect their
     // own violations (SANDBOX-009).
-    spec.detect = std::find(job.caps.begin(), job.caps.end(), "sandbox") == job.caps.end();
+    // Checked for violations in a build that audits, and never with
+    // caps.sandbox (SANDBOX-011, SANDBOX-009).
+    spec.detect = req.audit.value_or(audit_) && std::find(job.caps.begin(), job.caps.end(), "sandbox") == job.caps.end();
     // The machine's /dev/kvm, devices and secrets the job's other
     // capabilities grant it, or an error before its command runs
     // (SANDBOX-005, SANDBOX-006, SANDBOX-007).

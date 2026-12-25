@@ -24,6 +24,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <algorithm>
 #include <format>
 #include <map>
@@ -156,9 +157,13 @@ protected:
         return false;
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -428,6 +433,7 @@ TEST_F(ProtobufTest, PROTO001_S08_ImportingAProtoFileThatNoDependencyPublishesFa
 // and importing one of another directory fails the job with protoc's error
 // naming the import (PROTO-001 rules 3 and 5).
 TEST_F(ProtobufTest, PROTO001_S09_AWideImportPathDoesntMakeAnotherTasksProtoFilesReadable) {
+    audit = true;
     write("common/jolt.build", "task common {\n}\n");
     write("common/types.proto", "syntax = \"proto3\";\npackage common;\nmessage Id { int64 value = 1; }\n");
     // The library compiles what api generates, so that its job runs.

@@ -347,6 +347,14 @@ struct CoverageTools {
     std::string missing;
 };
 
+// Whether a build audits when neither its command line nor its workspace
+// says (SANDBOX-011 rule 1): it doesn't. Jolt's test program makes its
+// builds audit instead (SetAuditByDefault(true)), as its tests of the
+// sandbox's rules and of the builtin rules' jobs expect every job to be
+// checked for violations; jolt itself never calls it.
+bool AuditByDefault();
+void SetAuditByDefault(bool audit);
+
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
     // The configuration of a .NET program the job runs as a tool, whose
@@ -355,6 +363,10 @@ struct RunRequest {
     // jolt compdb (IDE-002): stage the compile without its CPUs and return
     // its entry instead of looking it up or running it.
     std::shared_ptr<const CompdbRequest> compdb;
+    // Whether the job's build audits (SANDBOX-011): on a worker, what the
+    // job's description says (JobDescription.audit). Unset, the
+    // executor's own setting (SetAudit).
+    std::optional<bool> audit;
     // Called when its command starts, once it has its CPUs: from then on it
     // is running (ENGINE-003, ENGINE-006). Not called for a lookup or a hit.
     std::function<void()> started;
@@ -710,6 +722,9 @@ public:
     // the local cache keeps, and keeps the new ones: jolt build
     // --probe-toolchains (IDENT-003).
     void SetProbeToolchains(bool probe) { probe_toolchains_ = probe; }
+    // Whether the jobs it runs are checked for sandbox violations
+    // (SANDBOX-011), unless a request says for itself (RunRequest.audit).
+    void SetAudit(bool audit) { audit_ = audit; }
     // What the search for an installed msvc reads of the machine (CXX-009):
     // this one's on Windows, unless set; tests give fake trees.
     void SetMsvcMachine(std::optional<ident::MsvcMachine> m) { msvcMachine_ = std::move(m); }
@@ -1186,6 +1201,7 @@ private:
     bool print_published_ = true;
     download::Options http_;
     bool probe_toolchains_ = false;  // IDENT-003
+    bool audit_ = AuditByDefault();  // SANDBOX-011
     std::optional<ident::MsvcMachine> msvcMachine_;  // CXX-009
     gopp::ptr<gopp::context::Context> stop_;  // SetStop
     bool stopped() const { return stop_ && stop_->Err(); }

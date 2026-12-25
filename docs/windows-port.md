@@ -153,6 +153,8 @@ the jobserver as a named semaphore, no devices) is another branch's.
   terminated `grace` (10 s) later.
 - [x] caps.sandbox (SANDBOX-009 rule 7): accepted, in the fingerprint, the
   job runs like any other (Windows detects no violations to turn off).
+- [x] Audits (SANDBOX-011 rule 7): `--audit` and `audit = true` are
+  accepted, and a build that audits runs its jobs as one that doesn't.
 - [x] Without AppContainers or job objects (Windows before 8, wine:
   `CreateAppContainerProfile` is `E_NOTIMPL`) `sandbox::Unavailable()`
   names the facility, and every job fails with it before its command

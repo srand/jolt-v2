@@ -194,9 +194,13 @@ protected:
         ASSERT_TRUE(IsRegular(Join(ws, rel, "configure")));
     }
 
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests, bool jobs = true) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -557,6 +561,7 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S11_ASrcdirWithoutConfigureOrConfigureAcIsAnE
 // The test program as curl, which looks up the host it is given, as curl
 // would for https://example.com/config.guess.
 TEST_F(AutotoolsTest, AUTOTOOLS001_S12_AConfigureThatReachesTheNetworkFailsItsJob) {
+    audit = true;
     programOnPath("curl");
     write("build/rules/hosts.rules", "host ls\nhost sleep\nhost curl\n");
     handProject("curl __jolt-test lookup example.com\n");
@@ -645,6 +650,7 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S16_ConfigureFindsACCppDependencyWithoutPkgCo
 }
 
 TEST_F(AutotoolsTest, AUTOTOOLS001_S17_TheFallbackUtilitiesNeedNoGrantAndOtherProgramsDo) {
+    audit = true;
     handProject("sed -n 1p configure > /dev/null\necho x | grep -q x\necho 1 2 | awk '{ print $2 }' > /dev/null\nexpr 1 + 1 > /dev/null\n");
     auto r = run({"ffi"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

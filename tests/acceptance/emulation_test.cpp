@@ -99,9 +99,13 @@ rule run.check {
     }
 
     void write(const std::string& rel, const std::string& text, unsigned perm = 0666) { WriteFile(Join(ws, rel), text, perm); }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.stage_after = std::chrono::hours(1);
         o.cwd = ws;
         o.requests = std::move(requests);
@@ -150,6 +154,7 @@ TEST_F(EmulationTest, SANDBOX010_S01_AnI386ProgramRunsInAJobsSandbox) {
 }
 
 TEST_F(EmulationTest, SANDBOX010_S02_AnI386ProgramReadingAFileOutsideItsInputsIsReported) {
+    audit = true;
 #if !defined(__x86_64__)
     GTEST_SKIP() << "the i386 program runs on x86-64";
 #endif
@@ -165,6 +170,7 @@ TEST_F(EmulationTest, SANDBOX010_S02_AnI386ProgramReadingAFileOutsideItsInputsIs
 }
 
 TEST_F(EmulationTest, SANDBOX010_S03_AnI386ProgramConnectingThroughSocketcallIsReported) {
+    audit = true;
 #if !defined(__x86_64__)
     GTEST_SKIP() << "the i386 program runs on x86-64";
 #endif
@@ -208,6 +214,7 @@ TEST_F(EmulationTest, SANDBOX010_S05_WithCapsEmulationAnEmulatorRegisteredWithou
 // interpreter at its path, which isn't one of its inputs; one without it
 // doesn't have it.
 TEST_F(EmulationTest, SANDBOX010_S05_WithCapsEmulationTheInterpreterIsInTheSandboxAndNoInput) {
+    audit = true;
     const std::string emu = fakeBinfmt("");
     write("t/jolt.build", "task t {\n  use rule.run.check { file = \"" + emu + "\" }\n}\n");
     auto r = run({"t"});
@@ -233,6 +240,7 @@ TEST_F(EmulationTest, SANDBOX010_S05_WithCapsEmulationTheInterpreterIsInTheSandb
 // The test's registration, without F, of programs that start with
 // JOLTFAKE: the job runs one without caps.emulation.
 TEST_F(EmulationTest, SANDBOX010_S06_WithoutCapsEmulationTheEmulatorIsNamedInTheError) {
+    audit = true;
     const std::string emu = fakeBinfmt("PO");
     write("bin/test-arm", "JOLTFAKE\n", 0755);
     write("armtest/jolt.build", "task armtest {\n  use rule.run.program { prog = \"../bin/test-arm\" }\n}\n");

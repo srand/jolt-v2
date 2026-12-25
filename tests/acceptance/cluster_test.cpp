@@ -17,6 +17,7 @@
 #include "dist/serve.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "engine/email_report.hpp"
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "ident/go.hpp"
 #include "ident/nix.hpp"
@@ -360,6 +361,9 @@ protected:
     // --remote-only: the client takes none of the cluster's jobs (DIST-001
     // rule 34), for the scenarios about what no worker can run.
     bool remoteOnly = false;
+    // --audit or --no-audit (SANDBOX-011), and --salt.
+    std::optional<bool> audit;
+    std::string salt;
 
     SessionResult run(std::vector<std::string> requests, bool remote, const std::string& localCache) {
         printed.clear();
@@ -369,6 +373,8 @@ protected:
         o.cache_dir = localCache;
         if (remote) o.mode = remoteOnly ? jolt::engine::BuildMode::remote_only : jolt::engine::BuildMode::remote;
         o.run_jobs = true;
+        o.audit = audit;
+        o.salt = salt;
         o.verbosity = verbosity;
         if (gopp::os::LookupEnv("JOLT_TEST_DIFF").second) o.verbosity = 2;
         o.print = [this](const std::string& s) { printed += s; };
@@ -766,6 +772,60 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
 // and the fingerprints of the local build, and its artifact is published
 // to the shared cache, from which a machine without the result gets it:
 // no job goes to the cluster.
+// The build's choice travels with each job (SANDBOX-011 rule 6): a worker
+// checks the job of a build that audits and fails it, naming what it
+// reached for, and runs the same job of a build that doesn't without a
+// report. A worker's workspace holds the job's declared files only, so the
+// workspace file the job doesn't declare isn't there to be reported: what
+// the audit names is the job's connection.
+TEST_F(ClusterTest, SANDBOX011_S08_AWorkerAuditsTheJobsOfABuildThatAudits) {
+    write("build/rules/peek.rules", R"(host sh
+host jolttest
+
+rule peek {
+  param src: path
+  use host.sh
+  use host.jolttest
+  job {
+    inputs  = [src]
+    outputs = ["out.txt"]
+    run     = ["${host.sh}", "-c", "\"$0\" __jolt-test try-read secret.txt; \"$0\" __jolt-test connect 93.184.216.34 443; echo done > ${out}/out.txt; exit 0", "${host.jolttest}"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("gen/in.txt", "a\n");
+    write("gen/secret.txt", "secret\n");
+    write("gen/jolt.build", "task gen {\n  use rule.peek { src = \"in.txt\" }\n}\n");
+    // As jolt runs: a build audits only when it is asked to (the test
+    // program's builds audit otherwise, tests/main.cpp).
+    struct ProductDefault {
+        bool was = jolt::engine::AuditByDefault();
+        ProductDefault() { jolt::engine::SetAuditByDefault(false); }
+        ~ProductDefault() { jolt::engine::SetAuditByDefault(was); }
+    } productDefault;
+    // -rr: no job runs on the client (DIST-007), so both builds' jobs run
+    // on w1, the only worker.
+    remoteOnly = true;
+    startWorker("w1");
+    workspace(true);
+    const std::string job = "gen@linux-amd64-gcc job out.txt";
+    audit = true;
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
+    EXPECT_EQ(r.exit_code, 1) << printed << workerLogs() << schedulerLog.str();
+    EXPECT_TRUE(contains(errors(r), job + ": the sandbox forbids what it tried: connect to 93.184.216.34:443")) << errors(r) << printed << workerLogs();
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/out.txt")));
+    // Without an audit, and with a salt so that it is another job, the
+    // worker runs it without a report.
+    audit.reset();
+    salt = "other";
+    r = run({"gen"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs() << schedulerLog.str();
+    EXPECT_TRUE(contains(printed, "succeeded " + job + " (")) << printed;
+    EXPECT_FALSE(contains(errors(r) + printed, "the sandbox forbids")) << errors(r) << printed;
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/out.txt")), "done\n");
+}
+
 TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedCache) {
     write("build/rules/.keep", "");
     write("net/jolt.build", R"(task net {

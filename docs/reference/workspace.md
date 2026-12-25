@@ -70,6 +70,7 @@ settings that need more than a line.
 | --- | --- | --- |
 | `default_config` | a configuration name | The configuration of build requests without `@<config>`. Without it, the builtin configuration `host` is used. |
 | `host_toolchain` | a toolchain name | The C/C++ toolchain (of kind gcc, clang or msvc, builtin or defined in the rules directory) of the builtin configuration `host`, instead of the one `cc` on `PATH` belongs to; for example a toolchain for `rustc`'s host triple, which links Rust build scripts when a Rust job cross-compiles. Naming no toolchain, or a go or rust one, is an error. |
+| `audit` | `true` or `false` | Whether the workspace's builds [audit](../rules/sandbox.md#audits): check every job that runs for sandbox violations, and fail a job that reaches for something it didn't declare, naming it. Without the setting they don't. `jolt build --audit` and `--no-audit` override it for one build. Any other value is an error. |
 | `rules` | string, or list of strings | The workspace's rules directories, relative to the workspace root, that hold its `*.rules` and `*.classes` files: one, as `rules = "rules"`, or several, as `rules = ["rules", "build/rules"]`. See [Rules directories](#rules-directories). |
 | `exclude` | list of strings | Directories, relative to the workspace root, that recipe discovery doesn't walk. |
 | `include` | list | Directories, relative to the workspace root, each holding another project's `jolt.workspace`, whose recipes are part of the build, and remote includes `{ url = "https://...", sha256 = "..." }`, archives of recipes pinned by their hash; `{ dir = "..." }` and a remote include may add `namespace` and `tasks`. See [Including another workspace](#including-another-workspace), [Remote includes](#remote-includes) and [Namespaces and the tasks you see](#namespaces-and-the-tasks-you-see). |
@@ -344,8 +345,8 @@ its recipes, while your workspace decides the configurations:
 - Its tasks are built in the configuration of the task that requires
   them, or the one the command line requests, from the configurations of
   this `jolt.workspace`. Its own `config` blocks, `default_config`,
-  `host_toolchain`, `cache`, `scheduler` and `ca` are checked like any,
-  and otherwise not used.
+  `host_toolchain`, `audit`, `cache`, `scheduler` and `ca` are checked
+  like any, and otherwise not used.
 - Its recipes see the rules, classes, host programs and system libraries
   of its own rules directories, and the builtin ones, and no others; your
   recipes don't see its rules either. The same name in two workspaces'

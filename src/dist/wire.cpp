@@ -764,6 +764,7 @@ pb::JobDescription ToWire(const Description& d) {
     p.KeepGoing = d.keep_going;  // ENGINE-018 rule 11
     p.AfterFailure = d.after_failure;
     p.FailureFailsNothing = d.failure_fails_nothing;  // DSL-044 rule 7
+    p.Audit = d.audit;                                // SANDBOX-011 rule 6
     // The image it runs in, and its manifest's digest as the 32 bytes of
     // its sha256 (SANDBOX-008).
     if (d.root) {
@@ -832,6 +833,7 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         d.keep_going = p.KeepGoing;  // ENGINE-018 rule 11
         d.after_failure = p.AfterFailure;
         d.failure_fails_nothing = p.FailureFailsNothing;  // DSL-044 rule 7
+        d.audit = p.Audit;                                // SANDBOX-011 rule 6
         // SANDBOX-008: an image needs its digest, which identifies it.
         if (p.Root) {
             DependencyArtifact a;

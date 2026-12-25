@@ -138,6 +138,10 @@ struct Description {
     // outside the fingerprint: its failure doesn't stop the scheduling of
     // the build's other jobs.
     bool failure_fails_nothing = false;
+    // Whether the job's build audits (JobDescription.audit, SANDBOX-011
+    // rule 6), outside the fingerprint: whoever runs the job checks it for
+    // sandbox violations exactly when it is set.
+    bool audit = false;
     // The hosts of a download job's URLs for which the client has a
     // credential (JobDescription.credential_hosts, DOWNLOAD-003 rule 7),
     // outside the fingerprint: the scheduler assigns it only where each is

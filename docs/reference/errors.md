@@ -65,10 +65,11 @@ For example `net:debug=true@linux-amd64-gcc cxx.compile src/a.cpp.o`, or
 `net` has its default. The error says why:
 
 - the command exited with an error, followed by its complete output;
-- a sandbox violation, with each path and the kind of access (read, list,
-  execute, write), or the address it tried to reach. The sandbox is the
-  confinement every job runs in: a job reads only what it declares and
-  writes only its own directories ([The sandbox](../rules/sandbox.md));
+- a sandbox violation, in a build that [audits](../rules/sandbox.md#audits)
+  (`jolt build --audit`), with each path and the kind of access (read,
+  list, execute, write), or the address it tried to reach. The sandbox is
+  the confinement every job runs in: a job reads only what it declares
+  and writes only its own directories ([The sandbox](../rules/sandbox.md));
 - a declared output the command didn't write;
 - a [depfile](../rules/writing-rules.md#candidates-and-depfile) that is
   missing or can't be read, or that names a file that is neither a

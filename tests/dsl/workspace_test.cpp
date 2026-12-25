@@ -75,6 +75,27 @@ TEST(DSL011, ExcludedDirectoriesStayInsideTheWorkspace) {
     EXPECT_NE(e.message.find("outside the workspace"), std::string::npos) << e.message;
 }
 
+// audit = true or false (DSL-011 rule 12, SANDBOX-011).
+TEST(DSL011, Rule12_AuditIsTrueOrFalse) {
+    auto r = load(example);
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    EXPECT_FALSE(std::get<WorkspaceSettings>(r).audit.has_value());
+    r = load("workspace {\n  audit = true\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(std::get<WorkspaceSettings>(r).audit, std::optional<bool>(true));
+    r = load("workspace {\n  audit = false\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(std::get<WorkspaceSettings>(r).audit, std::optional<bool>(false));
+    // Anything else is an error naming the setting, where it is and the value.
+    for (const char* value : {"\"yes\"", "1", "[true]", "on"}) {
+        auto e = err(std::string("workspace {\n  audit = ") + value + "\n}\n");
+        EXPECT_EQ(e.pos.line, 2) << value;
+        EXPECT_EQ(e.pos.col, 11) << value;
+        EXPECT_NE(e.message.find(std::string("audit = ") + value), std::string::npos) << e.message;
+        EXPECT_NE(e.message.find("true or false"), std::string::npos) << e.message;
+    }
+}
+
 TEST(DSL011, UnknownSettingIsAnError) {
     auto e = err("workspace {\n  exlcude = [\"x\"]\n}\n");
     EXPECT_NE(e.message.find("unknown setting \"exlcude\""), std::string::npos) << e.message;

@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -86,9 +87,13 @@ config linux-amd64-gcc {
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests, bool keep_going = false) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.keep_going = keep_going;
         // No stage line, however loaded the machine is (ENGINE-006).
         o.stage_after = std::chrono::hours(1);
@@ -159,6 +164,7 @@ TEST_F(CapsTest, SANDBOX004_S02_OtherJobsOfTheSameBuildStillHaveNoNetwork) {
 }
 
 TEST_F(CapsTest, SANDBOX004_S03_ATaskPassesTheCapabilityToARuleInItsUseBlock) {
+    audit = true;
     // A workspace rule standing in for rule.oci.build, whose job reaches
     // the network only with the task's use caps.network; the other rule of
     // the task doesn't get it.
@@ -204,6 +210,7 @@ TEST_F(CapsTest, SANDBOX004_S04_GrantingTheCapabilityChangesTheJobsFingerprint) 
 // command does, without a sandbox violation; without the capability the
 // same read is one.
 TEST_F(CapsTest, SANDBOX009_S02_WhatTheJobCantSeeStaysHiddenWithoutAViolation) {
+    audit = true;
     write("secret.txt", "secret\n");
     auto rules = [&](const std::string& caps) {
         write("rules/peek.rules", "rule peek {\n  use host.jolttest\n" + caps + "  job {\n    outputs = [\"seen.txt\"]\n"

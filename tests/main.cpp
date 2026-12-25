@@ -2,6 +2,7 @@
 // start it again (ADR-0008), the command the tests run in sandboxes, and
 // Jolt's pkg-config in the jobs they run (PKGCONFIG-001).
 #include "coverage/helper.hpp"
+#include "engine/execute.hpp"
 #include "lint/lint.hpp"
 #include "cxx/splitdebug.hpp"
 #include "golang/primitives.hpp"
@@ -50,6 +51,13 @@ int run(int argc, char** argv) {
     // tests' is a directory that doesn't exist. Tests give their own.
     std::string xdg = jolt::testing::Join(jolt::testing::TempDir(), "jolt-tests-no-config-" + std::to_string(gopp::os::Getpid()));
     gopp::os::Setenv("XDG_CONFIG_HOME", xdg);
+    // The tests' builds audit unless they say (SANDBOX-011): every job the
+    // suite runs, those of the builtin rules among them, is checked for
+    // sandbox violations, so that a rule whose job reaches for what it
+    // didn't declare fails its tests. JOLT_TEST_AUDIT=0 runs them as jolt
+    // does, without; the tests that expect a violation ask for an audit
+    // themselves.
+    jolt::engine::SetAuditByDefault(gopp::os::Getenv("JOLT_TEST_AUDIT").view() != "0");
     ::testing::InitGoogleTest(&argc, argv);
     int code = RUN_ALL_TESTS();
     jolt::testing::RemoveHelperOnPath();

@@ -25,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <algorithm>
 #include <format>
 #include <map>
@@ -530,9 +531,13 @@ config linux-amd64-gcc {
         if (!more.empty()) block += "    " + more + "\n";
         write("lib/jolt.build", "task lib.docs {\n  use rule.doxygen {\n" + block + "  }\n}\n");
     }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests, bool force = false) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -657,6 +662,7 @@ TEST_F(DoxygenTest, DOCS002_S07_OverridingATagThatJoltSetsIsAnEvaluationError) {
 }
 
 TEST_F(DoxygenTest, DOCS002_S08_AFileTheDoxyfileNamesButTheTaskDoesntDeclareFailsTheBuild) {
+    audit = true;
     write("lib/Doxyfile", "PROJECT_NAME = \"Acme\"\nINPUT = include\nLAYOUT_FILE = layout.xml\n");
     write("lib/layout.xml", "<doxygenlayout version=\"1.0\"></doxygenlayout>\n");
     auto r = run({"lib.docs"});

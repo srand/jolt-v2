@@ -812,6 +812,26 @@ TEST(ContractDIST008, EnrollmentAndTheClusterListSurviveTheWireFormat) {
     EXPECT_EQ(l2.Clients[0]->Builds, 1u);
 }
 
+// JobDescription.audit = 22 (SANDBOX-011 rule 6), which the client sets for
+// the jobs of a build that audits and a worker reads.
+TEST(ContractSANDBOX011, Rule6_AuditHasTheContractsFieldNumber) {
+    pb::JobDescription m;
+    m.Audit = true;
+    auto [w, err] = gopp::proto::Marshal(m);
+    ASSERT_TRUE(err == nullptr);
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(w.data()), w.size()), std::string("\xb0\x01\x01", 3));  // (22 << 3) | 0, as a varint, then true
+
+    jolt::dist::Description d;
+    d.name = "gen@linux-amd64-gcc job out.txt";
+    auto back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(d)));
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::Description>(back)) << std::get<std::string>(back);
+    EXPECT_FALSE(std::get<jolt::dist::Description>(back).audit);
+    d.audit = true;
+    back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(d)));
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::Description>(back)) << std::get<std::string>(back);
+    EXPECT_TRUE(std::get<jolt::dist::Description>(back).audit);
+}
+
 // JobDescription.failure_fails_nothing = 21 (DSL-044 rule 7), which the
 // client sets for a check job and the scheduler reads back.
 TEST(ContractDSL044, Rule7_FailureFailsNothingHasTheContractsFieldNumber) {

@@ -14,8 +14,9 @@ job can't read something that isn't in its fingerprint, and can't leave
 anything behind that a later job could pick up. There is no option to
 turn it off; a job whose sandbox can't be set up fails.
 
-Read this page when a job fails with a sandbox violation, when a command
-can't find a file or program that is on your machine, when you write a
+Read this page when a command can't find a file or program that is on
+your machine, when a job fails with a sandbox violation in an
+[audit](#audits), when you write a
 rule (see [Rules and jobs](writing-rules.md)) and need to know what its
 jobs may do, or when you set up a machine to run Jolt
 ([What the machine needs](#what-the-machine-needs)).
@@ -66,31 +67,116 @@ system files. In detail:
 - its own output, temp and home directories;
 - the system files and devices that ordinary programs need (below).
 
-Everything else looks to the job as if it doesn't exist.
+Everything else looks to the job as if it doesn't exist. A command that
+opens such a file gets "No such file or directory", exactly as if the
+file weren't on the machine, and what it does next is up to the command:
+a compiler stops with an error, a script that ignores the error carries
+on without the file. Either way the job's result doesn't depend on the
+file, which is all the cache needs.
 
-Some attempts to reach hidden things are **violations**. A violation
-fails the job, even if its command exits with 0, with an error naming the
-job, each path and the kind of access (read, list, execute or write). A
-violation means that the job depends on something it didn't declare, and
-its result couldn't be trusted. These are violations:
+When a command can't find something you know is there, the usual reason
+is that the job didn't declare it. An [audit](#audits) tells you which
+file, program or address it was.
+
+## Audits
+
+A build can **audit** its jobs: watch what every command tries, and fail
+a job that reaches for something it didn't declare, naming it. Such an
+attempt is a **violation**. A build audits only when you ask it to:
+
+```console
+$ jolt build --audit app
+failed app@linux-amd64-gcc job out.txt (0.0 s)
+sh: 1: cannot open secret.txt: No such file
+app@linux-amd64-gcc job out.txt: the sandbox forbids what it tried: read /home/you/ws/app/secret.txt
+build failed in 0.1 s: 11 succeeded, 1 failed
+```
+
+Here the job's command, a shell script, opened `app/secret.txt`, a file
+of the workspace that isn't among the job's inputs. The second line is
+the script's own complaint: it saw no such file, as it would without
+`--audit`. The script ignored that and exited with 0, so without
+`--audit` the job would have succeeded, and the build would have said
+nothing more about it. In the audit the job fails, with the third line
+naming what it reached for, and publishes no artifact.
+
+These are violations:
 
 - reading, listing or checking a path that exists below the workspace
   root, the local cache's directory or your home directory, where the job
   would see your files;
 - running a program that exists anywhere on the machine, such as
   `/usr/bin/git` when the rule doesn't use `host.git`;
-- writing anywhere outside what the job may write (below).
+- writing anywhere outside [what the job may write](#what-a-job-can-write);
+- connecting to anything but the job's own loopback, or looking up a
+  host name ([Network](#network)).
 
-Anything else is fine: a program that looks for `/etc/ssl`, `/dev/tty`,
-locale files or a name in each directory of `PATH` just sees that they
-don't exist. Programs probe for such things all the time, and failing
-them for it would fail every job.
+Anything else is fine in an audit too: a program that looks for
+`/etc/ssl`, `/dev/tty`, locale files or a name in each directory of
+`PATH` just sees that they don't exist. Programs probe for such things
+all the time, and failing them for it would fail every job.
 
 To fix a violation, declare what the job needs: add the file to the
 job's `inputs`, name the program as a
 [host program](tools-and-hosts.md#host-programs) or build it as a
 [tool](tools-and-hosts.md#tools), or make the command write below
 `${out}`.
+
+**Why a build doesn't audit by default.** The job is confined the same
+with and without an audit: the file is hidden, the write is refused and
+the connection fails in both. What an audit adds is the report, and the
+report is expensive. To know what a command tried, Jolt has the Linux
+kernel stop the command at every system call that names a path or an
+address and ask Jolt about it, and a compiler makes thousands of those.
+On a workspace of 20,000 small C++ files, a build from scratch took 553 s
+with every job watched and 325 s without, on the same 8 CPUs. So builds
+run without it, and you audit when you want the answer.
+
+**When to audit.** Audit when a command fails because it can't find
+something, when you write or change a rule, and from time to time in
+continuous integration, to catch a job that quietly depends on a file it
+doesn't declare. Such a job isn't wrong to cache, since it never gets
+the file; it is usually a sign that the recipe forgot an input, and that
+the command does something else than you think.
+
+**An audit checks the jobs that run.** Whether a build audits isn't part
+of a job's fingerprint, so an audit uses the artifacts that builds
+without one made, and the other way round. A job whose artifact is in the
+cache doesn't run and isn't checked. To audit jobs that are already
+built, run them again:
+
+```console
+$ jolt build --audit --force app        # the jobs of app
+$ jolt build --audit --salt audit app   # app and everything it requires
+```
+
+`--force` runs the jobs of the tasks you name; a salt gives every job
+another fingerprint, so that all of them run, and the artifacts of those
+builds are kept apart from the others (see [`jolt build`](../reference/cli.md#jolt-build)).
+
+**For every build of a workspace.** To have every build of a workspace
+audit, set `audit` in the workspace block of `jolt.workspace`:
+
+```jolt
+workspace {
+  audit = true
+}
+```
+
+`jolt build --no-audit` then builds once without it. The command line
+always wins: `--audit` audits whatever the workspace says. `jolt monitor`
+takes both options too; the jobs that other commands run, such as
+`jolt generate`'s, follow the workspace's setting.
+
+In a build that uses a cluster, the build's choice goes with each job:
+a [worker](../cluster-by-hand/workers.md) audits the jobs of a build that
+audits, and no others. A worker's sandbox holds only the job's declared
+files, not your workspace, so a workspace file the job didn't declare
+isn't there to be named; an audit on a worker names the programs,
+writes and connections.
+
+The jobs of a rule that uses [`caps.sandbox`](#capabilities) are never
+audited.
 
 ### System library directories
 
@@ -174,10 +260,13 @@ result tomorrow.
 
 A job has a private loopback interface (`127.0.0.1` and `::1`) that only
 its own processes can reach, so tests can run local servers. Any other
-connection, including a DNS lookup, fails the job with an error naming the
-address or host it tried to reach. A CMake project that downloads with
-`FetchContent` during its build fails this way; download sources with
-[rule.http.get](../guide/downloads.md) instead.
+connection fails, and so does a DNS lookup: the command gets an error
+such as "Network is unreachable", and usually fails with it. A CMake
+project that downloads with `FetchContent` during its build fails this
+way; download sources with [rule.http.get](../guide/downloads.md)
+instead. In an [audit](#audits), the job fails with an error naming the
+address or host it tried to reach, whatever its command made of the
+failed connection.
 
 A job whose rule grants it the [network capability](writing-rules.md#capabilities),
 `use caps.network`, uses the network of the machine that runs it instead,
@@ -263,15 +352,15 @@ What each capability gives:
       the shared cache (the servers of a build cluster). Changing it
       doesn't run the job again.
 - **`caps.sandbox`**: for jobs that start Jolt sandboxes of their own, such
-  as Jolt's own tests. On Linux the job runs without violation detection.
-  Jolt detects violations with a seccomp listener, a kernel mechanism
-  that reports a process's system calls, and Linux allows one per
-  process: so the job gets none, and the sandboxes it starts install
-  theirs and detect their own jobs' violations. The job itself is confined as any other: what it can't see
-  still looks as if it doesn't exist, its writes outside its directories
-  are refused and its connections fail, but none of that is reported or
-  fails the job; it fails only when its command does. Any machine offers
-  it. On macOS and Windows it changes nothing but the fingerprint.
+  as Jolt's own tests. On Linux the job is never audited, not even in a
+  build that [audits](#audits). Jolt detects violations with a seccomp
+  listener, a kernel mechanism that reports a process's system calls, and
+  Linux allows one per process: so the job gets none, and the sandboxes
+  it starts can install theirs and detect their own jobs' violations.
+  The job itself is confined as any other: what it can't see still looks
+  as if it doesn't exist, its writes outside its directories are refused
+  and its connections fail, but none of that is reported or fails the
+  job; it fails only when its command does. Any machine offers it. On macOS and Windows it changes nothing but the fingerprint.
 - **`caps.emulation`**: for jobs that run programs of another architecture
   through an emulator registered with the kernel's `binfmt_misc`, such as
   `qemu-user`. (`binfmt_misc` is the Linux mechanism that starts a
@@ -294,9 +383,10 @@ cross-compiled library.
 On Linux a job's programs may be 32-bit: i386 programs on an x86-64
 machine, such as the tools of a Yocto SDK built for i686, and AArch32
 programs on an AArch64 machine whose CPU runs them. They run in the
-sandbox as 64-bit ones do, and what they try is checked the same way: a
-read of a hidden file of the workspace or a connection (through i386's
-`socketcall` too) is a violation exactly as it is for a 64-bit program.
+sandbox as 64-bit ones do, and in an [audit](#audits) what they try is
+checked the same way: a read of a hidden file of the workspace or a
+connection (through i386's `socketcall` too) is a violation exactly as
+it is for a 64-bit program.
 The x32 ABI isn't supported.
 
 A program of an architecture the machine doesn't run natively runs when the
@@ -305,8 +395,10 @@ registered with the `F` flag (as Debian's and Ubuntu's `qemu-user-binfmt`
 registers them) runs in every job's sandbox: the kernel opened it when it was
 registered. One registered without `F` is looked up by its path when the
 program starts, inside the sandbox, so it runs only in the jobs of a rule
-that uses `caps.emulation`; in any other job, running such a program fails
-the job with an error that names the program, the emulator and
+that uses `caps.emulation`; in any other job such a program doesn't
+start, and the command that ran it gets "No such file or directory",
+which is about the emulator, not the program. In an [audit](#audits) the
+job fails with an error that names the program, the emulator and
 `caps.emulation`. A job that ran a program under emulation is cached like
 one that ran it natively.
 
@@ -442,7 +534,9 @@ A job object is a group of processes that Windows manages as one.
   already (most of `C:\Windows` and `C:\Program Files` grant ALL
   APPLICATION PACKAGES read access) gets no entry.
 - **Violations.** Everything else gets an access-denied error, which
-  doesn't fail the job: Windows can't report it.
+  doesn't fail the job: Windows can't report it, so an
+  [audit](#audits) runs the jobs there as any build does. `--audit` and
+  `audit = true` are accepted.
 - **Network.** The job has no network, not even a loopback, unless its
   rule grants `caps.network`, which gives it the internetClient,
   internetClientServer and privateNetworkClientServer capabilities.

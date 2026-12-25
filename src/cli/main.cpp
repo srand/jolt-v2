@@ -200,6 +200,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     std::vector<string> defaultValues;  // jolt build, inspect and clean -d (DSL-004)
     string emailWhen;      // jolt build --email-when (ENGINE-015)
     bool noEmail = false;  // jolt build --no-email (ENGINE-015)
+    bool audit = false, noAudit = false;  // jolt build --audit and --no-audit (SANDBOX-011)
     std::vector<ModeOption> modeGiven;  // jolt build's build mode options, in order (DIST-007)
     bool monitoring = false;            // jolt monitor runs the build (ENGINE-017)
     const std::string defaultUsage = "make <value> the default of the task's parameter, for every instance that doesn't bind it (repeatable)";
@@ -223,6 +224,16 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             code = 2;
             return;
         }
+        // Whether the build audits (SANDBOX-011 rule 1): as the command
+        // line says, and as the workspace says if it says nothing.
+        bo.audit.reset();
+        if (audit && noAudit) {
+            gopp::fmt::Println(err, "--audit and --no-audit can't be given together: a build checks its jobs for sandbox violations or it doesn't");
+            code = 2;
+            return;
+        }
+        if (audit) bo.audit = true;
+        else if (noAudit) bo.audit = false;
         // The build mode; two different ones are a usage error before the
         // build starts (DIST-007, ENGINE-003).
         auto mode = selectedMode(modeGiven);
@@ -312,6 +323,9 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         c->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
         c->Flags()->BoolVarP(&bo.mute, "mute", "m", false, "show no output of jobs that succeed");
         c->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
+        c->Flags()->BoolVar(&audit, "audit", false,
+                            "check every job for sandbox violations: fail those that reach for what they didn't declare, and name it");
+        c->Flags()->BoolVar(&noAudit, "no-audit", false, "don't check jobs for sandbox violations, whatever the workspace's audit says");
         c->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
                             "discover every toolchain the build uses again, rather than use what the local cache keeps of it");
         c->Flags()->BoolVar(&bo.evaluate, "evaluate", false,

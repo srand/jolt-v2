@@ -142,6 +142,10 @@ struct SessionOptions {
     std::vector<std::pair<std::string, std::string>> defaults;
     bool keep_going = false;
     bool force = false;  // jolt build --force: the requested task instances' jobs miss the cache (ENGINE-007)
+    // jolt build --audit (true) and --no-audit (false): whether the
+    // session's jobs are checked for sandbox violations (SANDBOX-011).
+    // Unset, the workspace block's audit says, and without it they aren't.
+    std::optional<bool> audit;
     std::string salt;    // jolt build --salt: in every job's fingerprint (ENGINE-008)
     // jolt build --probe-toolchains: discover every toolchain the build
     // uses again, ignoring the discoveries the local cache keeps (IDENT-003).

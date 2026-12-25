@@ -878,6 +878,7 @@ int run(const std::vector<std::string>& a) {
         o.cache_dir = a[2];
         o.requests = {a[3]};
         o.run_jobs = true;
+        o.audit = true;  // jolt build --audit (SANDBOX-011)
         o.print = [](const std::string& s) { out(s); };
         auto r = engine::RunSession(o);
         for (const auto& e : r.errors) out("error: " + e + "\n");

@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <format>
 #include <map>
 
@@ -191,6 +192,9 @@ config linux-amd64-plain {
         }
         write(rel, text);
     }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         {
@@ -198,6 +202,7 @@ config linux-amd64-plain {
             requested.clear();
         }
         SessionOptions o;
+        o.audit = audit;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -617,6 +622,7 @@ TEST_F(PytestTest, PYTHON002_S06_APythonToolchainWithoutPytestIsAnEvaluationErro
 }
 
 TEST_F(PytestTest, PYTHON002_S07_ATestThatReadsAnUndeclaredFileFailsItsJob) {
+    audit = true;
     task("data     = []\n");
     auto r = run({"calc.test@linux-amd64"});
     EXPECT_EQ(r.exit_code, 1) << printed;

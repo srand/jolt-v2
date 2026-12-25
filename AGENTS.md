@@ -218,6 +218,17 @@ they are used, and the variable looks the jobs up anyway and fails the
 build when a fingerprint differs. Run the suites of a change to
 fingerprints or lookups with it too.
 
+A build checks its jobs for sandbox violations only when it audits
+(SANDBOX-011): `jolt build --audit` (and `jolt monitor --audit`), or
+`audit = true` in the workspace block of `jolt.workspace`, which
+`--no-audit` turns off for one build. Without, what a job reaches for
+without declaring it is hidden or refused all the same, and not reported.
+The test program's builds audit unless a test says (`tests/main.cpp`), so
+that a builtin rule whose job reaches for something undeclared fails its
+tests; with `JOLT_TEST_AUDIT=0` they run as jolt's do, without, and the
+tests that expect a violation ask for an audit themselves. Run the suites
+of a change to the sandbox or to what a rule's jobs read both ways.
+
 The Windows port (docs/windows-port.md) cross-compiles with the new Jolt
 for the configuration `windows-amd64-gcc` (go++'s MinGW-w64 GCC 16, which
 shell.nix adds only with `JOLT_WINDOWS=1`) and runs the test program

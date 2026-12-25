@@ -1,3 +1,4 @@
+#include "dsl/format.hpp"
 #include "dsl/workspace.hpp"
 
 #include "dsl/eval.hpp"
@@ -50,7 +51,7 @@ public:
                 if (auto* err = std::get_if<Error>(&e)) throw Fail{*err};
                 out.email = std::get<EmailBlock>(e);
             } else {
-                fail(s.pos, "the workspace block holds default_config, host_toolchain, exclude, include, rules, ca, cache { url = ... }, "
+                fail(s.pos, "the workspace block holds default_config, host_toolchain, audit, exclude, include, rules, ca, cache { url = ... }, "
                             "scheduler { url = ... }, nix { shell = ... } and email { ... }");
             }
         }
@@ -101,8 +102,15 @@ private:
             rules(out, s);
         } else if (key == "ca") {
             out.ca = eval(*s.value, path).text;
+        } else if (key == "audit") {
+            // Whether the workspace's builds audit (DSL-011 rule 12,
+            // SANDBOX-011): true or false, as written.
+            if (s.value->kind != Expr::Kind::boolean) {
+                fail(s.value->pos, std::format("audit = {}: audit is true or false, as audit = true", FormatExpr(*s.value)));
+            }
+            out.audit = s.value->text == "true";
         } else {
-            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, host_toolchain, exclude, include, rules, "
+            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, host_toolchain, audit, exclude, include, rules, "
                                     "ca, cache, scheduler, nix and email",
                                     key));
         }

@@ -75,7 +75,9 @@ and runs no command, and then the jobs `ninja.edge main.o`,
   it was given. `cc` in the file above is the compiler of the
   configuration's toolchain: commands find the toolchain's programs on
   `PATH`, and `CC`, `CXX` and `AR` name its drivers and archiver. A
-  command that runs anything else fails its job with the sandbox's error.
+  command that runs anything else doesn't find the program and fails; in
+  an audit ([`jolt build --audit`](../rules/sandbox.md#audits)) its
+  job fails with the sandbox's error naming the program.
   Grant a [host program](../rules/tools-and-hosts.md#host-programs), a
   program installed on the machine that the workspace defines by name,
   with `use rule.ninja { use host.python3 }`; commands find it on `PATH`

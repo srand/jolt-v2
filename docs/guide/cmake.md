@@ -394,7 +394,9 @@ task mini {
 ```
 
 Here the project's custom commands may run `python3`. Without the grant,
-the job that runs the command fails with the sandbox's error.
+the command doesn't find `python3` and its job fails; in an audit
+([`jolt build --audit`](../rules/sandbox.md#audits)) the job
+fails with the sandbox's error, which names the program it tried to run.
 
 ## Running the project's tests
 
@@ -425,7 +427,9 @@ as ctest's `-L` does.
   only the tests whose programs it changes, and a repeated build runs
   only the tests that failed: the passed ones are in the cache.
 - `cmake.test_data` limits the source files tests may read; a test that
-  reads another fails with the sandbox's error.
+  reads another doesn't find it, and in an audit
+  ([`jolt build --audit`](../rules/sandbox.md#audits)) fails with the
+  sandbox's error naming the file.
 - With `cmake.test_per_test = false`, one job runs ctest instead.
 - The merged JUnit report is the task's `report` artifact.
 

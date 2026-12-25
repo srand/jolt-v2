@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <algorithm>
 #include <map>
 
@@ -149,9 +150,13 @@ protected:
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -357,6 +362,7 @@ TEST_F(CMakeTestsTest, CMAKE003_S11_WorkingDirectoryAndEnvironmentReachTheTest) 
 }
 
 TEST_F(CMakeTestsTest, CMAKE003_S12_ATestThatReadsASourceFileOutsideTestDataFailsWithTheSandboxsError) {
+    audit = true;
     write("calc/jolt.build", R"(task calc {
   cmake.srcdir = "src"
   cmake.shared = true

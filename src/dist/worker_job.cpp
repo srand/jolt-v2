@@ -96,6 +96,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     const ident::JobInfluences& inf = d.influences;
     engine::RunRequest& req = w->req;
     dsl::DeclaredJob& job = w->job;
+    // Checked for sandbox violations exactly when its build audits
+    // (SANDBOX-011 rule 6): the worker has no say.
+    req.audit = d.audit;
 
     // Producers: by the client's job id where the description maps it to
     // the producer's fingerprint (JobDescription.producers), as the

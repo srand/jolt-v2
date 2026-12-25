@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <format>
 
 using namespace jolt::engine;
@@ -55,9 +56,13 @@ config linux-amd64-gcc {
         write("rules/gen.rules", "rule gen.version {\n  param version: string\n\n  job {\n" + more + "    outputs = [\"gen/version.h\"]\n    run     = " + run +
                                      "\n  }\n  export gen { files = outputs(\".h\") }\n}\n");
     }
+    // jolt build --audit (SANDBOX-011): a test that expects a sandbox
+    // violation asks for an audit.
+    std::optional<bool> audit;
     SessionResult run(const std::string& task = "app") {
         printed.clear();
         SessionOptions o;
+        o.audit = audit;
         o.cwd = ws;
         o.requests = {task};
         o.cache_dir = cache;
@@ -297,6 +302,7 @@ TEST_F(PythonTest, DSL025_TheWorkspacesPython3IsUsedWhenItDefinesIt) {
 // (DSL-025 rule 3, DSL-015 rule 1). The scenario's /opt/py/lib is a
 // directory of the test's own.
 TEST_F(PythonTest, DSL025_S08_AWorkspacesHostPython3IsUsedForPythonJobs) {
+    audit = true;
     const std::string lib = Join(base, "opt/py/lib");
     WriteFile(Join(lib, "data.txt"), "from /opt/py/lib");
     write("rules/hosts.rules", std::format("host python3 {{\n  dirs = [\"../lib/python3*\", \"{}\"]\n}}\n", lib));

@@ -75,6 +75,10 @@ struct WorkspaceSettings {
     // report's recipients and when it is sent (DSL-011 rule 11, ENGINE-015
     // rule 13); only the workspace root's count.
     std::optional<EmailBlock> email;
+    // audit = true or false: whether the workspace's builds check their
+    // jobs for sandbox violations when a build's command line doesn't say
+    // (DSL-011 rule 12, SANDBOX-011); only the workspace root's counts.
+    std::optional<bool> audit;
 };
 
 // Reads the settings of the single workspace block of a parsed

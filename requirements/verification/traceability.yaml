@@ -7558,3 +7558,58 @@ requirements:
         ref: tests/cxx/check_test.cpp#CXX019
       - kind: unit
         ref: tests/dsl/check_call_test.cpp#CXX019
+  # SANDBOX-011: a session audits when SessionOptions.audit says (jolt
+  # build's and jolt monitor's --audit and --no-audit, src/cli/main.cpp),
+  # else when the workspace root's workspace block has audit = true
+  # (dsl/workspace.cpp), else not; the Executor sets Spec::detect for a job
+  # from it (and never for caps.sandbox), so a job of a build that doesn't
+  # audit runs as a caps.sandbox job always did: a filter without a
+  # listener, no DNS trap, nothing reported. JobDescription.audit carries
+  # the build's choice to a worker, whose RunRequest.audit overrides its
+  # executor's. The test program's builds audit unless a test says
+  # (tests/main.cpp, JOLT_TEST_AUDIT=0 turns that off); AuditTest and the
+  # cluster test of S08 run with jolt's default. Rule 7's macOS has no
+  # sandbox yet; Windows reports nothing in any build.
+  - id: SANDBOX-011
+    implementation:
+      - src/cli/main.cpp
+      - src/cli/build.hpp
+      - src/cli/build.cpp
+      - src/dsl/workspace.hpp
+      - src/dsl/workspace.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/sandbox/sandbox.hpp
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
+      - tests/main.cpp
+      - docs/rules/sandbox.md
+      - docs/reference/cli.md
+      - docs/reference/workspace.md
+      - docs/reference/errors.md
+    evidence:
+      # S01 to S07, S09 and S10; S02 and S04 also through the command line,
+      # S05 on jolt build and jolt monitor.
+      - kind: acceptance
+        ref: tests/acceptance/audit_test.cpp#AuditTest.SANDBOX011
+      # DSL-011 rule 12: only the workspace root's audit counts, and the
+      # values it takes.
+      - kind: acceptance
+        ref: tests/acceptance/audit_test.cpp#AuditTest.DSL011_Rule12_AnIncludedWorkspacesAuditIsIgnored
+      - kind: unit
+        ref: tests/dsl/workspace_test.cpp#DSL011.Rule12_AuditIsTrueOrFalse
+      # S08 and rule 6: a worker audits the job of a build that audits, and
+      # not the same job of a build that doesn't.
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX011_S08_AWorkerAuditsTheJobsOfABuildThatAudits
+      # JobDescription.audit = 22, and it survives the wire.
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractSANDBOX011.Rule6_AuditHasTheContractsFieldNumber
+      # Rules 2 and 3: without an audit the read, the write, the connection
+      # and the execution fail for the job all the same, and with one each
+      # is named.
+      - kind: security
+        ref: tests/acceptance/audit_test.cpp#AuditTest.SANDBOX011_S06_WithoutAnAuditAJobIsConfinedAllTheSame
