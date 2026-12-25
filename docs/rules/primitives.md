@@ -82,6 +82,7 @@ Three phrases recur in the table:
 | `cxx.archive` | Builds a static library from objects. |
 | `cxx.link` | Links an executable or a shared library. |
 | `cxx.embed_header`, `cxx.embed` | The jobs of `rule.cxx.embed`: write `<header>.h` from the embedded files' identifiers alone, and `<header>.c`, which defines their bytes, without a command or sandbox. |
+| `cxx.config` | The job of `rule.cxx.config`: writes a configuration header from named values, whole or into a `config.h.in` of Meson or autoheader, without a command or sandbox. |
 | `cmake` | Configures, builds and installs a CMake project in one job (`rule.cmake` with `cmake.opaque = true`). |
 | `cmake.configure`, `cmake.import`, `cmake.edge`, `cmake.install` | The jobs of `rule.cmake` with `cmake.opaque = false`, its default: configure, read the Ninja graph, one job per edge, install. |
 | `meson` | Configures, builds and installs a Meson project in one job (`rule.meson` with `meson.opaque = true`). |

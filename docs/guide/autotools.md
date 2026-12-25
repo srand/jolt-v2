@@ -240,6 +240,17 @@ module describes, such as a `rule.cxx.library` task, is found through the
 [What configure gets](#what-configure-gets)), as `AC_CHECK_HEADER` and
 `AC_CHECK_LIB` look for it.
 
+## Generating config.h without configure
+
+Sometimes it is simpler to compile a small project's sources directly
+with the [C/C++ rules](cxx.md) than to run its configure script. Such a
+project still needs the `config.h` that configure writes from the
+`config.h.in` of autoheader, with its `#undef` lines.
+`use rule.cxx.config` with `template_format = autoheader` fills that
+template from values the recipe names, without running configure, as a
+cached job that works in every configuration: see
+[Filling the project's own config.h.in](cxx.md#filling-the-projects-own-confighin).
+
 ## What configure scripts and makefiles may run
 
 Configure scripts and makefiles run many programs. In the sandbox, a job

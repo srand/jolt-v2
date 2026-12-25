@@ -317,6 +317,16 @@ merged JUnit report is the task's `report` artifact.
 Benchmarks never run. With `meson.test_per_test = false`, one job runs
 `meson test` instead.
 
+## Generating config.h without Meson
+
+Sometimes it is simpler to compile a small project's sources directly
+with the [C/C++ rules](cxx.md) than to run its Meson build. Such a
+project still needs the header that its `configure_file` call writes
+from a `config.h.in` with `#mesondefine` lines. `use rule.cxx.config`
+fills that template from values the recipe names, without running Meson,
+as a cached job that works in every configuration: see
+[Filling the project's own config.h.in](cxx.md#filling-the-projects-own-confighin).
+
 ## What Meson projects may do
 
 Every job of these rules runs in the sandbox, so a job can run only the

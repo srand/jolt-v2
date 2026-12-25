@@ -6441,6 +6441,33 @@ requirements:
         ref: tests/acceptance/cxx_embed_test.cpp#CxxEmbedMsvcTest.CXX014
       - kind: unit
         ref: tests/cxx/embed_test.cpp#CXX014
+  - id: CXX-020
+    implementation:
+      - src/builtin/cxx.rules
+      - src/cxx/config.hpp
+      - src/cxx/config.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/config_run.cpp
+      - docs/guide/cxx.md
+      - docs/guide/meson.md
+      - docs/guide/autotools.md
+      - docs/reference/builtin-rules.md
+      - docs/rules/primitives.md
+    evidence:
+      # S01 to S07 and rules 1, 2, 4, 6 and 8 to 11, with literal values in
+      # place of cc.has_header and cc.sizeof (CXX-019, not implemented
+      # yet). Rule 6 is compared with the meson of shell.nix, apart from a
+      # name no param has, which rule 6 and S02 write /* undef <name> */
+      # and Meson 1.12 /* #undef <name> */. S07's compile runs in a second
+      # configuration of the machine; linux-arm64-gcc, which the machine
+      # has no gcc for, builds a task with rule.cxx.config alone.
+      - kind: acceptance
+        ref: tests/acceptance/cxx_config_test.cpp#CxxConfigTest.CXX020
+      - kind: unit
+        ref: tests/cxx/config_test.cpp#CXX020
   - id: DSL-034
     implementation:
       - src/engine/session.cpp
