@@ -105,3 +105,27 @@ Details:
   0.770 s (medians of 20 runs or more), 5% to 10% faster, and the unit test
   suite took 321.6 s against 311.9 s (+3%, 1112 tests). Both are within
   the 20% above.
+- Note (2026-12-25): on x86-64 Linux the jolt binary and the test program
+  define memcpy, memmove and memcmp themselves (`src/mem/fast.cpp`), in
+  place of musl's, in both builds; the user chose that on 2026-12-25, after
+  a profile of a build that runs nothing. musl's memcpy copies byte by byte
+  up to an aligned address and then with `rep movsq`, whatever the size,
+  and its memcmp compares byte by byte; most of Jolt's copies and
+  comparisons are of a few dozen bytes (names, paths, digests), where that
+  costs several times what is needed. The replacements copy up to 64 bytes
+  with a few moves of fixed sizes that may overlap, compare 8 or 16 bytes
+  at a time, and use `rep movsq` for large sizes, as musl does. They are
+  the C library's functions for the whole program, musl's own code and the
+  other libraries included: the program calls `jolt::mem::Fast()`, so the
+  linker takes their object before it reads libc.a, and never takes
+  musl's. Other processors and Windows keep their C library's. Measured on
+  the reference workspace (2,000 tasks, 20,000 compiles, medians, the
+  build before against the one with them): a build that runs nothing 0.80 s
+  against 0.73 s (CPU time in user mode 1.60 s against 1.25 s, 20 runs
+  each), and the same with `--evaluate` 3.50 s against 2.71 s (13.46 s
+  against 9.69 s, 6 runs each). The tests `MemFast.*` compare them with
+  byte loops at every size up to 300 bytes and around the larger sizes
+  where they change how they copy, at different alignments and with
+  overlapping regions. Wrong if a profile on another x86-64 processor shows
+  them slower than musl's, or if a musl with faster ones is pinned: then
+  the file goes.

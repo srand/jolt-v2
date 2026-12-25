@@ -18,6 +18,7 @@
 #include "files/paths.hpp"
 #include "engine/session.hpp"
 #include "lsp/server.hpp"
+#include "mem/fast.hpp"
 #include "sec/client.hpp"
 
 #include <gopp/bytes.hpp>
@@ -170,6 +171,9 @@ std::variant<std::optional<std::pair<engine::BuildMode, std::string>>, std::stri
 int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
          std::function<std::size_t()> terminal_width, bool err_terminal, std::size_t terminal_rows,
          std::function<std::size_t()> terminal_height) {
+    // The memory functions of mem/fast.cpp are this program's (ADR-0016):
+    // naming one of its functions links them.
+    (void)jolt::mem::Fast();
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;

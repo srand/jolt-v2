@@ -39,7 +39,9 @@ The first build with `JOLT_WINDOWS=1` builds the cross toolchain and its
 static libraries (googletest, zlib, OpenSSL, the codecs) as go++'s
 `nix/windows.nix` does. The programs link fully statically
 (`-static`): they need only Windows' own DLLs. They keep the UCRT's malloc:
-mimalloc replaces musl's (ADR-0016), which Windows doesn't have. Code
+mimalloc replaces musl's (ADR-0016), which Windows doesn't have. For the
+same reason they keep the C runtime's memcpy, memmove and memcmp: the ones
+of `src/mem/fast.cpp` are compiled only for x86-64 Linux. Code
 generators run on the execution platform: `rule.jolt.proto` builds
 protoc-gen-gopp with `@exec`.
 

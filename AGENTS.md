@@ -29,7 +29,9 @@ includes go++'s `build.jolt` from the submodule `third_party/go++` (run
 shell of `shell.nix` and compile with its GCC 16 (ADR-0015); legacy Jolt
 doesn't build GCC. That GCC targets musl, and both builds link the jolt
 binary and the test program fully statically (`-static`, ADR-0016): one
-executable with no dynamic dependencies. The first `nix-shell` on a machine
+executable with no dynamic dependencies. On x86-64 Linux both programs
+define memcpy, memmove and memcmp themselves (`src/mem/fast.cpp`, ADR-0016),
+in place of musl's; its tests are `MemFast.*`. The first `nix-shell` on a machine
 builds GCC and the musl libraries from source (an hour or more, once per
 nixpkgs pin). In the shell, legacy Jolt's compiles go through ccache
 (build.jolt puts the shell's ccache masquerade directory `JOLT_CCACHE_BIN` first on PATH; one cache in `~/.cache/ccache` for every checkout and
