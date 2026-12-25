@@ -4,10 +4,12 @@
 // and compared with the file Meson's configure_file writes.
 //
 // The scenarios give defines and values the results of cc.has_header and
-// cc.sizeof (CXX-019, DSL-044), which aren't implemented yet: the recipes
-// here give the rule the values those checks give on x86-64 Linux as
-// literals, HAVE_UNISTD_H = true, HAVE_WINDOWS_H = false and
-// SIZEOF_LONG = "8". Everything else is the scenarios'.
+// cc.sizeof (CXX-019, DSL-044). One test builds the Background's recipe as
+// it is written, with those checks; the recipes of the others give the
+// rule the values the checks give on x86-64 Linux as literals,
+// HAVE_UNISTD_H = true, HAVE_WINDOWS_H = false and SIZEOF_LONG = "8", so
+// that they depend on nothing of the machine's toolchain. Everything else
+// is the scenarios'.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -287,6 +289,27 @@ TEST_F(CxxConfigTest, CXX020_S01_AHeaderIsWrittenFromTheValuesSortedByName) {
     ASSERT_NE(end, std::string::npos) << printed;
     EXPECT_TRUE(end > 0 && rest.substr(0, end).find_first_not_of("0123456789.") == std::string::npos) << printed;
     EXPECT_LT(at, printed.find("succeeded calc@linux-amd64-gcc cxx.compile calc.c.o")) << printed;
+}
+
+// S01 with the Background's recipe as it is written: the results of
+// cc.has_header and cc.sizeof (CXX-019) are the entries' values.
+TEST_F(CxxConfigTest, CXX020_S01_TheResultsOfChecksAreTheHeadersValues) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    Params params = calcParams();
+    params = with(params, "defines", "{ HAVE_UNISTD_H = cc.has_header(\"unistd.h\"), HAVE_WINDOWS_H = cc.has_header(\"windows.h\") }");
+    params = with(params, "values", "{ SIZEOF_LONG = \"${cc.sizeof(\"long\")}\" }");
+    write("calc/jolt.build", calcBuild(params));
+    auto r = run({"calc@linux-amd64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(header(), headerS01);
+    EXPECT_TRUE(compilesWith(r));
+    EXPECT_TRUE(ran("cxx.compile calc.c.o")) << printed;
+    // The checks ran before the header's job, which has their results.
+    for (const char* check : {"cc.has_header(\"unistd.h\") = true", "cc.has_header(\"windows.h\") = false", "cc.sizeof(\"long\") = 8"}) {
+        const std::size_t at = printed.find(std::string("succeeded calc@linux-amd64-gcc cxx.check ") + check + " (");
+        ASSERT_NE(at, std::string::npos) << check << "\n" << printed;
+        EXPECT_LT(at, printed.find("succeeded calc@linux-amd64-gcc cxx.config config.h")) << printed;
+    }
 }
 
 // S02, rule 6.

@@ -483,6 +483,53 @@ configuration with the same values, and the header comes from the cache;
 change `CALC_VERSION`, and the job runs again, and with it the compiles
 that include the header.
 
+### Values that the toolchain decides
+
+The example wrote its answers down: `HAVE_UNISTD_H = true`,
+`SIZEOF_LONG = "8"`. They are true for Linux on x86-64 and wrong
+elsewhere. A recipe can ask the toolchain instead, with the
+[check functions](checks.md): `cc.has_header("unistd.h")` is `true` when
+the configuration's C compiler finds the header, and `cc.sizeof("long")`
+is the size of a `long` for the target. Each is a small cached job that
+compiles a few lines, as a `configure` script or Meson does, and its
+result is a value like any other:
+
+```jolt
+task calc {
+  cfg = use rule.cxx.config {
+    defines   = { HAVE_UNISTD_H = cc.has_header("unistd.h"), HAVE_WINDOWS_H = cc.has_header("windows.h") }
+    defines01 = { HAVE_THREADS = true }
+    values    = { SIZEOF_LONG = "${cc.sizeof("long")}" }
+    strings   = { CALC_VERSION = "1.2.3" }
+  }
+  use rule.cxx.library {
+    sources = ["calc.c"]
+    use cfg
+  }
+}
+```
+
+`cc.sizeof` gives a number, and `values` holds strings, so the number is
+written into one with `${...}`. The first build asks the three questions
+before it writes the header:
+
+```console
+$ jolt build calc
+...
+succeeded calc@linux-amd64-gcc cxx.check cc.has_header("unistd.h") = true (0.0 s)
+succeeded calc@linux-amd64-gcc cxx.check cc.has_header("windows.h") = false (0.0 s)
+succeeded calc@linux-amd64-gcc cxx.check cc.sizeof("long") = 8 (0.1 s)
+succeeded calc@linux-amd64-gcc cxx.config config.h (0.0 s)
+...
+```
+
+On Linux the header is the one above. Built for Windows, the same recipe
+gives `#undef HAVE_UNISTD_H`, `#define HAVE_WINDOWS_H` and
+`#define SIZEOF_LONG 4`, with no `switch` in the recipe. The answers are
+cached for the toolchain, so later builds ask nothing. See
+[Checks](checks.md) for every check function and for what to do when an
+answer surprises you.
+
 Things to know:
 
 - The four maps, and the rule's other params, are set **only in the use
