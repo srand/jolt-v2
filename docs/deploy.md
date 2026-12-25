@@ -10,7 +10,9 @@ A build cluster is what `jolt build --remote` runs a build's jobs on. Its
 **scheduler** assigns jobs to **workers**, which run them, and its
 **shared cache** stores the jobs' outputs for every build to reuse; see
 [Remote builds](remote-builds.md). If you don't use Kubernetes,
-[Setting up a cluster](cluster.md) is the shorter way to get one.
+[Setting up a cluster](cluster.md) is the shorter way to get one, and
+[Setting up a cluster by hand](cluster-by-hand/index.md) describes the
+servers and workers that the chart runs.
 
 This page has two readers. If you deploy Jolt, read
 [The container image](#the-container-image) and
@@ -131,8 +133,9 @@ without being privileged.
 The chart creates no certificate and no token: you give it both as
 Secrets. The servers accept only TLS, so they need a certificate, and
 every worker and client presents a token (see
-[The shared cache](shared-cache.md#how-it-fits-together) for tokens and
-their roles).
+[Certificates](cluster-by-hand/index.md#certificates) and
+[Tokens](cluster-by-hand/index.md#tokens) for what each must be, and for
+the tokens' roles).
 
 Create, in the release's namespace:
 

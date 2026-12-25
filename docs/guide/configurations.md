@@ -570,7 +570,7 @@ the prompt's other variables. What it finds, and how:
   `link.exe` or `lib.exe` it used, the registry's `KitsRoot10`, or the
   Windows Kits' `Include` and `Lib` directories (an SDK added or removed)
   changed; `jolt build --probe-toolchains` finds it again anyway.
-- A [worker](../workers.md) (a process that runs the jobs of remote
+- A [worker](../cluster-by-hand/workers.md) (a process that runs the jobs of remote
   builds) without a `toolchains` list reports, for each installation,
   one toolchain of kind `msvc` for each target architecture (`x64`, `x86`,
   `arm64`) it has tools for on the worker's architecture

@@ -6650,7 +6650,7 @@ requirements:
       - jolt.build
       - docs/guide/downloads.md
       - docs/reference/workspace.md
-      - docs/workers.md
+      - docs/cluster-by-hand/workers.md
     evidence:
       # S02 to S04, S06 and S10 with rule.git; S03 and S04 serve the
       # repositories with a non-root sshd of shell.nix's OpenSSH.

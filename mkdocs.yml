@@ -66,8 +66,12 @@ nav:
   - Caching and fingerprints: caching.md
   - The shared cache: shared-cache.md
   - Remote builds: remote-builds.md
-  - Running workers: workers.md
   - Setting up a cluster: cluster.md
+  - Setting up a cluster by hand:
+      - Overview, certificates and tokens: cluster-by-hand/index.md
+      - Running the shared cache: cluster-by-hand/shared-cache.md
+      - Running the scheduler: cluster-by-hand/scheduler.md
+      - Running workers: cluster-by-hand/workers.md
   - Jolt's image and Helm chart: deploy.md
   - Editor support: editor.md
   - Reference:

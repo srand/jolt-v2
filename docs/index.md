@@ -96,6 +96,9 @@ The rest can be read in any order, when you need it:
 - [Caching and fingerprints](caching.md), [The shared cache](shared-cache.md) and
   [Remote builds](remote-builds.md) explain how results are reused, shared
   between machines, and built on a cluster.
+- [Setting up a cluster](cluster.md) gets a team a build cluster with two
+  commands, and [Setting up a cluster by hand](cluster-by-hand/index.md)
+  shows how to run its shared cache, scheduler and workers yourself.
 - The [reference](reference/builtin-rules.md) lists every builtin rule
   param, workspace setting, keyword, function and command-line option.
 - `examples/` in the Jolt repository holds a runnable workspace for each

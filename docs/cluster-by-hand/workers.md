@@ -1,8 +1,11 @@
 # Running workers
 
 A **worker** is a `jolt worker` process on a machine that runs the jobs of
-[remote builds](remote-builds.md) (`jolt build --remote`). This page is
-for the person who operates those machines.
+[remote builds](../remote-builds.md) (`jolt build --remote`). This page is
+for the person who operates those machines. Starting workers is the fifth
+step of [Setting up a cluster by hand](index.md#the-steps); what the page
+says about toolchains, devices, secrets and Nix holds for the workers of
+every cluster, also of one made with `jolt cluster init`.
 
 A build cluster has three parts: a **scheduler**, which hands out jobs;
 the **shared cache**, a server that holds the inputs and outputs of jobs;
@@ -12,33 +15,32 @@ and the workers. Each worker:
    the like) it has;
 2. takes the jobs the scheduler assigns it;
 3. fetches their inputs from the shared cache;
-4. runs them in the [sandbox](rules/sandbox.md), the confinement in which
+4. runs them in the [sandbox](../rules/sandbox.md), the confinement in which
    a job sees only the files it declares;
 5. uploads their artifacts, the outputs of the jobs, back to the shared
    cache.
 
 A worker never parses recipes: it gets each job fully described. It
 computes the job's fingerprint (the hash of everything that influences the
-job's result, see [Caching and fingerprints](caching.md)) again from what
+job's result, see [Caching and fingerprints](../caching.md)) again from what
 it fetched, and refuses to run a job whose fingerprint differs from the
 client's, naming what differs. A worker therefore can't silently build
 something other than what the client asked for.
 
 ## What you need
 
-- A running scheduler (`jolt scheduler`) and shared cache
-  (`jolt cache serve`); see
-  [Remote builds](remote-builds.md#the-servers) and
-  [The shared cache](shared-cache.md#running-the-server).
+- A running shared cache (`jolt cache serve`) and scheduler
+  (`jolt scheduler`); see [Running the shared cache](shared-cache.md) and
+  [Running the scheduler](scheduler.md).
 - On each worker machine, the `jolt` binary, of the same Jolt version as
   the clients: workers and clients of different Jolt versions aren't
   supported together.
 - The toolchains the builds use, installed on the machine, and the same on
   every worker (see [Starting it](#starting-it) for why).
 - On Linux, unprivileged user namespaces, which the sandbox is made of
-  (see [What the machine needs](rules/sandbox.md#what-the-machine-needs)).
+  (see [What the machine needs](../rules/sandbox.md#what-the-machine-needs)).
 
-[`jolt cluster join`](cluster.md#joining-a-machine) does the next two
+[`jolt cluster join`](../cluster.md#joining-a-machine) does the next two
 steps, the token and the configuration, for you when the cluster was set
 up with `jolt cluster init`.
 
@@ -48,7 +50,9 @@ A worker authenticates to both servers with a token of the role `worker`,
 which may register workers on the scheduler and read and write the shared
 cache. Each server has a token store of its own, so create the token on
 one and import the same token into the other. Then the worker uses one
-token for both.
+token for both. [Tokens](index.md#tokens) explains roles and token
+stores. Give each worker a token of its own, so that you can revoke one
+worker's without stopping the others.
 
 On the scheduler's host:
 
@@ -95,12 +99,12 @@ worker {
   machine's logical CPUs.
 
 Every setting is listed under
-[`jolt worker`](reference/cli.md#jolt-worker); any of them can also be
+[`jolt worker`](../reference/cli.md#jolt-worker); any of them can also be
 given on the command line, such as `jolt worker --cache-dir /scratch/jolt`.
 
 Clients find the same scheduler and shared cache in `jolt.workspace`, or
 each developer's own
-[`client.conf`](reference/workspace.md#clientconf-your-own-cluster), which
+[`client.conf`](../reference/workspace.md#clientconf-your-own-cluster), which
 points every checkout at a cluster, such as a test cluster, without editing
 any workspace:
 
@@ -136,7 +140,7 @@ sudo apparmor_parser -r /etc/apparmor.d/jolt
 
 The first line writes a copy of the profile with your binary's path in it,
 the second installs it, and the third loads it. See
-[What the machine needs](rules/sandbox.md#what-the-machine-needs).
+[What the machine needs](../rules/sandbox.md#what-the-machine-needs).
 
 ### The toolchains it offers
 
@@ -166,8 +170,8 @@ The worker detects, on its `PATH`:
 
 It identifies each one as a client does: a go toolchain by its `GOROOT`, a
 rust toolchain by its sysroot, a python or perl toolchain by its
-interpreter (see [Go](guide/go.md), [Rust](guide/rust.md),
-[Python](guide/python.md) and [Perl](guide/perl.md)). The **identity** of
+interpreter (see [Go](../guide/go.md), [Rust](../guide/rust.md),
+[Python](../guide/python.md) and [Perl](../guide/perl.md)). The **identity** of
 a toolchain covers its version and its files, so two machines report the
 same identity only when the toolchain is the same on both.
 
@@ -247,7 +251,7 @@ scheduler.
 ## Devices, KVM and secrets
 
 A rule can grant its jobs a
-[capability](rules/writing-rules.md#capabilities): something beyond what
+[capability](../rules/writing-rules.md#capabilities): something beyond what
 the sandbox normally allows, such as a device or a secret. Jobs whose
 rules use `caps.kvm`, `caps.emulation`, `caps.device.<name>` or
 `caps.secret.<name>` run only on workers that offer them. A worker offers:
@@ -291,7 +295,7 @@ and keeps offering what it offered until you fix it.
 Some jobs download from servers that need a login, such as a private npm
 registry. A worker that fetches from private servers has a `credentials`
 block in its `worker` block, of the same form as
-[client.conf's](guide/downloads.md#private-servers). Each entry maps a
+[client.conf's](../guide/downloads.md#private-servers). Each entry maps a
 host to a kind of credential and the name of a secret, which the worker
 finds like any other secret:
 
@@ -340,7 +344,7 @@ A job's sandbox holds the files the job declares, but some of what a job
 uses is installed on the machine that runs it. On a worker, that is the
 worker's machine, so it must have what the workspaces' jobs use.
 
-**Host programs.** A [host program](rules/tools-and-hosts.md#host-programs)
+**Host programs.** A [host program](../rules/tools-and-hosts.md#host-programs)
 is a program installed on the machine that a workspace's rules run, such
 as `python3`. A host program of your workspace is found on the worker's
 `PATH`. Its definition may list `dirs`, directories that jobs using the
@@ -350,7 +354,7 @@ too, or the job fails naming the directory and the worker. Jolt's own host
 programs (`cmake`, `ninja`, `make`, `meson`) use Jolt's definitions.
 
 **System libraries.** A
-[system library](guide/system-libraries.md#libraries-described-by-pkg-config)
+[system library](../guide/system-libraries.md#libraries-described-by-pkg-config)
 described by a pkg-config module is resolved on the worker by Jolt's
 pkg-config, from the worker's `PKG_CONFIG_PATH` and its toolchain's
 directories. Its version, flags and files must be those the client's
@@ -362,7 +366,7 @@ uses the environment's `PATH` and `PKG_CONFIG_PATH` instead of its own
 (see [Nix](#nix) below).
 
 **Network.** A job whose rule grants it the
-[network capability](rules/writing-rules.md#capabilities) runs like any
+[network capability](../rules/writing-rules.md#capabilities) runs like any
 other job, with the worker's network: it resolves host names with the
 worker's `/etc/resolv.conf` and trusts the worker's certificates. Give
 workers the network access such jobs need.
@@ -371,7 +375,7 @@ workers the network access such jobs need.
 
 A workspace can take its compiler, programs and libraries from a Nix shell
 instead of from what is installed on each machine
-([Building in a Nix shell](remote-builds.md#building-in-a-nix-shell)
+([Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)
 explains this, and the Nix words used here). Its builds have a *Nix
 environment*: the shell's variables and the store paths they need. For
 such builds, a worker doesn't need the toolchain installed, but it needs
@@ -451,14 +455,14 @@ again.
 
 The scheduler limits how many times a job may go back to it to run
 elsewhere (`max_returns`, see
-[`jolt scheduler`](reference/cli.md#jolt-scheduler)). A job handed back
+[`jolt scheduler`](../reference/cli.md#jolt-scheduler)). A job handed back
 for this reason doesn't count toward that limit.
 
 ### Store paths only the client's shell has
 
 A store path that no Nix binary cache has, such as a toolchain the
 workspace's `shell.nix` builds from source, comes with the build (see
-[Building in a Nix shell](remote-builds.md#building-in-a-nix-shell)). A
+[Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)). A
 worker that prepares an environment takes each store path it lacks from
 the first of these that has it:
 

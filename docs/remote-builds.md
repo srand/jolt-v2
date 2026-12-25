@@ -12,7 +12,7 @@ binary:
   to run to workers;
 - **workers**, `jolt worker`, which run the jobs. Each worker registers
   with the scheduler and says which OS, architecture and toolchains it
-  has (see [Running workers](workers.md));
+  has (see [Running workers](cluster-by-hand/workers.md));
 - one **shared cache**, `jolt cache serve`, which holds artifacts, the
   cached outputs of jobs (see [The shared cache](shared-cache.md)).
 
@@ -29,8 +29,9 @@ build to it, and the client fetches the artifacts you asked for from it.
 This page is for the person who builds with a cluster. It builds on
 [Caching and fingerprints](caching.md), which explains fingerprints and
 lookups. To set a cluster up, see [Setting up a cluster](cluster.md) for
-the short way, or [The shared cache](shared-cache.md), the section below
-and [Running workers](workers.md) for running each server yourself.
+the short way, or
+[Setting up a cluster by hand](cluster-by-hand/index.md) for running each
+server yourself.
 
 ## Setting it up
 
@@ -38,39 +39,20 @@ and [Running workers](workers.md) for running each server yourself.
 
 A remote build needs a running scheduler and shared cache, and at least
 one worker. If your team already has a cluster, skip to
-[the workspace](#the-workspace).
+[the workspace](#the-workspace). Otherwise, someone sets one up, in one
+of three ways:
 
-The scheduler is set up like the shared cache
-([Running the server](shared-cache.md#running-the-server)): it runs on
-Linux, needs a TLS certificate and key, and reads a configuration file,
-`/etc/jolt/scheduler.conf`:
+- [Setting up a cluster](cluster.md): `jolt cluster init` on one machine
+  and `jolt cluster join` on the others. This is the short way.
+- [Setting up a cluster by hand](cluster-by-hand/index.md): each server
+  started by itself, with your own certificates and tokens.
+- [Jolt's Helm chart](deploy.md), on Kubernetes.
 
-```text
-scheduler {
-  listen      = ":9091"
-  certificate = "/etc/jolt/tls/sched.pem"
-  key         = "/etc/jolt/tls/sched.key"
-}
-```
-
-```sh
-jolt scheduler
-```
-
-See [`jolt scheduler`](reference/cli.md#jolt-scheduler) for every setting.
-
-The scheduler and the shared cache each have a token store of their own. A
-token for remote builds must be valid on both servers, so the operator
-creates it on one and imports it on the other with `jolt token import`:
-
-```sh
-jolt token create --role developer --config /etc/jolt/scheduler.conf > dev.token
-jolt token import --role developer --config /etc/jolt/cache.conf < dev.token
-```
-
-A token's role decides what it may do: `developer` and `ci` tokens may
-submit builds, and a `ci` token may also write to the shared cache and use
-higher priorities (see [`jolt token`](reference/cli.md#jolt-token)).
+Whichever way, you get two urls, the scheduler's and the shared cache's,
+and a token. A token's role decides what it may do: `developer` and `ci`
+tokens may submit builds, and a `ci` token may also write to the shared
+cache and use higher priorities (see
+[Tokens](cluster-by-hand/index.md#tokens)).
 
 ### The workspace
 
@@ -96,8 +78,9 @@ in every checkout, write `ca`, `cache` and `scheduler` in your
 
 ### Your token
 
-Your token must be valid on both servers; the operator imports it on the
-second one with `jolt token import`, as above. Store it once with
+Your token must be valid on both servers; the cluster's operator sees to
+that (see [One token, two servers](cluster-by-hand/index.md#one-token-two-servers)).
+Store it once with
 `jolt login`, which reads it from standard input, or set the environment
 variable `JOLT_TOKEN`, as CI does (see
 [Giving the client its token](shared-cache.md#giving-the-client-its-token)).
@@ -399,7 +382,7 @@ A worker realises the store paths it doesn't have from the shared cache or
 its Nix binary caches, once, and keeps them for later builds. It then
 finds your job's programs and libraries through the shell's `PATH`,
 `PKG_CONFIG_PATH` and `NIX_LDFLAGS`, not its own. It never starts a shell
-itself. [Running workers](workers.md#nix) describes the worker's side.
+itself. [Running workers](cluster-by-hand/workers.md#nix) describes the worker's side.
 
 ### Store paths only your shell has
 

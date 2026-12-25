@@ -108,7 +108,7 @@ builtin `rule.cmake` runs the whole CMake build as one job of the kind
 ## How the machine uses them
 
 This section describes what happens on the machine that runs the jobs:
-your own, or a [worker](../workers.md) of a build cluster.
+your own, or a [worker](../cluster-by-hand/workers.md) of a build cluster.
 
 - **CPU limit.** A machine has a CPU limit, by default its number of
   logical CPUs, shared by every Jolt build and worker on it. A job that

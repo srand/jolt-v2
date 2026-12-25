@@ -8,19 +8,18 @@ of jobs, so that developers and CI get each other's artifacts as cache
 hits. CI builds a commit once and uploads its artifacts; a developer who
 builds the same commit downloads them instead of compiling.
 
-This page is for two readers:
-
-- the person who runs the server: [Running the server](#running-the-server)
-  and the tokens;
-- everyone who builds with it:
-  [Pointing a workspace at it](#pointing-a-workspace-at-it),
-  [Giving the client its token](#giving-the-client-its-token) and what a
-  build then does.
-
-If you want a scheduler and workers as well, and no certificate or token
-work by hand, [`jolt cluster`](cluster.md) sets up the shared cache with
-them. The shared cache alone is enough to share artifacts; a
+This page is for everyone who builds with a shared cache: how a
+workspace is pointed at one, how a client gets its token, and what a
+build then does. The shared cache alone is enough to share artifacts; a
 [remote build](remote-builds.md) needs it too.
+
+To set one up, there are two ways:
+
+- [`jolt cluster`](cluster.md) sets up the shared cache together with a
+  scheduler, with no certificate or token work by hand;
+- [Running the shared cache](cluster-by-hand/shared-cache.md) shows how
+  to run the server yourself, also without a scheduler, and has an
+  example that runs one on your own machine to try it.
 
 ## How it fits together
 
@@ -30,89 +29,18 @@ the same `jolt` binary you build with: there is nothing else to install.
 - **Clients** are the `jolt` processes that developers and CI run. Each
   reaches the server over TLS 1.3. There is no clear-text port.
 - Each client presents a **token**, a secret string the server's operator
-  creates. A token has a **role**, which decides what it may do:
+  creates (see [Tokens](cluster-by-hand/index.md#tokens)). A token has a
+  **role**, which decides what it may do:
 
   | Role | May | For |
   | --- | --- | --- |
   | `developer` | read artifacts | developers' machines |
   | `ci` | read and add artifacts | CI pipelines |
-  | `worker` | read and add artifacts | the [workers](workers.md) of a build cluster |
+  | `worker` | read and add artifacts | the [workers](cluster-by-hand/workers.md) of a build cluster |
 
 Only tokens that may write (roles `ci` and `worker`) add artifacts;
 developers' tokens (role `developer`) only read, so one developer's
 machine can never put a bad artifact in front of everyone.
-
-## Running the server
-
-The server needs a Linux host that the clients can reach, a directory for
-its storage, and a TLS certificate with its private key. The certificate
-must be valid for the host name clients will use in the server's url. It
-can come from a public CA or from your company's own CA; with your own CA,
-each workspace names the CA's certificate (see
-[Pointing a workspace at it](#pointing-a-workspace-at-it)).
-
-On the server's host, write the configuration in `/etc/jolt/cache.conf`:
-
-```text
-cache {
-  listen      = ":9090"
-  storage     = "/var/lib/jolt/cache"
-  certificate = "/etc/jolt/tls/cache.pem"
-  key         = "/etc/jolt/tls/cache.key"
-}
-```
-
-- `listen` is the address and port the server listens on; `:9090` is every
-  address of the host, port 9090.
-- `storage` is the directory where it keeps the artifacts.
-- `certificate` and `key` are the certificate chain and its private key,
-  as PEM files.
-
-Then start it:
-
-```sh
-jolt cache serve
-```
-
-It logs `ready on :9090 with storage /var/lib/jolt/cache` once it serves.
-See [`jolt cache serve`](reference/cli.md#jolt-cache-serve) for every
-setting, and for `--config`, which names another configuration file.
-
-### How much disk it uses
-
-The cache stays within two limits, and you can set both:
-
-- its size limit, 80% of the file system that holds its storage unless
-  `size_limit` says otherwise;
-- a minimum of free space on that file system, 10% of it unless `min_free`
-  says otherwise, whatever else uses the file system.
-
-Past either, it evicts the least recently used artifacts that no build
-holds. (A build **holds** the artifacts it is counting on, so that they
-aren't evicted before it has downloaded them.) The server checks before it
-stores each upload and at least once a minute.
-
-An upload that would leave less than the minimum free, with nothing left
-to evict, is refused as out of space, and the client or worker that sent
-it prints a warning; lookups and downloads keep working.
-
-### Creating tokens
-
-Then create a token for each person and CI pipeline, on the same host:
-
-```sh
-jolt token create --role ci          # for CI: read and write
-jolt token create --role developer   # for a developer: read only
-```
-
-Each prints the token once: copy it then, and give it to its user over a
-channel you trust, as you would a password. The server keeps its tokens in
-a token store beside its storage, which `jolt token` finds through the
-server's configuration file; that is why you run it on the server's host.
-
-`jolt token list` shows the tokens' ids and roles, and `jolt token revoke
-t-3` revokes the token with the id `t-3`; a revoked token is refused on
-its next request. See [`jolt token`](reference/cli.md#jolt-token).
 
 ## Pointing a workspace at it
 
@@ -271,51 +199,3 @@ Then:
 
 Without any token (no `JOLT_TOKEN` and no token file), the build prints a
 warning that no token is configured and runs without the shared cache.
-
-## Trying it with two workspaces
-
-You can see the shared cache work on one machine before you set it up for
-a team. You need:
-
-- a test CA (`ca.pem`) and a server certificate it issued for `localhost`;
-- a `cache.conf` in the current directory that names that certificate, its
-  key and a storage directory;
-- two checkouts of the same workspace, `ws-ci` and `ws-dev`, whose
-  `jolt.workspace` names `https://localhost:<port>` as the cache and
-  `ca.pem` as the `ca`.
-
-The two checkouts stand for a CI machine and a developer's machine. They
-share the server, but each gets a local cache of its own
-(`XDG_CACHE_HOME`), as two machines would have: otherwise the second build
-would hit the first one's local cache and never ask the server.
-
-```sh
-# The server, with its certificate issued by ca.pem for localhost.
-jolt cache serve --config cache.conf &
-
-# Tokens.
-CI_TOKEN=$(jolt token create --role ci --config cache.conf)
-DEV_TOKEN=$(jolt token create --role developer --config cache.conf)
-
-# CI builds and uploads (its own local cache).
-cd ws-ci && JOLT_TOKEN=$CI_TOKEN XDG_CACHE_HOME=/tmp/ci-cache jolt build app
-
-# A developer's build of the same sources downloads everything.
-cd ../ws-dev && JOLT_TOKEN=$DEV_TOKEN XDG_CACHE_HOME=/tmp/dev-cache jolt build -v app
-```
-
-Step by step:
-
-1. `jolt cache serve --config cache.conf` starts the server with the
-   configuration in the current directory instead of
-   `/etc/jolt/cache.conf`.
-2. The two `jolt token create` commands, with the same `--config`, add a
-   `ci` token and a `developer` token to that server's token store and
-   print them.
-3. The first build runs with the `ci` token. Its local cache is empty, so
-   every job runs, and each job's artifact is uploaded.
-4. The second build runs with the `developer` token and another empty
-   local cache. Its sources are the same, so its jobs have the same
-   fingerprints, and every lookup hits in the shared cache.
-
-The second build runs no command: every lookup ends in `: hit`.

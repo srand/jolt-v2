@@ -151,7 +151,7 @@ The values are ordinary Python values, converted from the recipe's
 | `T?` that is `none` | `None`: the param is there, so `pch is None` (or `jolt.params.pch is None`) tests it |
 
 Paths are those of the machine that runs the job, which in a
-[remote build](../remote-builds.md) is a [worker](../workers.md) and not
+[remote build](../remote-builds.md) is a [worker](../cluster-by-hand/workers.md) and not
 your machine:
 
 - a workspace file is where the job reads it;

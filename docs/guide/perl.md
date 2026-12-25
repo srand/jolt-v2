@@ -249,5 +249,5 @@ jobs that produce it.
 ([Remote builds](../remote-builds.md)). Workers report the `perl` on
 their `PATH` as a toolchain of kind `perl`, and the scheduler, which
 assigns jobs to workers, chooses one identity per configuration, as for
-go, rust and python ([workers](../workers.md)). Jobs that use perl go
+go, rust and python ([workers](../cluster-by-hand/workers.md)). Jobs that use perl go
 only to workers that report it.

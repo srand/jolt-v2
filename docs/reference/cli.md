@@ -973,7 +973,8 @@ jolt cache serve [--config <file>] [--listen <addr>] [--storage <dir>]
 ```
 
 Runs the shared cache server, which stores artifacts for every client and
-worker that points at it. [The shared cache](../shared-cache.md) walks
+worker that points at it.
+[Running the shared cache](../cluster-by-hand/shared-cache.md) walks
 through setting one up, and [Setting up a cluster](../cluster.md) shows
 `jolt cluster`, which runs it together with a scheduler with less to
 configure. The server offers the services of `contracts/cache.proto` (in
@@ -1053,6 +1054,7 @@ Runs the scheduler of a build cluster (Linux only; elsewhere it exits with
 2). The scheduler takes the jobs of `jolt build --remote` builds and
 assigns each to a worker that can run it
 ([Remote builds](../remote-builds.md),
+[Running the scheduler](../cluster-by-hand/scheduler.md),
 [Setting up a cluster](../cluster.md)). It offers the services of
 `contracts/scheduler.proto` over gRPC, on one TLS 1.3 listener with HTTP/2.
 There is no clear-text listener. It reads `/etc/jolt/scheduler.conf`, or the
@@ -1108,7 +1110,7 @@ jolt worker [--config <file>] [--scheduler <url>] [--cache <url>] [--ca <pem>]
 
 Runs a worker of the build cluster: the process that registers with the
 scheduler, runs the jobs it is assigned in sandboxes, and uploads their
-artifacts to the shared cache (see [Running workers](../workers.md)).
+artifacts to the shared cache (see [Running workers](../cluster-by-hand/workers.md)).
 It reads `/etc/jolt/worker.conf` (`%ProgramData%\jolt\worker.conf` on
 Windows), or the file named with `--config`, and the command-line options
 override the file's settings of the same name:
@@ -1172,7 +1174,7 @@ from `nix_caches` (which replace the substituters of the Nix configuration;
 those of the Nix configuration without it), and keeps them rooted in
 `<cache_dir>/worker/nix-roots` up to `nix_store_size` (default: 10% of the
 file system of `/nix/store`, at most 100 GiB), least recently used first out
-(see [Running workers](../workers.md#nix)).
+(see [Running workers](../cluster-by-hand/workers.md#nix)).
 
 The first SIGTERM or SIGINT makes it take no new jobs, let its running jobs
 finish and upload their artifacts, deregister and exit with 0. A second one
@@ -1201,7 +1203,8 @@ cache and the scheduler. Each token has a role, which says what it may do:
 A server keeps the tokens it accepts in its token store. `jolt token`
 manages the token store that a server configuration file names, on the
 server's host: `--config`, or `/etc/jolt/scheduler.conf` if it exists, and
-`/etc/jolt/cache.conf` otherwise. A cluster made with
+`/etc/jolt/cache.conf` otherwise. [Tokens](../cluster-by-hand/index.md#tokens)
+walks through creating a token and making it valid on both servers. A cluster made with
 [`jolt cluster init`](#jolt-cluster) enrolls machines with join strings
 instead, and has `jolt cluster tokens` and `jolt cluster revoke` for their
 tokens.

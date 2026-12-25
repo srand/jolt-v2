@@ -181,7 +181,7 @@ address or host it tried to reach. A CMake project that downloads with
 
 A job whose rule grants it the [network capability](writing-rules.md#capabilities),
 `use caps.network`, uses the network of the machine that runs it instead,
-on your machine or on a [worker](../workers.md) (a process that
+on your machine or on a [worker](../cluster-by-hand/workers.md) (a process that
 runs jobs on a machine of a build cluster): it can resolve host names
 and connect to any address. On Linux it can also read what name resolution
 and TLS trust need: `/etc/resolv.conf`, `/etc/hosts` (the machine's, not

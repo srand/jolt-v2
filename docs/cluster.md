@@ -21,10 +21,10 @@ and the shared cache in one process, and every other machine joins it with
 a **join string** it reads from standard input.
 
 This page is for the person who sets the cluster up. To run the servers
-yourself instead, with your own CA and tokens, see
-[the shared cache](shared-cache.md), [remote builds](remote-builds.md) and
-[running workers](workers.md). On Kubernetes, see
-[Jolt's image and Helm chart](deploy.md).
+yourself instead, with your own CA and tokens, or to run a shared cache
+without a scheduler, see
+[Setting up a cluster by hand](cluster-by-hand/index.md). On Kubernetes,
+see [Jolt's image and Helm chart](deploy.md).
 
 The steps are:
 
@@ -204,14 +204,14 @@ jolt cluster join < worker.join
 
 It first checks that the sandbox can be set up, as `jolt worker` does, and
 enrolls nothing if it can't (see
-[Starting it](workers.md#starting-it) for what the sandbox needs). It
+[Starting it](cluster-by-hand/workers.md#starting-it) for what the sandbox needs). It
 writes `/etc/jolt/worker.conf` (`--config` for another file), with `ca.pem`
 and `token` beside it, and starts the worker. Later starts use
 `jolt worker`.
 
 A worker runs jobs with the toolchains installed on its machine.
-[Running workers](workers.md) explains which toolchains it offers and what
-else its machine needs.
+[Running workers](cluster-by-hand/workers.md) explains which toolchains it
+offers and what else its machine needs.
 
 ### Names, and joining again
 

@@ -499,7 +499,7 @@ runner and worker authenticates as itself.
 The mapping is the `credentials` block of the machine's
 [client.conf](../reference/workspace.md#clientconf-your-own-cluster),
 your personal configuration file. A worker's is in its
-[worker.conf](../workers.md#devices-kvm-and-secrets).
+[worker.conf](../cluster-by-hand/workers.md#devices-kvm-and-secrets).
 
 ```text
 credentials {
