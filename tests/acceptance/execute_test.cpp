@@ -297,6 +297,25 @@ TEST_F(ExecuteTest, SANDBOX001_Rule16_AWholeDirectoryOfADependencysWorkspaceFile
     EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/look/out/look.txt")), "a.h\nb.h\nsub\nsub/c.h\nsame\n/jolt/deps/linux-amd64-gcc/lib/headers/include\n");
 }
 
+TEST_F(ExecuteTest, SANDBOX001_Rule6_AJobCantWriteBesideWhatItsDependenciesShowIt) {
+    // The directories that hold what a job sees of its dependencies are
+    // made for it, and aren't its to write: making a file beside lib's
+    // include directory fails, and fails the job (SANDBOX-001 rule 6).
+    if (!ViewsDependencies()) GTEST_SKIP() << "dependencies are shown as views on Linux";
+    write("build/rules/hdr.rules",
+          headerRules("echo started > ${out}/started; if echo x > $0/../new.txt; then echo made; else echo refused; fi > ${out}/look.txt"));
+    write("lib/include/lib/a.h", "#define A 1\n");
+    write("lib/jolt.build", "task lib {\n  use rule.hdr.lib { headers = glob(\"include/**/*.h\") }\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("look/jolt.build", "task look {\n  requires = [lib]\n  use rule.hdr.look\n}\n");
+    auto r = run({"look"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("look@linux-amd64-gcc job look.txt"), std::string::npos) << e;
+    EXPECT_NE(e.find("write "), std::string::npos) << e;
+    EXPECT_NE(e.find("lib/headers/new.txt"), std::string::npos) << e;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/look/out/look.txt")));
+}
+
 TEST_F(ExecuteTest, SANDBOX001_Rule5_AFileBesideADependencysHeadersIsntShownWithThem) {
     // lib's include directory also holds a file that isn't a header it
     // exports: the job sees the exported one there, and not the other

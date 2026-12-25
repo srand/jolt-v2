@@ -10326,29 +10326,36 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // a directory that holds nothing but files of them is shown whole, one
     // mount for it and none for each of its files, which a job with the
     // headers of every task it requires has thousands of.
-    std::vector<std::string> wsFiles;
+    // Its inputs and its candidates each on their own: the compiles of a
+    // task have the same candidates, and share what is found for them.
+    struct WholeSet {
+        std::vector<std::string> files;
+        std::shared_ptr<const WholeDirPlan> plan;  // none where dependencies aren't shown as views
+    };
+    std::array<WholeSet, 2> wholeSets;
     if (!native) {
-        wsFiles.reserve(inf.inputs.size() + candidateFiles.size());
-        for (const auto& in : inf.inputs) wsFiles.push_back(slash(root, in.path));
+        wholeSets[0].files.reserve(inf.inputs.size());
+        for (const auto& in : inf.inputs) wholeSets[0].files.push_back(slash(root, in.path));
     }
-    wsFiles.insert(wsFiles.end(), std::make_move_iterator(candidateFiles.begin()), std::make_move_iterator(candidateFiles.end()));
+    wholeSets[1].files = std::move(candidateFiles);
     candidateFiles.clear();
-    std::shared_ptr<const WholeDirPlan> whole;
-    if (ViewsDependencies()) {
-        whole = wholeDirs_.Plan(root, wsFiles);
-        // A directory that changed since the build listed it, which a
-        // file was added to, say: listed again, so that the job sees no
-        // file but those it reads.
-        if (WholeDirs::Changed(*whole)) {
-            wholeDirs_.Forget(*whole);
-            whole = wholeDirs_.Plan(root, wsFiles);
+    for (auto& ws : wholeSets) {
+        if (ViewsDependencies() && !ws.files.empty()) {
+            ws.plan = wholeDirs_.Plan(root, ws.files);
+            // A directory that changed since the build listed it, which a
+            // file was added to, say: listed again, so that the job sees
+            // no file but those it reads.
+            if (WholeDirs::Changed(*ws.plan)) {
+                wholeDirs_.Forget(*ws.plan);
+                ws.plan = wholeDirs_.Plan(root, ws.files);
+            }
         }
-    }
-    for (std::size_t i = 0; i < wsFiles.size(); ++i) {
-        if (!whole || whole->dir_of[i] < 0) mounts.insert(wsFiles[i]);
-    }
-    if (whole) {
-        for (const auto& d : whole->dirs) mounts.insert(d.path);
+        for (std::size_t i = 0; i < ws.files.size(); ++i) {
+            if (!ws.plan || ws.plan->dir_of[i] < 0) mounts.insert(ws.files[i]);
+        }
+        if (ws.plan) {
+            for (const auto& d : ws.plan->dirs) mounts.insert(d.path);
+        }
     }
     if (native && ninjaJob) {
         // rule.ninja's jobs (NINJA-001): the workspace or artifact that
@@ -10744,15 +10751,32 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // directory or file shown there. On the host, a staged path is read
     // where the cache has it (onHost).
     std::vector<std::pair<std::string, std::string>> views;
-    auto view = [&](const std::string& at, const std::string& from) -> std::optional<std::string> {
-        gopp::error verr;
-        if (auto t = typeOf(from); t && t->IsDir()) {
-            verr = os::MkdirAll(at, 0777);
-        } else {
-            verr = os::MkdirAll(parentPath(at), 0777);
-            writeText(at, "");
+    // The places of the views below deps/ that aren't made yet, with
+    // whether each is a directory's: when the job's deps/ holds nothing
+    // else, they are made in the sandbox's own root, which is in memory
+    // and goes with the sandbox, and not in the staging directory, where a
+    // compile with hundreds of dependencies would make and remove as
+    // many directories on disk (viewPlaces, below).
+    std::vector<std::pair<std::string, bool>> viewPlaces;
+    const std::string depsBelow = slash(stage, "deps") + "/";
+    auto makeViewPlace = [&](const std::string& at, bool dir) -> gopp::error {
+        if (dir) return os::MkdirAll(at, 0777);
+        gopp::error err = os::MkdirAll(parentPath(at), 0777);
+        writeText(at, "");
+        return err;
+    };
+    auto view = [&](const std::string& at, const std::string& from, std::optional<bool> isDir = std::nullopt) -> std::optional<std::string> {
+        bool dir = false;
+        if (isDir) {
+            dir = *isDir;
+        } else if (auto t = typeOf(from); t && t->IsDir()) {
+            dir = true;
         }
-        if (verr) return std::format("{}: can't stage {}: {}", req.name, from, errText(verr));
+        if (ViewsDependencies() && !req.compdb && !native && at.starts_with(depsBelow)) {
+            viewPlaces.emplace_back(at, dir);
+        } else if (gopp::error verr = makeViewPlace(at, dir)) {
+            return std::format("{}: can't stage {}: {}", req.name, from, errText(verr));
+        }
         views.emplace_back(normal(at), normal(from));
         return std::nullopt;
     };
@@ -10826,7 +10850,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // all below (CXX-001): <config>/<task>/<artifact>. It is shown whole
     // when it is one producer's alone, and no other such directory lies
     // below or above it; otherwise its files are linked one by one.
-    std::map<std::string, std::string> byName;  // directory -> producer, or "" if shared
     auto nameDir = [](const std::string& where, const std::string& text) -> std::optional<std::string> {
         std::string w = where, t = text;
         while (w.ends_with("/")) w.pop_back();
@@ -10838,42 +10861,70 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (dir.empty()) return std::nullopt;
         return dir;
     };
-    if (ViewsDependencies()) {
-        std::vector<std::string> workspaceFiles;  // where the workspace files of artifacts are staged
-        for (const auto& [key, where] : req.staged) {
-            auto nl = key.find('\n');
-            if (nl == std::string::npos) continue;
-            if (nl == 0) {
-                workspaceFiles.push_back(where);
-                continue;
-            }
-            const std::string producer = key.substr(0, nl);
-            auto dir = nameDir(where, key.substr(nl + 1));
-            if (!dir) continue;
-            auto [it, added] = byName.emplace(*dir, producer);
-            if (!added && it->second != producer) it->second.clear();
+    // directory -> producer, or "" if shared. Found once for the jobs that
+    // share the map of what is staged where, as those of a task instance
+    // do: it has an entry for each file of each artifact they get.
+    static const std::map<std::string, std::string> noNames;
+    std::shared_ptr<const std::map<std::string, std::string>> namesMade;
+    if (ViewsDependencies() && !req.staged.empty()) {
+        const auto stagedMap = req.staged.Share();
+        std::shared_ptr<StagedNames> entry;
+        {
+            std::lock_guard lock(stagedNamesMu_);
+            if (stagedNames_.size() >= 4096) stagedNames_.clear();
+            auto& e = stagedNames_[stagedMap.get()];
+            if (!e) e = std::make_shared<StagedNames>();
+            entry = e;
         }
-        for (auto& [dir, producer] : byName) {
-            for (const auto& [other, op] : byName) {
-                if (other == dir) continue;
-                if (other.starts_with(dir + "/") || dir.starts_with(other + "/")) producer.clear();
+        std::lock_guard one(entry->mu);
+        if (!entry->by_name || entry->staged.lock() != stagedMap) {
+            std::map<std::string, std::string> names;
+            std::vector<std::string_view> workspaceFiles;  // where the workspace files of artifacts are staged
+            for (const auto& [key, where] : req.staged) {
+                auto nl = key.find('\n');
+                if (nl == std::string::npos) continue;
+                if (nl == 0) {
+                    workspaceFiles.push_back(where);
+                    continue;
+                }
+                const std::string producer = key.substr(0, nl);
+                auto dir = nameDir(where, key.substr(nl + 1));
+                if (!dir) continue;
+                auto [it, added] = names.emplace(*dir, producer);
+                if (!added && it->second != producer) it->second.clear();
             }
-            // A directory that also holds a workspace file, as a headers
-            // artifact holds the task's headers beside generated ones, is
-            // no producer's alone: a view of the producer's artifact there
-            // would hide that file.
-            for (const auto& w : workspaceFiles) {
-                if (w.starts_with(dir + "/")) producer.clear();
+            if (!names.empty()) std::sort(workspaceFiles.begin(), workspaceFiles.end());
+            for (auto it = names.begin(); it != names.end(); ++it) {
+                // A directory inside another is no producer's alone, nor
+                // is the other.
+                const std::string prefix = it->first + "/";
+                for (auto other = names.lower_bound(prefix); other != names.end() && other->first.starts_with(prefix); ++other) {
+                    it->second.clear();
+                    other->second.clear();
+                }
+                // A directory that also holds a workspace file, as a headers
+                // artifact holds the task's headers beside generated ones, is
+                // no producer's alone: a view of the producer's artifact there
+                // would hide that file.
+                const auto w = std::lower_bound(workspaceFiles.begin(), workspaceFiles.end(), std::string_view(prefix));
+                if (w != workspaceFiles.end() && w->starts_with(prefix)) it->second.clear();
             }
+            entry->staged = stagedMap;
+            entry->by_name = std::make_shared<const std::map<std::string, std::string>>(std::move(names));
         }
+        namesMade = entry->by_name;
     }
+    const std::map<std::string, std::string>& byName = namesMade ? *namesMade : noNames;
     // A workspace directory that it sees whole, whose files are all staged
     // by name in one directory with nothing else there: shown there, as a
     // dependency's artifact is, in place of a copy of each of its files for
     // each job (SANDBOX-001 rule 16). With jolt compdb its files are placed
     // one by one (IDE-002 rule 6).
     std::unordered_set<std::string_view> wsViewed;  // the workspace files so shown, as stageDep names them
-    if (ViewsDependencies() && whole && !whole->dirs.empty() && !req.compdb && !req.staged.empty()) {
+    for (const auto& ws : wholeSets) {
+        const auto& whole = ws.plan;
+        const auto& wsFiles = ws.files;
+        if (!ViewsDependencies() || !whole || whole->dirs.empty() || req.compdb || req.staged.empty()) continue;
         const std::string wsPrefix = root.ends_with('/') ? root : root + "/";
         // Which directories, found once for the jobs that share the plan
         // and the map of what is staged where, as a task's compiles do.
@@ -10954,20 +11005,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         std::size_t files = 0;
         for (const auto& v : shown->views) files += whole->dirs[v.dir].files.size();
-        wsViewed.reserve(files);
+        wsViewed.reserve(wsViewed.size() + files + shown->views.size());
         for (const auto& v : shown->views) {
             const auto& d = whole->dirs[v.dir];
-            if (auto e = view(slash(slash(stage, "deps"), v.at), d.path)) {
+            if (auto e = view(slash(slash(stage, "deps"), v.at), d.path, true)) {
                 res.error = *e;
                 return res;
             }
+            // The directory itself, where it is an artifact's include
+            // path, and its files.
+            wsViewed.insert(v.relative ? std::string_view(d.path).substr(std::min(wsPrefix.size(), d.path.size())) : std::string_view(d.path));
             for (std::uint32_t i : d.files) wsViewed.insert(v.relative ? std::string_view(wsFiles[i]).substr(wsPrefix.size()) : std::string_view(wsFiles[i]));
         }
     }
     // Its dependencies' artifacts, by name: deps/<config>/<task>/<artifact>/
     // (CXX-001).
     auto stageDep = [&](const std::string& producer, const std::string& text) -> std::optional<std::string> {
-        if (producer.empty() && wsViewed.contains(text)) return std::nullopt;
+        if (producer.empty() && !wsViewed.empty()) {
+            std::string_view named = text;
+            while (named.size() > 1 && named.ends_with('/')) named.remove_suffix(1);
+            if (wsViewed.contains(named)) return std::nullopt;
+        }
         auto it = req.staged.find(StagedKey(producer, text));
         if (it == req.staged.end()) return std::nullopt;
         std::string to = slash(slash(stage, "deps"), it->second);
@@ -11854,10 +11912,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     // Those in the directories it sees whole too.
-    if (whole) {
-        for (const auto& d : whole->dirs) {
+    for (const auto& ws : wholeSets) {
+        if (!ws.plan) continue;
+        for (const auto& d : ws.plan->dirs) {
             for (std::uint32_t i : d.files) {
-                if (auto changed = index_.Changed(wsFiles[i])) {
+                if (auto changed = index_.Changed(ws.files[i])) {
                     res.error = std::format("{}: {}", req.name, *changed);
                     return res;
                 }
@@ -11878,6 +11937,30 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (native) {
             auto rel = relativeTo(at, slash(stage, "deps"));
             if (!outside(rel)) spec.mounts.push_back(sandbox::Mount{from, false, slash(cmake::native::DepsDir, rel)});
+        }
+    }
+    // The places of the views below deps/ (viewPlaces): in the sandbox's
+    // root, which makes them, if the staging directory's deps/ holds
+    // nothing: it isn't mounted then, and the job sees at its path a
+    // directory of the root with the views in it, read-only as the root
+    // is. Otherwise in the staging directory, as before.
+    auto makeViewPlaces = [&]() -> std::optional<std::string> {
+        for (const auto& [at, dir] : viewPlaces) {
+            if (gopp::error verr = makeViewPlace(at, dir)) return std::format("{}: can't stage {}: {}", req.name, at, errText(verr));
+        }
+        return std::nullopt;
+    };
+    bool viewPlacesInRoot = false;
+    if (!viewPlaces.empty()) {
+        const std::string depsDir = slash(stage, "deps");
+        if (auto [entries, derr] = os::ReadDir(depsDir); !derr && entries.empty()) {
+            viewPlacesInRoot = std::erase_if(spec.mounts, [&](const sandbox::Mount& m) { return m.at.empty() && m.path == depsDir; }) == 1;
+        }
+        if (!viewPlacesInRoot) {
+            if (auto e = makeViewPlaces()) {
+                res.error = *e;
+                return res;
+            }
         }
     }
     spec.mounts.push_back(sandbox::Mount{slash(stage, "out"), true});
@@ -12966,32 +13049,47 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // directory of a job on a worker, whose workspace holds the job's
     // files and nothing else. That directory's files are shown one by
     // one instead.
+    // Something put below deps/ since its views' places were left to the
+    // sandbox's root: the job sees the staging directory's deps/ after all.
+    if (viewPlacesInRoot) {
+        const std::string depsDir = slash(stage, "deps");
+        if (auto [entries, derr] = os::ReadDir(depsDir); derr || !entries.empty()) {
+            if (auto e = makeViewPlaces()) {
+                res.error = *e;
+                return res;
+            }
+            sandbox::Mount m{depsDir, false};
+            if (std::string at = inJob(depsDir); at != depsDir) m.at = at;
+            spec.mounts.push_back(std::move(m));
+            viewPlacesInRoot = false;
+        }
+    }
     std::unordered_set<std::string> unwholed;
     auto unwhole = [&] {
-        if (!whole || whole->dirs.empty()) return;
+        if (std::none_of(wholeSets.begin(), wholeSets.end(), [](const WholeSet& ws) { return ws.plan && !ws.plan->dirs.empty(); })) return;
         std::vector<std::string_view> places;
         places.reserve(spec.mounts.size() + 1);
         for (const auto& m : spec.mounts) places.push_back(m.at.empty() ? m.path : m.at);
         places.push_back(spec.cwd);
         std::sort(places.begin(), places.end());
-        for (const auto& d : whole->dirs) {
-            if (unwholed.contains(d.path)) continue;
-            const std::string prefix = d.path + "/";
-            bool missing = false;
-            for (auto it = std::lower_bound(places.begin(), places.end(), std::string_view(prefix)); it != places.end() && it->starts_with(prefix); ++it) {
-                if (!exists(std::string(*it))) {
-                    missing = true;
-                    break;
+        for (const auto& ws : wholeSets) {
+            if (!ws.plan) continue;
+            for (const auto& d : ws.plan->dirs) {
+                if (unwholed.contains(d.path)) continue;
+                const std::string prefix = d.path + "/";
+                bool missing = false;
+                for (auto it = std::lower_bound(places.begin(), places.end(), std::string_view(prefix)); it != places.end() && it->starts_with(prefix);
+                     ++it) {
+                    if (!exists(std::string(*it))) {
+                        missing = true;
+                        break;
+                    }
                 }
+                if (!missing) continue;
+                unwholed.insert(d.path);
+                if (std::erase_if(spec.mounts, [&](const sandbox::Mount& m) { return m.at.empty() && !m.writable && m.path == d.path; }) == 0) continue;
+                for (std::uint32_t i : d.files) spec.mounts.push_back(sandbox::Mount{ws.files[i], false});
             }
-            if (!missing) continue;
-            unwholed.insert(d.path);
-        }
-        if (unwholed.empty()) return;
-        for (const auto& d : whole->dirs) {
-            if (!unwholed.contains(d.path)) continue;
-            if (std::erase_if(spec.mounts, [&](const sandbox::Mount& m) { return m.at.empty() && !m.writable && m.path == d.path; }) == 0) continue;
-            for (std::uint32_t i : d.files) spec.mounts.push_back(sandbox::Mount{wsFiles[i], false});
         }
     };
     for (std::size_t k = 0; k < commands.size(); ++k) {
@@ -13027,9 +13125,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // A file added, while it ran, to a directory it saw whole is one
         // it may have read, which its fingerprint doesn't cover: as for a
         // file that changed (DIST-001), the job fails.
-        if (whole) {
-            if (auto dir = WholeDirs::Added(*whole)) {
-                wholeDirs_.Forget(*whole);
+        for (const auto& ws : wholeSets) {
+            if (!ws.plan) continue;
+            if (auto dir = WholeDirs::Added(*ws.plan)) {
+                wholeDirs_.Forget(*ws.plan);
                 res.error = std::format("{}: {} changed during the build: a file was added to it while the job ran", req.name,
                                         relativeTo(*dir, normal(root)));
                 return res;

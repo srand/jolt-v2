@@ -1472,6 +1472,17 @@ private:
         std::weak_ptr<const std::map<std::string, std::string>> staged;
         std::shared_ptr<const WholeStaged> made;
     };
+    // The directories of a map of what is staged where that hold one
+    // producer's files and nothing else, which are shown as views of its
+    // artifact (ADR-0020): by the map, which the jobs of a task instance
+    // share.
+    struct StagedNames {
+        gopp::sync::Mutex mu;
+        std::weak_ptr<const std::map<std::string, std::string>> staged;
+        std::shared_ptr<const std::map<std::string, std::string>> by_name;
+    };
+    gopp::sync::Mutex stagedNamesMu_;
+    std::map<const void*, std::shared_ptr<StagedNames>> stagedNames_;
     gopp::sync::Mutex wholeStagedMu_;
     std::map<std::pair<const void*, const void*>, std::shared_ptr<WholeStagedEntry>> wholeStaged_;
     std::shared_ptr<const ArtifactFiles> artifactFiles(const ident::Digest& fingerprint);
