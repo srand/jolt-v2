@@ -226,6 +226,34 @@ JOLT_WINDOWS=1 artifacts/jolt/bin/jolt build -j 6 jolt.cli@windows-amd64-gcc jol
 nix-shell third_party/go++/nix/windows.nix --run 'wine .jolt/out/windows-amd64-gcc/jolt.tests/bin/jolt.tests.exe --gtest_brief=1'
 ```
 
+Jolt and go++ also build with CMake (ADR-0026, proposed): `CMakeLists.txt`,
+and `third_party/go++/CMakeLists.txt` with `cmake/`, which Jolt's includes
+with `add_subdirectory`. It is an additional build for those who have
+neither Jolt, not a gate and not what a change is verified with: it
+doesn't run the ADR-0021 check or the tutorial's. It builds no dependency,
+and finds the libraries where the compiler of the Nix shell finds them, so
+it runs in that shell, with its cmake and ninja. It compiles what
+`jolt.build` compiles, with its flags (go++ with `-g` too, as go++'s
+`build.jolt`), and finds the sources by the same patterns: a new source
+file needs no change to it, a new go++ library, system library, generated
+file or platform condition does. Its build directory goes under `build/`,
+which git ignores and `jolt.workspace` excludes.
+
+```sh
+nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+nix-shell --run 'cmake --build build/cmake -j 6'              # build/cmake/jolt and build/cmake/jolt.tests
+nix-shell --run 'cmake --build build/cmake -j 6 --target jolt'   # the client alone (or configure with -DJOLT_BUILD_TESTS=OFF)
+nix-shell --run "build/cmake/jolt.tests --gtest_brief=1 --gtest_filter='DSL001*'"
+nix-shell --run 'ctest --test-dir build/cmake --output-on-failure'   # the whole test program, as one test (-DJOLT_TEST_FILTER='DSL001*' at configure time: a subset)
+# go++ on its own, with its test program gopp_tests:
+nix-shell --run 'cmake -S third_party/go++ -B build/cmake-gopp -G Ninja && cmake --build build/cmake-gopp -j 6 && ctest --test-dir build/cmake-gopp --output-on-failure'
+```
+
+The compiler launcher is optional: it compiles through the shell's ccache,
+as the legacy build does. The CMake build doesn't set `JOLT_TEST_GOPP`:
+the test of CXX-018 S01 skips unless it names a prebuilt go++, such as the
+prefix `cmake --install build/cmake-gopp --prefix <dir>` makes.
+
 Jolt's container image and Helm chart (DIST-009, DIST-010, docs/deploy.md)
 are built by the new Jolt only, from `deploy/jolt.build`; the image's CA
 bundle is nixpkgs' cacert, which shell.nix names in `JOLT_CA_BUNDLE`, and
