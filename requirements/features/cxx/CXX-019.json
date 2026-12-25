@@ -1,0 +1,63 @@
+{
+  "id": "CXX-019",
+  "title": "Test the toolchain for headers, functions, types, sizes, flags and libraries with the check functions cc.* and cxx.*",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Recipe authors who port or maintain a C or C++ project that used a configure script or Meson's compiler checks ask the same questions in a recipe: whether a header, a function, a type or a library is there, how large a type is, whether the compiler takes a flag. They get the answers for the configuration's target, cross-compiled ones included, without running a program.",
+  "preconditions": [
+    "The configuration of the task instance has a gcc, clang or msvc toolchain (CXX-004)."
+  ],
+  "rules": [
+    "The functions below are check functions (DSL-044). Each is called as cc.<name>(...), which compiles its check as C, or cxx.<name>(...), which compiles it as C++, with the toolchain of the task instance's configuration: gcc, clang or msvc, a toolchain from a task (DSL-016) or from a Nix shell (CXX-005) included. A call in a configuration whose toolchain is none of these is an evaluation error naming the function, the configuration and the location. In a task or rule that calls cc.<name>(...), a param, a let or a result symbol named cc is an evaluation error naming both locations.",
+    "Every function takes these optional named arguments, written as outputs(..., strip = 1) writes its own (DSL-037): includes (list<string>, default []), each giving the line #include <name> at the start of the check's source; prefix (string, default \"\"), text placed after those lines and before the check's own; defines (list<string>, default []) and flags (list<string>, default []), given to the compiler as cxx.defines and cxx.flags are (CXX-004); std, a value of cxx.c_std for cc and of cxx.std for cxx, by default the default of that param; and requires (default []), a list of system libraries, each written syslib.<name> (DSL-018, PKGCONFIG-002), whose defines, include directories and flags the compile gets and whose libraries a check that links gets, as a task that requires them does. A check that links also takes ldflags (list<string>, default []), given to the linker as cxx.ldflags are. Each of these is an evaluation error naming the argument and its location: a named argument the function doesn't have, ldflags for a check that doesn't link, a value of the wrong type (DSL-002), and an entry of requires that isn't a system library.",
+    "A check's compile gets only the configuration's toolchain with its target and sysroot, as every compile of the configuration does (CXX-004, DSL-016, CXX-005), the std, no optimization, no debug information and the toolchain's default warnings, and what the call's named arguments give. It doesn't get the task's cxx.* values, the presets the task or the configuration applies, or the headers of the workspace and of the task's dependencies: a check answers for the toolchain and its target, not for the task, so that the same call has the same answer in every task.",
+    "cc.has_header(<name>) is true when the preprocessor finds the header: preprocessing the includes lines, the prefix and #include <name> succeeds. cc.check_header(<name>) is true when the header can also be used: a source of those lines compiles.",
+    "cc.has_header_symbol(<header>, <symbol>) is true when the header declares the symbol, as a macro, a function, a variable or an enumerator: a source compiles that has the includes lines, the prefix, #include <header> and a function whose body is <symbol>; unless <symbol> is defined as a macro.",
+    "cc.has_function(<name>) is true when a program that takes the function's address links. With neither includes nor prefix, the check declares the function itself, as char <name>(void) with C linkage, so that the answer says whether the libraries have it; otherwise the includes and the prefix declare it, so that the answer says whether a program written against those headers can use it. A function that exists only as a compiler builtin, or only as a macro, is false.",
+    "cc.has_type(<type>) is true when a source that takes sizeof(<type>) after the includes lines and the prefix compiles. cc.has_member(<type>, <member>) is true when one that takes sizeof(((<type> *)0)-><member>) compiles, as for cc.has_member(\"struct stat\", \"st_mtim\", includes = [\"sys/stat.h\"]).",
+    "cc.sizeof(<type>) is the int sizeof(<type>) in bytes for the configuration's target, and cc.alignment(<type>) the int alignment of the type, the offset of a member of that type that follows a char in a struct. Each is -1 when the type doesn't compile after the includes lines and the prefix. Both are found by compiling only, so they are the target's values when cross-compiling.",
+    "cc.endian() is the string \"little\" or \"big\", the byte order of the configuration's target, found by compiling only. For a target of neither order the check job fails (DSL-044 rule 6).",
+    "cc.compiles(<source>) is true when the source compiles to an object, and cc.links(<source>) when it also links into a program. <source> is a string, the source's text, or the path of a workspace file (DSL-002) that holds it; the includes lines and the prefix come before it. A path that names no workspace file is an evaluation error naming the path and its location. The file is read by the check job, not by the evaluation: its content counts in the job's fingerprint (rule 14) and it is among the files that a kept evaluation records (ENGINE-020 rule 2).",
+    "cc.has_argument(<flag>) is true when the compiler accepts the flag: an empty source compiles with it while the compiler treats an option it doesn't know as an error (gcc and clang: -Werror, and for clang -Werror=unknown-warning-option and -Werror=unused-command-line-argument; msvc: /WX with warning D9002 as an error). For gcc, a flag -Wno-<x> is tested as -W<x>, because gcc accepts every -Wno- flag until another diagnostic appears. cc.has_link_argument(<flag>) is true when an empty program links with the flag while the linker treats warnings as errors (gcc and clang: -Wl,--fatal-warnings; msvc: /WX).",
+    "cc.has_library(<name>) is true when the linker finds the library: an empty program links with -l<name> (msvc: <name>.lib), searched for as a system library's libs are (DSL-018 rule 6). To ask whether a library has a function, give the library's system library in requires: cc.has_function(\"deflate\", requires = [syslib.z]).",
+    "With msvc, the checks run cl.exe and link.exe with the equivalent options (/E to preprocess, /c to compile), and flags and ldflags are given as written: they are toolchain-specific, as cxx.flags are. No check runs a program it built, for any toolchain or target.",
+    "A check job has the primitive job kind cxx.check (DSL-008). Its fingerprint (IDENT-001) covers its fingerprint format version, its job kind, the function, the language, the std, every argument, the whole source the job compiles, the toolchain's identity as a compile's fingerprint covers it (IDENT-001 rules 9 to 12), which holds the toolchain's default include directories and the runtime files it links, and, for a check that names libraries (cc.has_library, requires), what a link's fingerprint covers for them: each library name with the content hash of the file it resolves to, or that it resolves to none, and a pkg-config module's name, version, flags and files (PKGCONFIG-002 rule 5). A header or library that is installed or removed therefore changes the fingerprint of every check whose answer it could change, and a cached answer is never used for another toolchain or target. The job waits for nothing but the toolchain artifact of a toolchain from a task (DSL-044 rule 8).",
+    "The results in a recipe are ordinary values: a define is named by the recipe, as in Meson, not derived from the check's arguments. cxx.defines = cc.has_function(\"strlcpy\") ? [\"HAVE_STRLCPY=1\"] : [] and requires = cc.has_library(\"rt\") ? [syslib.rt] : [] are how a task uses them, and rule.cxx.config (CXX-020) and rule.cmake.template (CMAKE-004) write them into a header."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "CXX-019-S01",
+    "CXX-019-S02",
+    "CXX-019-S03",
+    "CXX-019-S04",
+    "CXX-019-S05",
+    "CXX-019-S06",
+    "CXX-019-S07",
+    "CXX-019-S08",
+    "CXX-019-S09",
+    "CXX-019-S10",
+    "CXX-019-S11",
+    "CXX-019-S12",
+    "CXX-019-S13"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "User's decisions 2026-12-25: all four groups of checks (have-checks, sizes and layout, custom snippets, flags and libraries); no check ever runs the program it built; names of defines are the recipe's, as in Meson. The includes argument is the drafter's addition, because a string is written on one line (DSL-001 rule 9) and a prefix of several #include lines reads badly. Integration: the scenarios against the gcc of shell.nix, the msvc toolchain of JOLT_TEST_XWIN (clang-cl) and a cross-compiling configuration (windows-amd64-gcc), where sizeof(long) is 4."
+  },
+  "open_questions": [
+    "Names: cc.<name> for C and cxx.<name> for C++, with Meson's function names (has_header, check_header, has_header_symbol, has_function, has_type, has_member, sizeof, alignment, compiles, links, has_argument, has_link_argument), plus endian and has_library, which Meson spells host_machine.endian() and find_library(). See DSL-044's first question.",
+    "requires takes system libraries only. Meson's dependencies: also takes a library the project builds, which here would make a task's evaluation wait for another task's jobs. Drafted as out of scope: a check against a task's artifacts.",
+    "cc.has_function is false for a function that exists only as a compiler builtin (Meson answers true when __builtin_<name> links, and warns that this gives false positives). Keep it strict?",
+    "A check doesn't get the task's cxx.flags or cxx.defines (rule 3): a task that compiles with -D_GNU_SOURCE passes defines = [\"_GNU_SOURCE\"] to the checks that need it. The alternative, checks that follow the task's values, makes a value that depends on a check of itself a cycle."
+  ]
+}

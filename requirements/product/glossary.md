@@ -61,3 +61,4 @@
 | local | Name for a value inside one block, defined with `let <name>[: <type>] = <expression>`; immutable, visible from its `let` to the end of the block, and never seen by rules (DSL-029) | not: param, task-scope value, variable |
 | component | Named instance in a `jolt.build` that applies one or more classes and holds their shared values | not: project, module |
 | range | The ints an int param allows, declared after its type as `in <min>..<max>`, `in <min>..` or `in ..<max>`, both ends included; a value outside it is an error where the value was given (DSL-043) | not: list of allowed values (`in [...]`), enum type |
+| check | A question a recipe asks the configuration's toolchain, such as whether a header exists or how large a type is, with a check function (`cc.has_header(...)`, CXX-019); its answer comes from a check job, a cached job that the task's evaluation waits for (DSL-044) | not: test (a program that is run), lint (LINT-001), `aint check` |
