@@ -384,9 +384,13 @@ local cache, with a record of what it read:
 - the files of the rules, presets and host programs it uses;
 - its parameters and configuration;
 - the files its globs matched, and the files it read;
+- the [checks](guide/checks.md) it read, such as
+  `cc.has_header("sys/epoll.h")`, each with its answer;
 - what each task it requires gives it.
 
-The next build uses the kept evaluation while all of that is the same. It
+The next build uses the kept evaluation while all of that is the same; for
+a check, that means while its job's fingerprint is the recorded one, so a
+changed toolchain evaluates the tasks that asked it something. It
 evaluates only the tasks where something changed, and those above them if
 what they get changed too. A task whose jobs create jobs is evaluated in
 every build.

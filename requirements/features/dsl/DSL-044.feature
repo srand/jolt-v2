@@ -10,7 +10,7 @@ Feature: Read the result of a check job while a task is evaluated
       """
       task net {
         use rule.cxx.library
-        let epoll   = cc.has_header("sys/epoll.h")
+        let epoll = cc.has_header("sys/epoll.h")
         cxx.sources = ["net.c"] + (epoll ? ["epoll.c"] : ["poll.c"])
         cxx.defines = epoll ? ["HAVE_EPOLL=1"] : []
       }

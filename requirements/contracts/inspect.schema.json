@@ -63,6 +63,19 @@
         },
         "tools": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Tool name to task instance." },
         "syslibs": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
+        "checks": {
+          "type": "array",
+          "description": "Each check whose result the task instance's evaluation read (DSL-044 rule 10, ENGINE-009 rule 17), in the order it first read them; absent when it read none.",
+          "items": {
+            "type": "object",
+            "required": ["call", "result"],
+            "additionalProperties": false,
+            "properties": {
+              "call": { "type": "string", "description": "The call with the values of its arguments, such as cc.has_header(\"sys/epoll.h\")." },
+              "result": { "type": "string", "description": "The result as a recipe writes it: true, false, an int such as 8, or a quoted string such as \"little\"." }
+            }
+          }
+        },
         "rules": { "type": "array", "items": { "type": "string" } },
         "artifacts": {
           "type": "object",

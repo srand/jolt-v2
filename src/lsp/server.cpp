@@ -10,6 +10,7 @@
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/runtime.hpp>
 
 #include <algorithm>
 #include <array>
@@ -53,6 +54,10 @@ Value range(int line, int col, int endLine, int endCol) {
     return Value(Value::object{{"start", position(line, col)}, {"end", position(endLine, endCol)}});
 }
 
+// A diagnostic's severity (LSP 3.17).
+constexpr int severityError = 1;
+constexpr int severityInformation = 3;
+
 Value diagnostic(const dsl::Error& e, int severity) {
     return Value(Value::object{{"range", range(e.pos.line, e.pos.col, e.pos.line, e.pos.col + 1)},
                                {"severity", severity},
@@ -78,7 +83,7 @@ int lineCount(const std::string& s) {
 
 // An error of the session, file:line:col: message, at its position if it is
 // in file; otherwise at the first line, naming where it is (IDE-001).
-Value sessionDiagnostic(const std::string& error, const std::string& file) {
+Value sessionDiagnostic(const std::string& error, const std::string& file, int severity = severityError) {
     auto num = [&](std::size_t& at, int& n) {
         std::size_t start = at;
         while (at < error.size() && error[at] >= '0' && error[at] <= '9') ++at;
@@ -98,10 +103,10 @@ Value sessionDiagnostic(const std::string& error, const std::string& file) {
     }
     if (where == file && line > 0) {
         dsl::Error e{file, {line, col > 0 ? col : 1}, message};
-        return diagnostic(e, 1);
+        return diagnostic(e, severity);
     }
     dsl::Error e{file, {1, 1}, error};
-    return diagnostic(e, 1);
+    return diagnostic(e, severity);
 }
 
 // The lines of a text, without their newlines.
@@ -472,7 +477,123 @@ std::optional<Server::Place> Server::place(const std::string& uri) const {
     return p;
 }
 
-Value Server::diagnostics(const std::string& uri) {
+void Server::SetEmit(Send emit) {
+    std::lock_guard lock(mu_);
+    emit_ = std::move(emit);
+}
+
+void Server::SetOptions(engine::SessionOptions base) {
+    std::lock_guard lock(mu_);
+    base_ = std::move(base);
+}
+
+void Server::Wait() {
+    std::shared_ptr<gopp::sync::WaitGroup> running;
+    {
+        std::lock_guard lock(mu_);
+        running = running_;
+    }
+    running->Wait();
+}
+
+void Server::Close() {
+    std::shared_ptr<gopp::sync::WaitGroup> running;
+    {
+        std::lock_guard lock(mu_);
+        for (auto& [uri, p] : passes_) p.interrupts.trySend(int(engine::CancelBuild));
+        passes_.clear();
+        emit_ = nullptr;
+        running = running_;
+    }
+    running->Wait();
+}
+
+// Decides what happens to the check jobs of a document whose diagnostics
+// read checks (DSL-044 rule 11), and whether those without an answer are
+// being run. A document that is opened or saved has its check jobs looked
+// up in the local cache and run if they are missing; one that is changed
+// has them looked up only. The check jobs still running for the document
+// are cancelled when its evaluation reads none of them any more. Called
+// with mu_ held.
+bool Server::planChecks(const std::string& uri, const std::string& root, const std::string& path, const engine::SessionOptions& opts,
+                        const std::vector<engine::CheckAnswer>& checks, Trigger trigger) {
+    if (!emit_) return false;
+    std::set<std::string> keys;
+    bool missing = false;
+    bool fresh = false;  // a check without an answer that no pass of the document covers
+    auto running = passes_.find(uri);
+    for (const auto& c : checks) {
+        keys.insert(c.key);
+        if (c.state != engine::CheckAnswer::State::missing) continue;
+        missing = true;
+        if (running == passes_.end() || !running->second.keys.contains(c.key)) fresh = true;
+    }
+    if (running != passes_.end()) {
+        Pass& p = running->second;
+        const bool shares = std::any_of(keys.begin(), keys.end(), [&](const std::string& k) { return p.keys.contains(k); });
+        if (shares) {
+            if (trigger == Trigger::opened || trigger == Trigger::saved) p.again = true;
+            else if (trigger == Trigger::changed && fresh && !p.again) p.again = false;
+            return p.run;
+        }
+        // No check it runs is read any more.
+        p.interrupts.trySend(int(engine::CancelBuild));
+        passes_.erase(running);
+    }
+    if (trigger == Trigger::answered || keys.empty()) return false;
+    const bool run = trigger != Trigger::changed;
+    if (!run && !missing) return false;
+    Pass p;
+    p.id = ++passCount_;
+    p.run = run;
+    p.missing = missing;
+    p.keys = std::move(keys);
+    p.interrupts = gopp::make_chan<int>(4);
+    engine::SessionOptions o = opts;
+    o.check_answers = nullptr;
+    o.interrupts = p.interrupts;
+    const int id = p.id;
+    passes_[uri] = std::move(p);
+    running_->Add(1);
+    gopp::go([this, uri, root, path, o = std::move(o), id, run, done = running_] {
+        checksEnded(uri, root, id, engine::RunRecipeChecks(o, path, run));
+        done->Done();
+    });
+    return run;
+}
+
+// The check jobs of a document's tasks were looked up, and run if asked
+// to: the answers are the server's from now on, and the document gets the
+// diagnostics that waited for them.
+void Server::checksEnded(const std::string& uri, const std::string& root, int id, std::vector<engine::CheckAnswer> got) {
+    std::lock_guard lock(mu_);
+    auto it = passes_.find(uri);
+    if (it == passes_.end() || it->second.id != id) return;  // cancelled
+    const std::optional<bool> again = it->second.again;
+    bool publish = it->second.missing || again.has_value();
+    passes_.erase(it);
+    auto answers = std::make_shared<std::map<std::string, engine::CheckAnswer>>();
+    if (auto have = answers_.find(root); have != answers_.end()) *answers = *have->second;
+    for (auto& a : got) {
+        auto old = answers->find(a.key);
+        if (a.state == engine::CheckAnswer::State::missing) {
+            // What the server had isn't what the local cache has now.
+            if (old != answers->end()) {
+                answers->erase(old);
+                publish = true;
+            }
+            continue;
+        }
+        if (old == answers->end() || old->second.state != a.state || old->second.result != a.result || old->second.error != a.error) publish = true;
+        (*answers)[a.key] = std::move(a);
+    }
+    answers_[root] = std::move(answers);
+    if (!documents_.contains(uri) || !emit_ || !publish) return;
+    const Trigger next = !again ? Trigger::answered : *again ? Trigger::saved : Trigger::changed;
+    emit_(diagnostics(uri, next));
+}
+
+Value Server::diagnostics(const std::string& uri, Trigger trigger) {
     Value::array list;
     const std::string& text = documents_.at(uri);
     auto at = place(uri);
@@ -489,7 +610,7 @@ Value Server::diagnostics(const std::string& uri) {
         }
         // Evaluation errors (IDE-001), from the open documents' contents,
         // in the outermost workspace that includes the file's (rule 1).
-        engine::SessionOptions opts;
+        engine::SessionOptions opts = base_;
         opts.cwd = at->root;
         // Every open document below the root, also one of a workspace it
         // includes (DSL-022, DSL-030), by its path relative to the root.
@@ -498,8 +619,18 @@ Value Server::diagnostics(const std::string& uri) {
             if (rerr || rel.str() == ".." || rel.str().starts_with("../")) continue;
             opts.sources[rel.str()] = t;
         }
+        if (auto have = answers_.find(at->root); have != answers_.end()) opts.check_answers = have->second;
         auto checked = engine::CheckRecipe(opts, path);
         for (const auto& err : checked.errors) list.push_back(sessionDiagnostic(err, path));
+        // The checks without an answer (DSL-044 rule 11): an information
+        // diagnostic at each call, while its task has no other.
+        const bool running = planChecks(uri, at->root, path, opts, checked.checks, trigger);
+        for (const auto& c : checked.checks) {
+            if (c.state != engine::CheckAnswer::State::missing) continue;
+            const std::string what = running ? std::format("the check {} is running: the diagnostics of its task follow when it has its result", c.call)
+                                             : std::format("the check {} has no result yet: saving the file or building the task runs it", c.call);
+            list.push_back(sessionDiagnostic(std::format("{}:{}:{}: {}", c.file, c.line, c.col, what), path, severityInformation));
+        }
         symbols_[at->own] = std::move(checked.symbols);
         checkedIn_[at->own] = at->root;
     } else if (auto e = dsl::CheckFormat(src)) {
@@ -814,6 +945,21 @@ Value Server::definition(const std::string& uri, int line, int character) const 
 
 std::vector<Value> Server::Handle(const Value& m) {
     std::vector<Value> out;
+    Handle(m, [&](const Value& v) { out.push_back(v); });
+    return out;
+}
+
+void Server::Handle(const Value& m, const Send& send) {
+    // What the server says between messages waits until these are sent.
+    std::lock_guard lock(mu_);
+    handle(m, send);
+}
+
+void Server::handle(const Value& m, const Send& send) {
+    struct Out {
+        const Send& send;
+        void push_back(const Value& v) { send(v); }
+    } out{send};
     std::string method = m["method"].IsString() ? std::string(m["method"].AsString()) : std::string();
     const Value& id = m["id"];
     const Value& params = m["params"];
@@ -821,7 +967,8 @@ std::vector<Value> Server::Handle(const Value& m) {
 
     if (method == "initialize") {
         Value caps(Value::object{
-            {"textDocumentSync", 1},  // full documents
+            // Full documents, and when one is saved (DSL-044 rule 11).
+            {"textDocumentSync", Value(Value::object{{"openClose", true}, {"change", 1}, {"save", true}})},
             {"documentFormattingProvider", true},
             {"completionProvider", Value(Value::object{{"triggerCharacters", Value(Value::array{".", "@", "[", " "})}})},
             {"hoverProvider", true},
@@ -836,15 +983,25 @@ std::vector<Value> Server::Handle(const Value& m) {
     } else if (method == "textDocument/didOpen") {
         std::string uri(params["textDocument"]["uri"].AsString());
         documents_[uri] = std::string(params["textDocument"]["text"].AsString());
-        out.push_back(diagnostics(uri));
+        out.push_back(diagnostics(uri, Trigger::opened));
     } else if (method == "textDocument/didChange") {
         std::string uri(params["textDocument"]["uri"].AsString());
         const auto& changes = params["contentChanges"].AsArray();
         if (!changes.empty()) documents_[uri] = std::string(changes.back()["text"].AsString());
-        out.push_back(diagnostics(uri));
+        out.push_back(diagnostics(uri, Trigger::changed));
+    } else if (method == "textDocument/didSave") {
+        // The check jobs that its diagnostics wait for run now (DSL-044
+        // rule 11).
+        std::string uri(params["textDocument"]["uri"].AsString());
+        if (documents_.contains(uri)) out.push_back(diagnostics(uri, Trigger::saved));
     } else if (method == "textDocument/didClose") {
         std::string uri(params["textDocument"]["uri"].AsString());
         documents_.erase(uri);
+        // No open document reads its check jobs any more.
+        if (auto p = passes_.find(uri); p != passes_.end()) {
+            p->second.interrupts.trySend(int(engine::CancelBuild));
+            passes_.erase(p);
+        }
         out.push_back(notification("textDocument/publishDiagnostics", Value(Value::object{{"uri", gopp::string(uri)}, {"diagnostics", Value(Value::array{})}})));
     } else if (method == "textDocument/formatting") {
         std::string uri(params["textDocument"]["uri"].AsString());
@@ -882,11 +1039,21 @@ std::vector<Value> Server::Handle(const Value& m) {
     } else if (request) {
         out.push_back(errorResponse(id, -32601, "method not found: " + method));
     }
-    return out;
 }
 
 int Serve(gopp::io::Reader& in, gopp::io::Writer& out) {
     Server server;
+    // One message at a time: the server calls it for its answers to a
+    // message and for what it says between messages, never for both at
+    // once.
+    const Server::Send write = [&out](const Value& reply) {
+        auto [data, merr] = json::Marshal(reply);
+        if (merr) return;
+        std::string header = std::format("Content-Length: {}\r\n\r\n", data.size());
+        out.Write(gopp::as_bytes(std::string_view(header)));
+        out.Write(data);
+    };
+    server.SetEmit(write);
     std::string buf;
     bool eof = false;
     // More of the input, until it has at least n bytes or ends.
@@ -913,14 +1080,9 @@ int Serve(gopp::io::Reader& in, gopp::io::Writer& out) {
         buf.erase(0, length);
         Value message;
         if (json::Unmarshal(std::string_view(body), &message)) continue;
-        for (const auto& reply : server.Handle(message)) {
-            auto [data, merr] = json::Marshal(reply);
-            if (merr) continue;
-            std::string header = std::format("Content-Length: {}\r\n\r\n", data.size());
-            out.Write(gopp::as_bytes(std::string_view(header)));
-            out.Write(data);
-        }
+        server.Handle(message, write);
     }
+    server.Close();
     return server.ShuttingDown() ? 0 : 1;
 }
 

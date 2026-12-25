@@ -211,6 +211,11 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
             o += std::format("  {} ({})\n", n, ls);
         }
     }
+    // The checks its evaluation read (ENGINE-009 rule 17).
+    if (!in.checks.empty()) {
+        o += "\nChecks\n";
+        for (const auto& c : in.checks) o += std::format("  {} = {}\n", c.call, c.result);
+    }
     // Each rule with its params' values and where they came from.
     o += "\nRules\n";
     if (in.rule_params.empty()) o += "  none\n";
@@ -524,6 +529,13 @@ std::string renderJson(const Inspection& in) {
             for (const auto& [k, v] : in.syslibs) s += (s.empty() ? "" : ",") + quote(k) + ":" + array(v, [](const std::string& x) { return quote(x); });
             return s;
         }() + "}";
+        // The checks its evaluation read (ENGINE-009 rule 17); absent when
+        // it read none.
+        if (!in.checks.empty()) {
+            o += ",\"checks\":" + array(in.checks, [](const engine::Inspection::Check& c) {
+                return "{\"call\":" + quote(c.call) + ",\"result\":" + quote(c.result) + "}";
+            });
+        }
         o += ",\"rules\":" + array(in.rules, [](const std::string& s) { return quote(s); });
         o += ",\"artifacts\":{" + [&] {
             std::string s;

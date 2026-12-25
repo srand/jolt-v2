@@ -7,6 +7,7 @@
 #include "cache/shared_store.hpp"
 #include "coverage/coverage.hpp"
 #include "coverage/helper.hpp"
+#include "cxx/check.hpp"
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
@@ -8910,7 +8911,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // ---- the fingerprint (IDENT-001)
     ident::JobInfluences inf;
     inf.kind = job.kind;
-    inf.task = req.FingerprintTask();
+    // A check job's fingerprint never covers a task (DSL-044 rule 4): the
+    // call gives the same job in every task.
+    const bool checkJob = job.kind == cxx::CheckKind;
+    inf.task = checkJob ? std::string() : req.FingerprintTask();
     // A cmake.edge job's command holds what its params change, so that an
     // edge configure doesn't change keeps its fingerprint (CMAKE-002). So
     // does a googletest job's: its fingerprint covers its program and the
@@ -9607,6 +9611,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     }
                     if (file) break;
                 }
+                if (!file && checkJob) {
+                    inf.hosts.emplace_back("syslib." + name + "/" + lib, ident::HashBytes("no such library"));
+                    continue;
+                }
                 if (!file) {
                     res.error = std::format("{}: the system library \"{}\" needs lib{}, which isn't in the image {} of its root task \"{}\"", req.name,
                                             name, lib, image->fs.digest, req.root->task);
@@ -9616,6 +9624,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 continue;
             }
             auto file = syslibFile(t, lib);
+            // A check's answer may be that the library isn't there: its
+            // fingerprint covers that it resolves to none (CXX-019 rule 14).
+            if (!file && checkJob) {
+                inf.hosts.emplace_back("syslib." + name + "/" + lib, ident::HashBytes("no such library"));
+                continue;
+            }
             if (!file) {
                 auto [hostName, herr] = os::Hostname();
                 const std::string host = herr ? std::string("this machine") : hostName.str();
@@ -9644,8 +9658,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // searches the modules of its system libraries too (CMAKE-001,
     // MESON-001), like a job that runs Jolt's pkg-config.
     const bool resolvesLibraries = ResolvesLibraries(job);
-    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || job.kind == "cxx.pch" || tidyJob || pkgconfigJob || resolvesLibraries;
-    const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob || resolvesLibraries;
+    // A check's compile gets the cflags of the system libraries it
+    // requires, and one that links their libs, after its own arguments
+    // (CXX-019 rule 2).
+    const bool checkLinks = checkJob && job.fields.contains("links") && job.fields.at("links").Plain() == "true";
+    const bool moduleCflags =
+        job.kind == "cxx.compile" || job.kind == "cxx.scan" || job.kind == "cxx.pch" || tidyJob || pkgconfigJob || resolvesLibraries || checkJob;
+    const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob || resolvesLibraries || checkLinks;
     std::vector<std::shared_ptr<const SyslibModule>> modules;  // for the job's pkg-config
     std::vector<std::string> moduleDirs;                       // the directories they name, which the job may read
     // Added to a compile's or a link's command: a compile's -D, -U and -I
@@ -9811,6 +9830,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         return arg;
     };
     for (const auto& a : job.run) inf.run.push_back(toArg(a));
+    // A check's function, language and arguments, which say how its answer
+    // is read from what its command gives, with the version of that
+    // reading (CXX-019 rule 14).
+    if (checkJob) {
+        auto field = [&](const char* n) { return job.fields.contains(n) ? job.fields.at(n).Plain() : std::string(); };
+        ident::Arg arg{{ident::ArgPart::Kind::text, CheckMarker + std::format("1 {} {}", field("language"), field("function")), {}}};
+        if (auto it = job.fields.find("args"); it != job.fields.end()) {
+            for (const auto& v : it->second.items) arg.push_back({ident::ArgPart::Kind::text, v.Plain(), {}});
+        }
+        inf.run.push_back(std::move(arg));
+    }
     // A command of several steps: where each step starts (CMAKE-001).
     for (const auto& [name, count] : job.steps) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, StepMarker + std::format("{} {}", name, count), {}}});
@@ -12883,6 +12913,48 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             sandbox::AppendOutput(res.added, shown, false);
         }
     }
+    // A check job's answer (DSL-044 rule 6): a command that the compiler
+    // or the linker rejected is an answer, not a failure. Its log holds its
+    // source, its commands, what they printed and the answer (rule 9), and
+    // so does its artifact, beside the answer; what the compiler printed
+    // about a source it rejects is no output of the build.
+    std::optional<cxx::CheckOutcome> checked;
+    std::string lineName = req.name;
+    if (checkJob && !(r.timed_out || r.error || r.cancelled || !r.violations.empty() || !r.missing_emulators.empty())) {
+        auto field = [&](const char* n) { return job.fields.contains(n) ? job.fields.at(n).Plain() : std::string(); };
+        cxx::Check c;
+        c.language = field("language");
+        c.function = field("function");
+        if (auto it = job.fields.find("args"); it != job.fields.end()) {
+            for (const auto& v : it->second.items) c.args.push_back(v.Plain());
+        }
+        checked = cxx::CheckAnswerOf(c, t.spec.kind, r.exit_code, stored, readWhole(slash(slash(stage, "tmp"), cxx::CheckObjectFile)));
+        std::string text;
+        for (const auto& [name, lines] : job.files) {
+            text += name + ":\n";
+            for (const auto& l : lines) text += "    " + l.Plain() + "\n";
+        }
+        for (std::size_t k = 0; k < commands.size(); ++k) {
+            text += "command:";
+            for (const auto& a : commands[k]) text += " " + a;
+            text += "\n";
+        }
+        text += "output:\n" + r.output;
+        if (!r.output.empty() && !r.output.ends_with("\n")) text += "\n";
+        text += checked->error.empty() ? "result: " + checked->answer + "\n" : "no result: " + checked->error + "\n";
+        logged = text;
+        if (checked->error.empty()) {
+            writeText(slash(slash(stage, "out"), cxx::CheckResultFile), checked->answer + "\n");
+            writeText(slash(slash(stage, "out"), cxx::CheckLogFile), text);
+            lineName += " = " + checked->answer;
+            res.detail = "= " + checked->answer;
+            r.exit_code = 0;
+            failedStep.clear();
+            r.output.clear();
+            parts.clear();
+            stored.clear();
+        }
+    }
     if (req.log_file) {
         os::MkdirAll(parentPath(*req.log_file), 0777);
         writeText(*req.log_file, logged);
@@ -12892,8 +12964,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Its line, with its staging time at the verbose level (ENGINE-006).
     // r.output is parts, joined.
     auto jobLine = [&](const char* state, const std::string& output) {
-        if (!job_lines_) return print_(report(state, req.name, took, output));
-        job_lines_(report(state, req.name, took, ""), report(state, req.name, std::format("{}, staged in {}", took, seconds(stagedFor)), ""), parts,
+        if (!job_lines_) return print_(report(state, lineName, took, output));
+        job_lines_(report(state, lineName, took, ""), report(state, lineName, std::format("{}, staged in {}", took, seconds(stagedFor)), ""), parts,
                    std::string_view(state) == "succeeded");
     };
     // A cmake.edge job's errors also name its edge's description (CMAKE-002).
@@ -12952,6 +13024,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     if (r.error) {
         res.error = failedStep.empty() ? std::format("{}: {}", who, *r.error) : std::format("{}: the {} step: {}", who, failedStep, *r.error);
+        jobLine("failed", r.output);
+        return res;
+    }
+    // A check that couldn't be performed (DSL-044 rule 6).
+    if (checked && !checked->error.empty()) {
+        res.error = std::format("{}: the check couldn't be performed: {}", who, checked->error);
         jobLine("failed", r.output);
         return res;
     }

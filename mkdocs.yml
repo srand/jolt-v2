@@ -40,6 +40,7 @@ nav:
   - Builtin rules guide:
       - C and C++: guide/cxx.md
       - System libraries: guide/system-libraries.md
+      - Checks, asking the toolchain: guide/checks.md
       - Configurations and toolchains: guide/configurations.md
       - CMake projects: guide/cmake.md
       - Meson projects: guide/meson.md

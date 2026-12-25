@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <map>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -434,6 +435,59 @@ TEST_F(MsvcTest, DSL016_CxxProgramsAndALibraryBuildForWindowsAmd64) {
     auto objs = filesEnding(cache, "lib.c.obj");
     ASSERT_FALSE(objs.empty());
     EXPECT_EQ(peMachine(ReadFile(Join(cache, objs[0]))), amd64);
+}
+
+// CXX-019 with an msvc toolchain from a task: clang-cl and lld-link answer
+// for x64 Windows, where long has 4 bytes, with the CRT and the SDK of the
+// toolchain's artifact. The link checks name /MD: the SDK of the tests has
+// the import libraries of the DLL runtime only.
+TEST_F(MsvcTest, CXX019_TheChecksAnswerForAnMsvcToolchainFromATask) {
+    if (auto why = noToolchain()) GTEST_SKIP() << *why;
+    workspace(ws, true);
+    WriteFile(Join(ws, "probe/jolt.build"), R"(task probe {
+  export probe {
+    stdio      = cc.has_header("stdio.h")
+    epoll      = cc.has_header("sys/epoll.h")
+    checked    = cc.check_header("stdlib.h")
+    symbol     = cc.has_header_symbol("limits.h", "INT_MAX")
+    long_size  = cc.sizeof("long")
+    ptr_size   = cc.sizeof("void*")
+    no_type    = cc.sizeof("struct no_such_type")
+    align      = cc.alignment("double")
+    endian     = cc.endian()
+    has_type   = cc.has_type("size_t", includes = ["stddef.h"])
+    member     = cc.has_member("struct tm", "tm_year", includes = ["time.h"])
+    fopen      = cc.has_function("fopen", flags = ["/MD"])
+    no_such    = cc.has_function("no_such_function", flags = ["/MD"])
+    compiles   = cxx.compiles("int main() { return 0; }")
+    rejects    = cxx.compiles("int main() { return no_such_name; }")
+    links      = cc.links("int main(void) { return 0; }", flags = ["/MD"])
+    argument   = cc.has_argument("/W4")
+    no_arg     = cc.has_argument("/no-such-option-of-cl")
+    ucrt       = cc.has_library("ucrt")
+    no_library = cc.has_library("no_such_library")
+  }
+}
+)");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto r = InspectTask(o, "probe", InspectLevel::instance);
+    std::string errs;
+    for (const auto& e : r.errors) errs += e + "\n";
+    ASSERT_EQ(r.exit_code, 0) << errs;
+    ASSERT_TRUE(r.inspection);
+    auto art = r.inspection->artifacts.find("probe");
+    ASSERT_NE(art, r.inspection->artifacts.end());
+    std::map<std::string, std::string> got;
+    for (const auto& [k, v] : art->second) got[k] = v.String();
+    const std::map<std::string, std::string> want = {
+        {"stdio", "true"},    {"epoll", "false"},  {"checked", "true"},     {"symbol", "true"},  {"long_size", "4"},
+        {"ptr_size", "8"},    {"no_type", "-1"},   {"align", "8"},          {"endian", "\"little\""}, {"has_type", "true"},
+        {"member", "true"},   {"fopen", "true"},   {"no_such", "false"},    {"compiles", "true"}, {"rejects", "false"},
+        {"links", "true"},    {"argument", "true"}, {"no_arg", "false"},    {"ucrt", "true"},    {"no_library", "false"},
+    };
+    EXPECT_EQ(got, want);
 }
 
 TEST_F(MsvcTest, CXX001_S05_ClangClAndLldLinkBuildByteIdenticalArtifactsInTwoWorkspaces) {

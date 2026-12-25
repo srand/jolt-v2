@@ -1453,8 +1453,135 @@ private:
         return v.Plain();
     }
 
+    // cc.<name>(...) or cxx.<name>(...): a check function (DSL-044, CXX-019).
+    static bool checkCallee(const Expr& callee) {
+        return callee.kind == Expr::Kind::member && callee.parts.empty() && callee.args[0]->kind == Expr::Kind::name &&
+               callee.args[0]->parts.empty() && (callee.args[0]->text == "cc" || callee.args[0]->text == "cxx");
+    }
+
+    static std::string checkFunctionNames() {
+        std::string names;
+        const auto fns = CheckFunctions();
+        for (std::size_t k = 0; k < fns.size(); ++k) names += std::string(k == 0 ? "" : k + 1 == fns.size() ? " and " : ", ") + std::string(fns[k].name);
+        return names;
+    }
+
+    std::vector<std::string> checkStrings(const Value& v, Pos pos, const std::string& what) const {
+        if (v.kind != Value::Kind::list) fail(pos, std::format("{} is a list of strings, found {}", what, v.TypeName()));
+        std::vector<std::string> out;
+        for (const auto& item : v.items) {
+            if (!item.IsPlainString()) {
+                fail(pos, std::format("{} is a list of strings, found {} in it", what, item.kind == Value::Kind::string ? "a string with placeholders" : item.TypeName()));
+            }
+            out.push_back(item.Plain());
+        }
+        return out;
+    }
+
+    Value check(const Expr& e, const Scope& scope) {
+        const Expr& callee = *e.args[0];
+        const std::string& prefix = callee.args[0]->text;
+        const std::string shown = prefix + "." + callee.text;
+        const CheckFunction* fn = FindCheckFunction(callee.text);
+        if (!fn) fail(callee.pos, std::format("there is no check function {}; the check functions of cc and cxx are {}", shown, checkFunctionNames()));
+        // cc names the checks, so nothing else of the task or rule has that
+        // name (CXX-019 rule 1). cxx is a family, which no name can be.
+        if (prefix == "cc" && scope.Find("cc")) {
+            const LetSite* at = scope.Local("cc");
+            if (!at) at = scope.LoopVar("cc");
+            fail(callee.pos, std::format("{} is a check function, and cc is also a name here{}: give that one another name", shown,
+                                         at ? std::format(", defined in {} line {}", at->file, at->pos.line) : std::string()));
+        }
+        if (!ctx_.checks) {
+            fail(callee.pos, std::format("{} is a check, which needs the configuration of a task instance: a check is called in a task or in a rule, not here", shown));
+        }
+        CheckCall c;
+        c.language = prefix == "cc" ? "c" : "cxx";
+        c.function = callee.text;
+        c.file = ctx_.file;
+        c.pos = callee.args[0]->pos;
+        if (e.args.size() - 1 != fn->args) {
+            fail(e.pos, std::format("{} takes {} argument{} without a name, found {}", shown, fn->args, fn->args == 1 ? "" : "s", e.args.size() - 1));
+        }
+        for (std::size_t k = 1; k < e.args.size(); ++k) {
+            const Expr& a = *e.args[k];
+            Value v = notNone(Eval(a, scope), a, std::format("an argument of {}", shown));
+            if (fn->source && v.kind == Value::Kind::path) {
+                // The source is a workspace file (CXX-019 rule 10).
+                if (!v.producer.empty()) fail(a.pos, std::format("the source of {} is a workspace file, and {} is a file that a job produces", shown, v.text));
+                // Its text is the check's source, and its content one of the
+                // files the evaluation read (ENGINE-020 rule 2).
+                const std::string abs = ctx_.workspace + "/" + v.text;
+                auto [bytes, err] = gopp::os::ReadFile(abs);
+                if (ctx_.disk) ctx_.disk->Add(DiskRead::Kind::file, abs, DiskAnswer(DiskRead::Kind::file, abs, ctx_.workspace));
+                if (ctx_.workspace.empty() || err) fail(a.pos, std::format("the source of {} is a workspace file, and there is no file {}", shown, v.text));
+                c.source_path = v.text;
+                c.args.emplace_back(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                continue;
+            }
+            if (!v.IsPlainString()) {
+                fail(a.pos, std::format("{} of {} is a string, found {}", k == 1 ? "the first argument" : "the second argument", shown,
+                                        v.kind == Value::Kind::string ? "a string with placeholders" : v.TypeName()));
+            }
+            c.args.push_back(v.Plain());
+        }
+        const auto standards = CheckStandards(c.language);
+        c.std = std::string(standards.front());
+        std::set<std::string> seen;
+        for (const auto& en : e.entries) {
+            if (!seen.insert(en.key).second) fail(en.pos, std::format("{} has the argument {} twice", shown, en.key));
+            const std::string what = std::format("{} of {}", en.key, shown);
+            if (en.key == "requires") {
+                // System libraries, each written syslib.<name>, as in a
+                // task's requires (DSL-018): names, not values.
+                const Expr* list = en.value.get();
+                while (list->kind == Expr::Kind::paren) list = list->args[0].get();
+                if (list->kind != Expr::Kind::list) fail(en.value->pos, std::format("{} is a list of system libraries, as [syslib.z]", what));
+                for (const auto& item : list->args) {
+                    const std::string name = dotted(*item);
+                    if (!name.starts_with("syslib.") || name.find('.', 7) != std::string::npos || name.size() == 7 || !item->parts.empty()) {
+                        fail(item->pos, std::format("{} takes system libraries only, each written syslib.<name> (DSL-018): a check answers for the toolchain and "
+                                                    "its libraries, not for a task",
+                                                    what));
+                    }
+                    c.syslibs.push_back(name.substr(7));
+                }
+                continue;
+            }
+            const bool list = en.key == "includes" || en.key == "defines" || en.key == "flags" || en.key == "ldflags";
+            if (!list && en.key != "prefix" && en.key != "std") {
+                fail(en.pos, std::format("{} has no argument \"{}\"; its named arguments are includes, prefix, defines, flags, std{} and requires", shown,
+                                         en.key, fn->links ? ", ldflags" : ""));
+            }
+            if (en.key == "ldflags" && !fn->links) fail(en.pos, std::format("{} doesn't link, so it takes no ldflags", shown));
+            Value v = notNone(Eval(*en.value, scope), *en.value, what);
+            if (list) {
+                auto strings = checkStrings(v, en.value->pos, what);
+                (en.key == "includes" ? c.includes : en.key == "defines" ? c.defines : en.key == "flags" ? c.flags : c.ldflags) = std::move(strings);
+                continue;
+            }
+            if (!v.IsPlainString()) {
+                fail(en.value->pos, std::format("{} is a string, found {}", what, v.kind == Value::Kind::string ? "a string with placeholders" : v.TypeName()));
+            }
+            if (en.key == "prefix") {
+                c.prefix = v.Plain();
+                continue;
+            }
+            c.std = v.Plain();
+            if (std::find(standards.begin(), standards.end(), c.std) == standards.end()) {
+                std::string names;
+                for (std::size_t k = 0; k < standards.size(); ++k) names += std::string(k == 0 ? "" : ", ") + std::string(standards[k]);
+                fail(en.value->pos, std::format("{} can't be \"{}\"; it is one of {}", what, c.std, names));
+            }
+        }
+        auto r = (*ctx_.checks)(c);
+        if (auto* err = std::get_if<std::string>(&r)) fail(callee.pos, *err);
+        return std::get<Value>(std::move(r));
+    }
+
     Value call(const Expr& e, const Scope& scope) {
         const Expr& callee = *e.args[0];
+        if (checkCallee(callee)) return check(e, scope);
         if (callee.kind != Expr::Kind::name) fail(callee.pos, "only built-in functions can be called");
         const std::string& fn = callee.text;
         std::vector<Value> args;
@@ -1880,6 +2007,145 @@ Value EnumValues(const ValueType& t) {
     std::vector<Value> values;
     for (std::size_t k = 0; t.names && k < t.names->size(); ++k) values.push_back(Value::Enum((*t.names)[k], t.names));
     return Value::List(std::move(values));
+}
+
+std::span<const CheckFunction> CheckFunctions() {
+    using R = CheckFunction::Result;
+    static constexpr CheckFunction fns[] = {
+        {"has_header", 1, R::boolean},
+        {"check_header", 1, R::boolean},
+        {"has_header_symbol", 2, R::boolean},
+        {"has_function", 1, R::boolean, true},
+        {"has_type", 1, R::boolean},
+        {"has_member", 2, R::boolean},
+        {"sizeof", 1, R::integer},
+        {"alignment", 1, R::integer},
+        {"endian", 0, R::string},
+        {"compiles", 1, R::boolean, false, true},
+        {"links", 1, R::boolean, true, true},
+        {"has_argument", 1, R::boolean},
+        {"has_link_argument", 1, R::boolean, true},
+        {"has_library", 1, R::boolean, true},
+    };
+    return fns;
+}
+
+const CheckFunction* FindCheckFunction(std::string_view name) {
+    for (const auto& f : CheckFunctions()) {
+        if (f.name == name) return &f;
+    }
+    return nullptr;
+}
+
+std::span<const std::string_view> CheckStandards(std::string_view language) {
+    // As cxx.c_std and cxx.std of the builtin rules, their defaults first.
+    static constexpr std::string_view c[] = {"c17", "c11", "c23"};
+    static constexpr std::string_view cxx[] = {"c++20", "c++17", "c++23", "c++26"};
+    if (language == "c") return c;
+    return cxx;
+}
+
+std::string CheckCall::Shown() const {
+    auto quoted = [](const std::string& s) {
+        std::string out = "\"";
+        for (char ch : s) {
+            if (ch == '"' || ch == '\\') out += std::string("\\") + ch;
+            else if (ch == '\n') out += "\\n";
+            else if (ch == '\t') out += "\\t";
+            else out += ch;
+        }
+        return out + "\"";
+    };
+    auto list = [&](const std::vector<std::string>& xs) {
+        std::string out = "[";
+        for (std::size_t k = 0; k < xs.size(); ++k) out += (k ? ", " : "") + quoted(xs[k]);
+        return out + "]";
+    };
+    std::vector<std::string> parts;
+    for (const auto& a : args) {
+        if (!source_path.empty() && &a == &args.front()) {
+            parts.push_back(source_path);
+            continue;
+        }
+        // A source's text is shown by its start.
+        const CheckFunction* fn = FindCheckFunction(function);
+        parts.push_back(fn && fn->source && a.size() > 60 ? quoted(a.substr(0, 57) + "...") : quoted(a));
+    }
+    if (!includes.empty()) parts.push_back("includes = " + list(includes));
+    if (!prefix.empty()) parts.push_back("prefix = " + quoted(prefix));
+    if (!defines.empty()) parts.push_back("defines = " + list(defines));
+    if (!flags.empty()) parts.push_back("flags = " + list(flags));
+    if (!ldflags.empty()) parts.push_back("ldflags = " + list(ldflags));
+    if (std != CheckStandards(language).front()) parts.push_back("std = " + quoted(std));
+    if (!syslibs.empty()) {
+        std::string out = "requires = [";
+        for (std::size_t k = 0; k < syslibs.size(); ++k) out += std::string(k ? ", " : "") + "syslib." + syslibs[k];
+        parts.push_back(out + "]");
+    }
+    std::string out = std::string(language == "c" ? "cc." : "cxx.") + function + "(";
+    for (std::size_t k = 0; k < parts.size(); ++k) out += (k ? ", " : "") + parts[k];
+    return out + ")";
+}
+
+bool IsCheckCall(const Expr& e) {
+    return e.kind == Expr::Kind::call && !e.args.empty() && e.args[0] && e.args[0]->kind == Expr::Kind::member && e.args[0]->parts.empty() &&
+           !e.args[0]->args.empty() && e.args[0]->args[0] && e.args[0]->args[0]->kind == Expr::Kind::name && e.args[0]->args[0]->parts.empty() &&
+           (e.args[0]->args[0]->text == "cc" || e.args[0]->args[0]->text == "cxx");
+}
+
+namespace {
+
+void literalChecksIn(const Expr& e, const EvalContext& ctx, std::vector<CheckCall>& out) {
+    if (IsCheckCall(e)) {
+        // Evaluated with no name to read: only a call whose arguments are
+        // literals gives one, and the others are left for the evaluation.
+        std::optional<CheckCall> found;
+        EvalContext c = ctx;
+        c.checks = std::make_shared<const Checker>([&](const CheckCall& call) -> std::variant<Value, std::string> {
+            found = call;
+            return Value::Bool(false);
+        });
+        c.disk = nullptr;
+        c.globs = nullptr;
+        c.config = nullptr;
+        c.config_reads = nullptr;
+        c.direct = nullptr;
+        c.direct_reads = nullptr;
+        c.functions = nullptr;
+        c.joined = nullptr;
+        Scope none;
+        (void)Evaluate(e, none, c);
+        if (found) out.push_back(std::move(*found));
+        return;
+    }
+    for (const auto& a : e.args) {
+        if (a) literalChecksIn(*a, ctx, out);
+    }
+    for (const auto& en : e.entries) {
+        if (en.value) literalChecksIn(*en.value, ctx, out);
+    }
+    for (const auto& p : e.parts) {
+        if (p.expr) literalChecksIn(*p.expr, ctx, out);
+    }
+}
+
+}  // namespace
+
+void LiteralChecks(const Stmt& s, const EvalContext& ctx, std::vector<CheckCall>& out) {
+    for (const ExprPtr* e : {&s.label, &s.base, &s.allowed, &s.value}) {
+        if (*e) literalChecksIn(**e, ctx, out);
+    }
+    if (s.body) LiteralChecks(s.body->stmts, ctx, out);
+    for (const auto& c : s.cases) {
+        for (const auto& v : c.values) {
+            if (v) literalChecksIn(*v, ctx, out);
+        }
+        LiteralChecks(c.body.stmts, ctx, out);
+    }
+}
+
+void LiteralChecks(const std::vector<Stmt>& stmts, const EvalContext& ctx, std::vector<CheckCall>& out) {
+    for (const auto& s : stmts) LiteralChecks(s, ctx, out);
 }
 
 EvalError EnumWithAllowed(const std::string& file, Pos pos) {

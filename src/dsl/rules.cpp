@@ -83,8 +83,9 @@ std::string dottedName(const Expr& e) {
 void dottedNames(const Expr& e, std::set<std::string>& out) {
     if (e.kind == Expr::Kind::task_ref) return;
     if (std::string d = dottedName(e); !d.empty()) out.insert(d);
-    for (const auto& a : e.args) {
-        if (a) dottedNames(*a, out);
+    // The callee of a check call, cc.has_header, names a function (DSL-044).
+    for (std::size_t k = IsCheckCall(e) ? 1 : 0; k < e.args.size(); ++k) {
+        if (e.args[k]) dottedNames(*e.args[k], out);
     }
     for (const auto& p : e.parts) {
         if (p.expr) dottedNames(*p.expr, out);
@@ -2372,6 +2373,9 @@ private:
         if (d.find('.') == std::string::npos || d.starts_with("config.") || scope.Find(d) || scope.Find(d.substr(0, d.find('.')))) return false;
         // host.<name>: a host program as a tool param's value (DSL-008).
         if (d.starts_with("host.") && d.find('.', 5) == std::string::npos) return false;
+        // syslib.<name>: a system library in the requires of a check call
+        // (CXX-019 rule 2).
+        if (d.starts_with("syslib.") && d.find('.', 7) == std::string::npos) return false;
         if (resultUses_.contains(d.substr(0, d.find('.')))) return false;  // a result (DSL-008)
         if (const DirectDeps* dd = ctx_.direct) {
             for (const auto& [task, arts] : dd->artifacts) {
@@ -2392,8 +2396,9 @@ private:
             out.emplace_back(d, first->pos);
             return;
         }
-        for (const auto& a : e.args) {
-            if (a) wholeDottedNames(*a, out);
+        // The callee of a check call, cc.has_header, names a function (DSL-044).
+        for (std::size_t k = IsCheckCall(e) ? 1 : 0; k < e.args.size(); ++k) {
+            if (e.args[k]) wholeDottedNames(*e.args[k], out);
         }
         for (const auto& p : e.parts) {
             if (p.expr) wholeDottedNames(*p.expr, out);

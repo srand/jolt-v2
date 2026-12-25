@@ -111,6 +111,29 @@ struct EmailData {
 // once (ENGINE-017 rule 5).
 inline constexpr int CancelBuild = 2;
 
+// A check that an evaluation for jolt lsp read (DSL-044 rule 11), and what
+// is known of its answer.
+struct CheckAnswer {
+    // The check: its configuration and everything of its call. Two calls
+    // with the same key are the same check job, as long as the toolchain
+    // and the system libraries they name stay what they are.
+    std::string key;
+    std::string config;
+    std::string call;  // as a line shows it: cc.has_header("sys/epoll.h")
+    // Where the evaluation read it: a workspace path, or a builtin file.
+    std::string file;
+    int line = 0;
+    int col = 0;
+    enum class State {
+        answered,  // result holds the answer
+        failed,    // the check couldn't be performed: error says why (rule 6)
+        missing,   // no answer: the local cache has none, and the job didn't run
+    };
+    State state = State::missing;
+    std::string result;  // true, false, an int, little or big
+    std::string error;
+};
+
 struct SessionOptions {
     std::string cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc
@@ -251,6 +274,10 @@ struct SessionOptions {
     // Recipe texts that replace the files on disk, by workspace path: an
     // editor's unsaved contents (IDE-001).
     std::map<std::string, std::string> sources;
+    // The answers jolt lsp has for the checks its diagnostics read, by
+    // their keys (DSL-044 rule 11): CheckRecipe runs no job, and takes a
+    // check's answer from here.
+    std::shared_ptr<const std::map<std::string, CheckAnswer>> check_answers;
     // How http, oci.pull and oci.push jobs send their requests
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
@@ -437,6 +464,14 @@ struct Inspection {
     std::vector<Dep> deps;
     std::map<std::string, std::string> tools;  // name -> task instance
     std::map<std::string, std::vector<std::string>> syslibs;
+    // Each check whose result its evaluation read (DSL-044 rule 10,
+    // ENGINE-009 rule 17), in the order it first read them: the call with
+    // the values of its arguments, and the result as a recipe writes it.
+    struct Check {
+        std::string call;    // cc.has_header("sys/epoll.h")
+        std::string result;  // true, 8, "little"
+    };
+    std::vector<Check> checks;
     std::vector<std::string> rules;
     std::map<std::string, dsl::ArtifactFields> artifacts;
     std::map<std::string, dsl::ArtifactFields> session_artifacts;  // ENGINE-016 rule 8
@@ -684,6 +719,11 @@ struct CheckResult {
     // every recipe the file's tasks depend on, not only its own.
     std::vector<std::string> errors;
     Symbols symbols;
+    // The checks the evaluations read (DSL-044 rule 11), each once: those
+    // that opts.check_answers answered, and, as missing, those it has no
+    // answer for. A task instance that read a missing check, and those
+    // that require it, have no errors in errors.
+    std::vector<CheckAnswer> checks;
 };
 
 // The diagnostics of jolt lsp (IDE-001): parses every recipe, with
@@ -693,5 +733,16 @@ struct CheckResult {
 // program runs, and neither .jolt nor the local cache changes. A task with a
 // param that has no default isn't evaluated. opts.requests is ignored.
 CheckResult CheckRecipe(const SessionOptions& opts, const std::string& file);
+
+// The answers of the checks that the tasks of the recipe at the workspace
+// path file read (DSL-044 rule 11), evaluated as CheckRecipe evaluates
+// them, for jolt lsp to run in the background. Each check job is looked up
+// in the local cache; with run, one that isn't there runs on this machine,
+// in the sandbox, and its artifact is added to the local cache. Nothing
+// else runs: a check whose toolchain comes from a task (DSL-016) that the
+// local cache doesn't have stays missing. Neither the shared cache nor a
+// scheduler is asked, and .jolt doesn't change. Sending CancelBuild on
+// opts.interrupts cancels it.
+std::vector<CheckAnswer> RunRecipeChecks(const SessionOptions& opts, const std::string& file, bool run);
 
 }  // namespace jolt::engine

@@ -1,4 +1,5 @@
 #include "cxx/primitives.hpp"
+#include "cxx/check.hpp"
 #include "files/paths.hpp"
 
 #include "cmake/cmake.hpp"
@@ -1143,6 +1144,128 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
         return std::format("{}: {} is gcc for windows, which supports no sanitizer", head, toolchain);
     }
     return std::nullopt;
+}
+
+// CXX-019: the command of a check job. Its source is a file of the job in
+// ${tmp}, where its object or program is written too: a check publishes
+// only its answer.
+std::variant<Command, std::string> CheckCommand(const Check& check, const CheckSettings& s, const Context& ctx) {
+    if (ctx.toolchain != "gcc" && ctx.toolchain != "clang" && ctx.toolchain != "msvc") {
+        return std::format("the configuration \"{}\" has no gcc, clang or msvc toolchain, which a check compiles with", ctx.config_name);
+    }
+    const CheckPlan plan = PlanCheck(check, ctx.toolchain);
+    const bool c = check.language == "c";
+    const std::string source = c ? "check.c" : "check.cpp";
+    Command cmd;
+    cmd.language = c ? "c" : "c++";
+    cmd.outputs.push_back(CheckResultFile);
+    // The source, line by line.
+    {
+        std::vector<Value> lines;
+        std::size_t from = 0;
+        while (from < plan.source.size()) {
+            std::size_t nl = plan.source.find('\n', from);
+            if (nl == std::string::npos) nl = plan.source.size();
+            lines.push_back(text(plan.source.substr(from, nl - from)));
+            from = nl + 1;
+        }
+        cmd.files.emplace_back(source, std::move(lines));
+    }
+    auto tmp = [](std::string prefix, const std::string& file) { return withPlaceholder(std::move(prefix), "tmp", "/" + file); };
+    if (ctx.toolchain == "msvc") {
+        // CXX-004 rule 5.
+        if (s.std == "c23") return std::string("std = \"c23\" isn't supported by the msvc toolchain");
+        std::size_t first = 0;
+        cmd.run.push_back(withPlaceholder("", MsvcCl));
+        cmd.run.push_back(text("/nologo"));
+        cmd.run.push_back(text(c ? "/TC" : "/TP"));
+        cmd.run.push_back(text(s.std == "c++23" || s.std == "c++26" ? "/std:c++latest" : "/std:" + s.std));
+        cmd.run.push_back(text("/Od"));
+        for (const auto& d : s.defines) cmd.run.push_back(text("/D" + d));
+        for (const auto& i : ctx.toolchain_incpaths) {
+            Value v = Value::String("");
+            v.segments.push_back(Segment{Segment::Kind::placeholder, MsvcSysInclude});
+            v.segments.push_back(Segment{Segment::Kind::path, i.text, i.producer});
+            cmd.run.push_back(std::move(v));
+        }
+        if (ctx.toolchain_incpaths.empty()) cmd.run.push_back(withPlaceholder("", MsvcInstalledIncludes));
+        for (const auto& f : s.flags) cmd.run.push_back(text(f));
+        if (plan.strict_compile) {
+            cmd.run.push_back(text(plan.flag));
+            cmd.run.push_back(text("/WX"));
+        }
+        if (plan.step == CheckStep::preprocess) {
+            cmd.run.push_back(text("/E"));
+            cmd.run.push_back(tmp("", source));
+            return cmd;
+        }
+        cmd.run.push_back(text("/c"));
+        cmd.run.push_back(tmp("", source));
+        cmd.run.push_back(tmp("/Fo", CheckObjectFile));
+        if (plan.step != CheckStep::link) return cmd;
+        cmd.steps.emplace_back("compile", cmd.run.size() - first);
+        first = cmd.run.size();
+        cmd.run.push_back(withPlaceholder("", MsvcLink));
+        cmd.run.push_back(text("/nologo"));
+        for (const auto& d : ctx.toolchain_libpaths) cmd.run.push_back(withPath("/LIBPATH:", d));
+        if (ctx.toolchain_libpaths.empty()) cmd.run.push_back(withPlaceholder("", MsvcInstalledLibpaths));
+        cmd.run.push_back(tmp("/OUT:", "check.exe"));
+        cmd.run.push_back(tmp("", CheckObjectFile));
+        for (const auto& l : s.libs) cmd.run.push_back(text(l.ends_with(".lib") ? l : l + ".lib"));
+        if (!plan.library.empty()) cmd.run.push_back(text(plan.library + ".lib"));
+        for (const auto& f : s.ldflags) cmd.run.push_back(text(f));
+        if (plan.strict_link) {
+            cmd.run.push_back(text(plan.flag));
+            cmd.run.push_back(text("/WX"));
+        }
+        cmd.steps.emplace_back("link", cmd.run.size() - first);
+        return cmd;
+    }
+    const bool clang = ctx.toolchain == "clang";
+    cmd.run.push_back(withPlaceholder("", c ? "toolchain.cc" : "toolchain.cxx"));
+    if (ctx.sysroot) cmd.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));
+    cmd.run.push_back(text("-x"));
+    cmd.run.push_back(text(c ? "c" : "c++"));
+    cmd.run.push_back(text("-std=" + s.std));
+    cmd.run.push_back(text("-O0"));
+    for (const auto& d : s.defines) cmd.run.push_back(text("-D" + d));
+    for (const auto& f : s.flags) cmd.run.push_back(text(f));
+    if (plan.strict_compile) {
+        cmd.run.push_back(text(plan.flag));
+        cmd.run.push_back(text("-Werror"));
+        if (clang) {
+            cmd.run.push_back(text("-Werror=unknown-warning-option"));
+            cmd.run.push_back(text("-Werror=unused-command-line-argument"));
+        }
+    }
+    if (plan.step == CheckStep::preprocess) {
+        cmd.run.push_back(text("-E"));
+        cmd.run.push_back(tmp("", source));
+        cmd.run.push_back(text("-o"));
+        cmd.run.push_back(tmp("", "check.i"));
+        return cmd;
+    }
+    if (plan.step == CheckStep::compile) {
+        cmd.run.push_back(text("-c"));
+        cmd.run.push_back(tmp("", source));
+        cmd.run.push_back(text("-o"));
+        cmd.run.push_back(tmp("", CheckObjectFile));
+        return cmd;
+    }
+    cmd.run.push_back(tmp("", source));
+    cmd.run.push_back(text("-o"));
+    cmd.run.push_back(tmp("", "check"));
+    const bool group = LinkGroups(ctx.toolchain, ctx.target_os) && (!s.libs.empty() || !plan.library.empty());
+    if (group) cmd.run.push_back(text(StartGroup));
+    for (const auto& l : s.libs) cmd.run.push_back(text("-l" + l));
+    if (!plan.library.empty()) cmd.run.push_back(text("-l" + plan.library));
+    if (group) cmd.run.push_back(text(EndGroup));
+    for (const auto& f : s.ldflags) cmd.run.push_back(text(f));
+    if (plan.strict_link) {
+        cmd.run.push_back(text(plan.flag));
+        cmd.run.push_back(text(ctx.target_os == "macos" ? "-Wl,-fatal_warnings" : "-Wl,--fatal-warnings"));
+    }
+    return cmd;
 }
 
 bool IsPrimitive(const std::string& kind) {

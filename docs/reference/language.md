@@ -434,6 +434,51 @@ A comprehension builds a list or a map from a list, with an optional
 condition: `[for x in xs if cond: expr]` and
 `{for x in xs if cond: key = value}`.
 
+### Check functions
+
+A check function asks the toolchain of the task's configuration a
+question, and a cached check job (kind `cxx.check`) answers it;
+[Checks](../guide/checks.md) explains them with examples. Each is called
+as `cc.<name>(...)`, which compiles its check as C, or `cxx.<name>(...)`,
+as C++. A check compiles and at most links; it never runs a program.
+
+| Function | Arguments | Returns |
+| --- | --- | --- |
+| `has_header` | header name | `bool`: the preprocessor finds the header |
+| `check_header` | header name | `bool`: a source that includes the header compiles |
+| `has_header_symbol` | header name, symbol | `bool`: the header declares the symbol (a macro, function, variable or enumerator) |
+| `has_function` | function name | `bool`: a program that takes the function's address links |
+| `has_type` | type | `bool`: `sizeof(<type>)` compiles |
+| `has_member` | type, member | `bool`: `sizeof(((<type> *)0)-><member>)` compiles |
+| `sizeof` | type | `int`: the type's size in bytes for the target; -1 if the type doesn't compile |
+| `alignment` | type | `int`: the type's alignment for the target; -1 if the type doesn't compile |
+| `endian` | none | `string`: `"little"` or `"big"` |
+| `compiles` | source: a string (its text) or a path (a workspace file) | `bool`: the source compiles to an object |
+| `links` | source, as for `compiles` | `bool`: the source also links into a program |
+| `has_argument` | flag | `bool`: the compiler accepts the flag, with unknown options as errors |
+| `has_link_argument` | flag | `bool`: the linker accepts the flag, with its warnings as errors |
+| `has_library` | library name, as `-l` takes it | `bool`: the linker finds the library |
+
+Every check function also takes these optional named arguments:
+
+| Named argument | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `includes` | `list<string>` | `[]` | a line `#include <name>` for each, at the start of the check's source |
+| `prefix` | `string` | `""` | text after those lines and before the check's own |
+| `defines` | `list<string>` | `[]` | given to the compiler as `cxx.defines` are |
+| `flags` | `list<string>` | `[]` | given to the compiler as `cxx.flags` are |
+| `std` | a value of `cxx.c_std` (`cc`) or `cxx.std` (`cxx`) | that param's default | the language standard |
+| `requires` | list of `syslib.<name>` | `[]` | system libraries the check compiles and links with |
+| `ldflags` | `list<string>` | `[]` | given to the linker; only `has_function`, `links`, `has_link_argument` and `has_library` take it |
+
+A check function can be called where an expression is evaluated for one
+task: in a task's body and its blocks, in the task bodies of a class or
+component, in a preset that a task or its configuration applies, and in a
+rule's body and its params' defaults. Elsewhere (`jolt.workspace`, a
+`config` block, the definition of a toolchain, host program or system
+library) a call is an error. Its arguments can't hold placeholders. In a
+task or rule that calls `cc.<name>(...)`, nothing else can be named `cc`.
+
 ## Fixed value lists
 
 The values Jolt accepts for the three attributes every configuration sets

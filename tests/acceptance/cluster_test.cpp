@@ -762,6 +762,41 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
     EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).value_or(""), "42\n");
 }
 
+// DSL-044 rule 4: a check job runs on a worker, where it gives the result
+// and the fingerprints of the local build, and its artifact is published
+// to the shared cache, from which a machine without the result gets it
+// with no worker to run it.
+TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedCache) {
+    write("build/rules/.keep", "");
+    write("net/jolt.build", R"(task net {
+  use rule.cxx.library
+  let epoll = cc.has_header("sys/epoll.h")
+  cxx.sources = ["net.c"] + (epoll ? ["epoll.c"] : ["poll.c"])
+  cxx.defines = (epoll ? ["HAVE_EPOLL=1"] : []) + ["SIZEOF_LONG=${cc.sizeof("long")}"] + (cc.has_function("no_such_function") ? ["HAVE_NO_SUCH=1"] : [])
+}
+)");
+    write("net/net.c", "#if SIZEOF_LONG != 8 || defined(HAVE_NO_SUCH)\n#error the checks' results\n#endif\nint net(void) { return 0; }\n");
+    write("net/epoll.c", "#ifndef HAVE_EPOLL\n#error no HAVE_EPOLL\n#endif\nint net_poll(void) { return 1; }\n");
+    write("net/poll.c", "int net_poll(void) { return 2; }\n");
+    // -rr: no job runs on the client (DIST-007), so the check jobs run on
+    // the worker.
+    remoteOnly = true;
+    auto r = compare({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.has_header(\"sys/epoll.h\") = true (")) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.sizeof(\"long\") = 8 (")) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.has_function(\"no_such_function\") = false (")) << printed;
+
+    // Another machine: its local cache is empty, and no worker is left.
+    // The results come from the shared cache, as the objects do.
+    stopWorker("w1");
+    RemoveAll(Join(ws, ".jolt"));
+    auto again = run({"net"}, true, Join(base, "other-cache"));
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_FALSE(contains(printed, "cxx.check")) << printed;
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/net/lib/libnet.a"))) << printed;
+}
+
 // CXX-016 S12: the compiles on the workers read the precompiled header
 // that the cxx.pch job published under its fingerprint, wherever it ran,
 // with no warning about an invalid precompiled header, and build what the

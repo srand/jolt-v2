@@ -12,7 +12,10 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -179,6 +182,43 @@ struct DirectReads {
     std::vector<Read> reads;
 };
 
+// A check function (DSL-044): cc.<name>(...) compiles its check as C and
+// cxx.<name>(...) as C++ (CXX-019).
+struct CheckFunction {
+    enum class Result { boolean, integer, string };
+    std::string_view name;
+    std::size_t args;     // its arguments without a name
+    Result result;
+    bool links = false;   // it links, and takes ldflags
+    bool source = false;  // its argument is a source: its text, or the path of a workspace file
+};
+std::span<const CheckFunction> CheckFunctions();
+const CheckFunction* FindCheckFunction(std::string_view name);
+// The language standards a check takes as std, the first the default: the
+// values and the default of cxx.c_std for cc and of cxx.std for cxx.
+std::span<const std::string_view> CheckStandards(std::string_view language);
+
+// A call of a check function, with the values of its arguments.
+struct CheckCall {
+    std::string language;           // "c" for cc.<name>, "cxx" for cxx.<name>
+    std::string function;           // has_header, sizeof, ...
+    std::vector<std::string> args;  // without a name, in order; a source given as a path: the file's text
+    std::string source_path;        // compiles and links of a workspace file: its workspace path
+    std::vector<std::string> includes, defines, flags, ldflags;
+    std::string prefix;
+    std::string std;                // never empty: the default if the call names none
+    std::vector<std::string> syslibs;  // requires = [syslib.<name>, ...]: the names
+    std::string file;               // where the call is written
+    Pos pos;
+
+    // The call as a line or an error shows it: cc.has_header("unistd.h").
+    std::string Shown() const;
+};
+
+// What gives the result of a check call: a bool, an int or a string, as its
+// function says, or the error that the evaluation fails with at the call.
+using Checker = std::function<std::variant<Value, std::string>(const CheckCall&)>;
+
 // Where an expression is evaluated: the file it is written in, relative to
 // the workspace root, and the workspace root on disk, which glob reads.
 struct EvalContext {
@@ -213,6 +253,11 @@ struct EvalContext {
     // outputs() in a rule (DSL-008). Returns nothing for a name it doesn't
     // know; may throw an EvalError.
     std::function<std::optional<Value>(const std::string&, const std::vector<Value>&, Pos)> functions;
+    // What performs the check functions (DSL-044), where an expression is
+    // evaluated for one task instance; null elsewhere, where a call of one
+    // is an error. Shared: a task's for each blocks over outputs() are
+    // evaluated again later (DSL-031).
+    std::shared_ptr<const Checker> checks;
     // The lists the operator + made, if the evaluation keeps them to give
     // them again (JoinedLists).
     JoinedLists* joined = nullptr;
@@ -286,6 +331,16 @@ std::string SessionReadError(const std::string& family, const std::string& name,
 // directory. Errors name the file, line and column.
 std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const EvalContext& ctx,
                                         const std::optional<ValueType>& expected = std::nullopt);
+
+// The check calls written in stmts whose arguments are all literals, those
+// in branches that an evaluation wouldn't take included (DSL-044 rule 7):
+// each as an evaluation in ctx would give it to ctx.checks. A call with
+// another argument, or with an error, is left for the evaluation.
+void LiteralChecks(const std::vector<Stmt>& stmts, const EvalContext& ctx, std::vector<CheckCall>& out);
+// Whether an expression is a call of a check function, cc.<name>(...) or
+// cxx.<name>(...): its callee names a function, and reads no value.
+bool IsCheckCall(const Expr& e);
+void LiteralChecks(const Stmt& stmt, const EvalContext& ctx, std::vector<CheckCall>& out);
 
 // The body of the switch statement s that applies (DSL-013): the first case
 // whose values include the subject's value, else the default, else null.

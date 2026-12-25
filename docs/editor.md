@@ -37,6 +37,33 @@ use the workspace's default configuration. An error in another file that
 stops this one from evaluating is shown on this file's first line, naming
 the other file.
 
+**Checks.** Diagnostics run no job and no program, with one exception.
+A recipe can ask the toolchain a question, as in
+`cc.has_header("sys/epoll.h")` (see [Checks](guide/checks.md)), and the
+rest of its task may depend on the answer, which only a compile gives. So
+that your typing never waits for a compiler, the server works with the
+answers it has:
+
+- When you **open or save** a file whose tasks read checks, the server
+  looks their answers up in the local cache and, for those the cache
+  doesn't have, runs the check jobs in the background, on your machine,
+  in the sandbox. The answers go to the local cache, where your next
+  build finds them.
+- When you **edit** the file, the server only looks answers up. A check
+  you just typed runs when you save.
+- While a check that a task reads has no answer, the editor shows an
+  information diagnostic at the call, saying that the check is running,
+  or that saving the file or building the task runs it. The task's other
+  diagnostics would be guesses without the answer, so the server holds
+  them back, and reports them when the answer arrives.
+- A check that couldn't be performed, for example because the compiler
+  crashed, is an error at the call.
+
+The server never asks the shared cache or a scheduler for an answer, and
+it doesn't build a toolchain that a task provides: a check for such a
+toolchain is answered once a build has put the toolchain in the local
+cache. Closing a file cancels the checks that were still running for it.
+
 **Included workspaces.** A workspace can include other workspaces, each
 with a `jolt.workspace` of its own, and can give an include a `namespace`
 and a list of the `tasks` it shows (see

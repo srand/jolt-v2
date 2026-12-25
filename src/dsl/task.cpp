@@ -889,6 +889,29 @@ private:
 
 std::variant<std::vector<DepRef>, Error> EvaluateRequires(const TaskDef& t, const BoundParams& params, const Config& config,
                                                           EvalContext ctx, bool* local) {
+    // First without the checks (DSL-044): a local whose value is a check's
+    // result is left out, as one whose value is known only when the rules
+    // run, and requires seldom reads one. Then no check job is declared
+    // for what the task requires, which a build needs of every task
+    // instance, also of one whose kept evaluation it uses (rule 12). If
+    // that fails and a check was called, requires, local or a switch may
+    // have read its result: again, with the checks.
+    if (ctx.checks) {
+        bool asked = false;
+        EvalContext without = ctx;
+        without.checks = std::make_shared<const Checker>([&asked](const CheckCall&) -> std::variant<Value, std::string> {
+            asked = true;
+            return std::string("the result of a check isn't known yet");
+        });
+        try {
+            RequiresEvaluator ev(t, params, config, std::move(without));
+            auto deps = ev.Run();
+            if (local) *local = ev.Local();
+            return deps;
+        } catch (const Fail& f) {
+            if (!asked) return f.err;
+        }
+    }
     try {
         RequiresEvaluator ev(t, params, config, std::move(ctx));
         auto deps = ev.Run();

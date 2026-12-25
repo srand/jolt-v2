@@ -792,8 +792,11 @@ duplicate task name is reported with exit code 1; an error in a
 jolt inspect [options] <request>
 ```
 
-Shows how a task instance would be built, without running anything or
-changing the cache. Use it to find out which values a rule received and
+Shows how a task instance would be built, without running its jobs. The
+one kind of job it does run is a [check](../guide/checks.md) that the
+task's evaluation reads and the cache has no answer for: the evaluation
+can't go on without the answer, and the answer is kept in the cache for
+the next build. Use it to find out which values a rule received and
 where each came from, which jobs a task declares, and why a job's
 fingerprint changed
 ([Debugging a rebuild](../caching.md#debugging-a-rebuild)). It shows:
@@ -806,6 +809,8 @@ fingerprint changed
 - the configuration and the attributes the task instance read, its
   dependencies (marked private, or with their configuration), tools,
   system libraries, rules in order, and named artifacts with their fields;
+- under the heading Checks, each check whose answer the task's evaluation
+  read, as in `cc.has_header("sys/epoll.h") = true`;
 - under each rule, each of its params with its final value and where that
   value came from, with file and line: the rule's use block, the task, a
   preset, a class, a component, a base task, an

@@ -16,6 +16,7 @@
 #include "cache/local.hpp"
 #include "cache/remote.hpp"
 #include "coverage/helper.hpp"
+#include "cxx/check.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
@@ -71,6 +72,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -245,6 +247,13 @@ std::map<std::string, const T*> visibleTo(const Scoped<T>& m, const std::string&
     return out;
 }
 
+// In an error of a task instance: jolt lsp's diagnostics read a check that
+// has no answer yet (DSL-044 rule 11).
+constexpr std::string_view PendingCheck = "\x01pending check ";
+// Why a job has no result when jolt lsp looks its check jobs up: it runs no
+// other job, and its check jobs only when asked to.
+constexpr std::string_view NotRun = "\x01not run";
+
 class Session {
 public:
     explicit Session(const SessionOptions& opts)
@@ -276,9 +285,26 @@ public:
     }
     void SetList() { list_ = true; }
     void SetCheck(std::string file) {
-        check_ = std::move(file);
+        check_ = file;
+        checkFile_ = std::move(file);
         // Diagnostics change nothing in the local cache (IDE-001): they keep nothing.
         keptWrite_ = keptRead_ = false;
+    }
+    // jolt lsp's check jobs (DSL-044 rule 11): evaluates the tasks of the
+    // recipe as SetCheck does, with the local cache and the executor, as
+    // jolt inspect has them, and looks up their check jobs; with run, runs
+    // those the local cache doesn't have. No other job runs.
+    void SetRecipeChecks(std::string file, bool run) {
+        SetInspect(InspectLevel::instance);
+        keptWrite_ = keptRead_ = false;
+        checkFile_ = std::move(file);
+        recipeChecks_ = true;
+        recipeChecksRun_ = run;
+    }
+    // The checks the evaluations read, each once, in the order read.
+    std::vector<CheckAnswer> TakeCheckAnswers() {
+        std::lock_guard lock(checkAnswersMu_);
+        return std::move(checkAnswers_);
     }
 
     // Every task, rule, class, configuration, host program and system
@@ -1071,7 +1097,7 @@ public:
         // Also for jolt list and diagnostics, as an unknown toolchain (DSL-027).
         addConfigPresetsCheck();
         addIncludeTasksCheck();  // DSL-030
-        if (check_) {
+        if (checkFile_) {
             addCheck();
         } else if (list_) {
             // jolt list: every recipe parsed, nothing instantiated (ENGINE-011).
@@ -1172,6 +1198,7 @@ public:
                 // the email report (ENGINE-015 rule 8).
                 if (emailPlan_ && inst.on_command_line && !inst.info.config.empty()) emailConfigs_.insert(inst.info.config);
                 if (emailPlan_ && inst.requested) emailRequested_.insert(name);
+                if (inst.check) continue;  // a check job's stand-in is no task instance (DSL-044)
                 res.instances.push_back(std::move(inst.info));
             }
             res.notes = notes_;
@@ -1274,6 +1301,14 @@ private:
     // that finds everything the evaluation read unchanged uses this
     // instead of evaluating (ADR-0025), so whatever the rest of
     // instantiateOrFail takes from an evaluation is a member here.
+    // A check whose result a task instance's evaluation read (DSL-044):
+    // the call, its result and its job's fingerprint.
+    struct CheckRead {
+        dsl::CheckCall call;
+        std::string result;       // true, false, an int, little or big
+        std::string fingerprint;  // of its job, in hex
+    };
+
     struct Evaluated {
         std::set<std::string> reads;  // the configuration attributes it read
         std::optional<dsl::TaskEvaluation> evaluation;
@@ -1293,6 +1328,9 @@ private:
         SyslibModules syslib_modules, syslib_module_headers;
         std::vector<ExportedEnv> env;
         std::optional<std::vector<dsl::Value>> seen_module_scans;  // CXX-006
+        // The checks whose results it read, in the order it first read
+        // them (DSL-044 rule 12, ENGINE-020 rule 2 j).
+        std::vector<CheckRead> checks;
     };
 
     // What a task instance's jobs were declared with, kept to declare the
@@ -1351,6 +1389,12 @@ private:
         bool passes_request = false;
         std::set<std::string> passes_to;
         enum class State { pending, evaluated, failed } state = State::pending;
+        // It stands for a check job (DSL-044), which belongs to no task
+        // instance: the calls that give the job share it (rule 5).
+        bool check = false;
+        // The checks whose results its evaluation read, for jolt inspect
+        // (ENGINE-009 rule 17).
+        std::vector<CheckRead> checks;
         // What the jobs that wait for it to be evaluated or to fail wait on
         // (waitSettledLocked), with mu_: its own, so that an instance
         // settling wakes only them, not every waiting instance of the build.
@@ -1472,6 +1516,58 @@ private:
         // of its producers (ENGINE-018 rule 5): without a lookup, with what
         // it gets of their outputs, its own only in session artifacts.
         bool after_failure_run = false;
+    };
+
+    // A check job of the build (DSL-044), which the calls that give it
+    // share (rule 5), and its answer once it has one.
+    struct CheckState {
+        std::string id;    // its job
+        std::string name;  // as its line names it
+        gopp::sync::Mutex mu;
+        gopp::sync::Cond changed{&mu};
+        bool done = false;
+        bool failed = false;
+        std::string answer;       // true, false, an int, little or big
+        std::string fingerprint;  // of its job, in hex, with its answer
+        // Without an answer: why, or empty if the build stopped first.
+        std::string error;
+
+        void End(std::string a, std::string fp) {
+            std::lock_guard lock(mu);
+            if (done) return;
+            done = true;
+            answer = std::move(a);
+            fingerprint = std::move(fp);
+            changed.Broadcast();
+        }
+        void Fail(std::string why) {
+            std::lock_guard lock(mu);
+            if (done) return;
+            done = failed = true;
+            error = std::move(why);
+            changed.Broadcast();
+        }
+    };
+    std::map<std::string, std::shared_ptr<CheckState>> checks_;  // by job id, with mu_
+
+    // What the evaluation of a task instance asks its checks with: its
+    // configuration, the toolchain and the image of a configuration that
+    // takes them from tasks, and the checks it read.
+    struct InstanceChecks {
+        const dsl::Config* cfg = nullptr;
+        std::string instance;  // its name
+        std::string ws;        // its recipe's workspace, whose system libraries it names (DSL-022)
+        gopp::sync::Mutex mu;  // for what follows
+        JobContext* ctx = nullptr;  // while the task instance is instantiated
+        const Instance* self = nullptr;
+        // Once the toolchain and the image are known: the evaluation of
+        // its for each blocks over outputs() comes later (DSL-031).
+        bool known = false;
+        std::optional<TaskToolchain> toolchain;
+        std::optional<RootImage> root;
+        std::vector<CheckRead> reads;
+        bool stopped = false;  // a check had no result because the build stopped
+        bool pending = false;  // jolt lsp has no answer for a check its diagnostics read (rule 11)
     };
 
     const SessionOptions& opts_;
@@ -1791,6 +1887,16 @@ private:
     bool inspect_ = false;
     bool list_ = false;  // jolt list (ENGINE-011)
     std::optional<std::string> check_;  // jolt lsp's diagnostics of this recipe (IDE-001)
+    // The recipe whose tasks are evaluated, for diagnostics or for their
+    // check jobs (DSL-044 rule 11).
+    std::optional<std::string> checkFile_;
+    bool recipeChecks_ = false;     // jolt lsp's check jobs: no other job runs
+    bool recipeChecksRun_ = false;  // and those the local cache doesn't have run
+    gopp::sync::Mutex checkAnswersMu_;
+    std::vector<CheckAnswer> checkAnswers_;  // the checks read, for jolt lsp
+    // The task instances whose evaluation for diagnostics read a check
+    // without an answer, and those that require them; with mu_.
+    std::set<std::string> pendingInstances_;
 
     // ---- output and logs (ENGINE-006)
     gopp::sync::Mutex logMu_;
@@ -2330,6 +2436,11 @@ private:
             }
             in.tools = inst->tools_used;
             in.syslibs = inst->seen_syslibs;
+            for (const auto& c : inst->checks) {
+                const dsl::CheckFunction* fn = dsl::FindCheckFunction(c.call.function);
+                const bool text = fn && fn->result == dsl::CheckFunction::Result::string;
+                in.checks.push_back(Inspection::Check{c.call.Shown(), text ? "\"" + c.result + "\"" : c.result});
+            }
             in.rules = inst->rules;
             in.rule_params = inst->rule_params;
             in.per_file = inst->per_file;
@@ -2496,6 +2607,10 @@ private:
     void markLocked(RunRequest& req, const std::string& instance) {
         req.salt = opts_.salt;
         req.inspect = inspect_;
+        // A check job is never forced: it belongs to no task instance, and
+        // the task instances whose evaluations wait for it aren't settled
+        // before it has its result (DSL-044).
+        if (instances_.at(instance).check) return;
         if (opts_.force) {
             while (unsettled_ > 0 && !stopped_) changed_.Wait();
             // A build that stopped before then forces whatever it still runs.
@@ -5824,7 +5939,7 @@ private:
     // Evaluates the tasks the checked recipe defines, once every recipe is
     // parsed and every component expanded (IDE-001).
     void addCheck() {
-        build_.Add(JobSpec{"check", *check_, {}, [this](JobContext& ctx) -> JobError {
+        build_.Add(JobSpec{"check", *checkFile_, {}, [this](JobContext& ctx) -> JobError {
             // The recipe's workspace: its tasks are named, and resolved, as
             // its own recipes name them (DSL-030 rule 4), also those an
             // include entry's tasks hides from the workspace root.
@@ -5834,10 +5949,10 @@ private:
             {
                 std::lock_guard lock(mu_);
                 while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
-                view = wsOf(*check_);
+                view = wsOf(*checkFile_);
                 auto add = [&](const std::string& name, const dsl::TaskDef& def) {
                     // An abstract task gets no diagnostics of its own (DSL-019, IDE-001).
-                    if (def.file == *check_ && def.origin.empty() && !def.abstract_) names.push_back(nameIn(name, view));
+                    if (def.file == *checkFile_ && def.origin.empty() && !def.abstract_) names.push_back(nameIn(name, view));
                 };
                 for (const auto& [name, def] : tasks_) add(name, def);
                 for (const auto& [ws, scope] : hidden_) {
@@ -5846,7 +5961,7 @@ private:
                 // And the tasks its overrides amend (DSL-028).
                 for (const auto& [ws, scope] : overrides_) {
                     for (const auto& [name, o] : scope) {
-                        if (o.file == *check_ && tasks_.contains(name) && std::find(amends.begin(), amends.end(), name) == amends.end()) amends.push_back(name);
+                        if (o.file == *checkFile_ && tasks_.contains(name) && std::find(amends.begin(), amends.end(), name) == amends.end()) amends.push_back(name);
                     }
                 }
             }
@@ -8760,7 +8875,7 @@ private:
                 ctx.Cancel();
                 return std::nullopt;
             }
-            if (fp.error) return fp.error;
+            if (fp.error) return unlessCheck(id, fp.error);
             auto result = [&](const char* r) {
                 std::lock_guard lock(logMu_);
                 lookupResults_[ctx.self()] = r;
@@ -8829,6 +8944,16 @@ private:
         std::vector<JobId> producers;
         for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
         return build_.Add(ofDeclared(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
+                if (recipeChecks_) {
+                    // jolt lsp runs its check jobs, when a document is
+                    // opened or saved, and nothing else (DSL-044 rule 11).
+                    bool check;
+                    {
+                        std::lock_guard lock(mu_);
+                        check = declared_.at(id).job->kind == cxx::CheckKind;
+                    }
+                    if (!check || !recipeChecksRun_) return unlessCheck(id, std::string(NotRun));
+                }
                 RunRequest req;
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
@@ -8920,7 +9045,7 @@ private:
                 // failed producers (ENGINE-018 rules 5 and 11).
                 if (remote_ && !local && !cmake::native::IsImport(job->kind) && (!oci::NeverCached(job->kind) || publish::IsPrimitive(job->kind)) &&
                     job->kind != "sbom") {
-                    return runRemote(jctx, id, req);
+                    return unlessCheck(id, runRemote(jctx, id, req));
                 }
                 // Cancelled if the build stops before its command starts,
                 // and stopped by a second interrupt while it runs
@@ -8962,6 +9087,9 @@ private:
                     jctx.Cancel();
                     return std::nullopt;
                 }
+                // A check job that fails fails the evaluations that read
+                // its result, and nothing by itself (DSL-044 rules 6 and 7).
+                if (r.error && job->kind == cxx::CheckKind) return unlessCheck(id, r.error);
                 if (r.error) {
                     // The failure stops the build before its CPUs are given
                     // back (ENGINE-003 rule 8): no job that it cancels
@@ -11335,8 +11463,8 @@ private:
     // Why a kept evaluation can't be used, if it can't: a read of the disk
     // that has another answer now (rule 2 d and e), or a toolchain or root
     // image from a task that isn't as it was (rule 2 f).
-    std::optional<std::string> keptInvalid(JobContext& ctx, const dsl::Config& cfg, const Instance* self, const std::vector<dsl::DiskRead>& disk,
-                                           const std::vector<KeptLookup>& lookups, const Evaluated& ev) {
+    std::optional<std::string> keptInvalid(JobContext& ctx, const dsl::Config& cfg, const Instance* self, const std::string& ws,
+                                           const std::vector<dsl::DiskRead>& disk, const std::vector<KeptLookup>& lookups, const Evaluated& ev) {
         for (const auto& l : lookups) {
             if (lookupNow(l) == l.answer) continue;
             switch (l.kind) {
@@ -11371,7 +11499,423 @@ private:
             root = std::get<RootImage>(found);
         }
         if (keep::DigestBytes(root, &keptMemo_) != keep::DigestBytes(ev.image_root, &keptMemo_)) return "its root image is another";
+        // Each check it read is the job it was: its fingerprint, computed
+        // as its lookup would compute it, is the recorded one (DSL-044
+        // rule 12, ENGINE-020 rule 2 j).
+        for (const auto& c : ev.checks) {
+            auto now = checkFingerprintNow(c.call, cfg, ws, self->info.name, tt, root);
+            if (!now || *now != c.fingerprint) {
+                return std::format("the check {} is another job: the toolchain, or what the check compiles and links with, changed", c.call.Shown());
+            }
+        }
         return std::nullopt;
+    }
+
+    // ---- checks (DSL-044, CXX-019)
+
+    // The check job of a call in the configuration cfg, as it is declared:
+    // its request and its job, whose id is the same for every call that
+    // gives the job, in whatever task instance (rule 5). instance is the
+    // task instance its line names (rule 9). An error for a configuration
+    // without a gcc, clang or msvc toolchain (CXX-019 rule 1) and for a
+    // system library that isn't defined.
+    std::variant<Declared, std::string> checkDeclared(const dsl::CheckCall& call, const dsl::Config& cfg, const std::string& ws,
+                                                      const std::string& instance, const std::optional<TaskToolchain>& tt,
+                                                      const std::optional<RootImage>& root) {
+        cxx::Context cc;
+        if (auto tc = cfg.attrs.find("toolchain"); tc != cfg.attrs.end()) cc.toolchain = tc->second.Plain();
+        cc.target_os = cfg.attrs.at("os").Plain();
+        cc.target_arch = cfg.attrs.at("arch").Plain();
+        cc.exec_os = cfg.exec_os;
+        cc.exec_arch = cfg.exec_arch;
+        cc.sysroot = (tt && tt->sysroot) || cfg.attrs.contains("sysroot");
+        if (tt) {
+            cc.toolchain_incpaths = tt->incpaths;
+            cc.toolchain_libpaths = tt->libpaths;
+        }
+        cc.config_name = cfg.name;
+        cxx::Check check;
+        check.language = call.language;
+        check.function = call.function;
+        check.args = call.args;
+        check.includes = call.includes;
+        check.prefix = call.prefix;
+        cxx::CheckSettings set;
+        set.std = call.std;
+        set.defines = call.defines;
+        set.flags = call.flags;
+        set.ldflags = call.ldflags;
+        Declared d;
+        std::string key = cfg.name;
+        auto add = [&](std::string_view part) {
+            key += '\0';
+            key += part;
+        };
+        auto addAll = [&](const std::vector<std::string>& parts) {
+            add(std::to_string(parts.size()));
+            for (const auto& x : parts) add(x);
+        };
+        add(call.language);
+        add(call.function);
+        addAll(call.args);
+        addAll(call.includes);
+        addAll(call.defines);
+        addAll(call.flags);
+        addAll(call.ldflags);
+        add(call.prefix);
+        add(call.std);
+        // The system libraries it requires, as a task that requires them
+        // gets them (CXX-019 rule 2): the libs of one that names them, and
+        // for one that a pkg-config module describes, its flags and
+        // libraries where the job runs (PKGCONFIG-002).
+        for (const auto& lib : call.syslibs) {
+            auto def = waitFor(syslibs_, ws, lib);
+            if (!def) return std::format("there is no system library named \"syslib.{}\"", lib);
+            add("syslib " + lib);
+            add(def->pkgconfig);
+            addAll(def->libs);
+            if (!def->pkgconfig.empty()) {
+                AddSyslibModule(d.req.syslib_modules, lib, def->pkgconfig);
+            } else {
+                d.req.syslibs[lib] = def->libs;
+                for (const auto& l : def->libs) set.libs.push_back(l);
+            }
+        }
+        auto cmd = cxx::CheckCommand(check, set, cc);
+        if (auto* e = std::get_if<std::string>(&cmd)) return *e;
+        cxx::Command& c = std::get<cxx::Command>(cmd);
+        const cxx::CheckPlan plan = cxx::PlanCheck(check, cc.toolchain);
+        // The library cc.has_library names counts as a system library's
+        // does: by the file it resolves to, or that it resolves to none
+        // (CXX-019 rules 12 and 14).
+        if (!plan.library.empty()) d.req.syslibs["cc.has_library"] = {plan.library};
+        dsl::DeclaredJob job;
+        job.id = std::string(cxx::CheckKind) + "/" + ident::Hex(ident::HashBytes(key));
+        job.kind = cxx::CheckKind;
+        job.file = call.file;
+        job.pos = call.pos;
+        job.outputs = c.outputs;
+        job.outputs.push_back(cxx::CheckLogFile);
+        job.run.Mut() = std::move(c.run);
+        job.steps = std::move(c.steps);
+        job.files = std::move(c.files);
+        job.language = c.language;
+        job.fields["function"] = dsl::Value::String(call.function);
+        job.fields["language"] = dsl::Value::String(call.language);
+        {
+            std::vector<dsl::Value> args;
+            for (const auto& a : call.args) args.push_back(dsl::Value::String(a));
+            job.fields["args"] = dsl::Value::List(std::move(args));
+        }
+        job.fields["links"] = dsl::Value::String(plan.step == cxx::CheckStep::link ? "true" : "false");
+        d.req.name = std::format("{} {} {}", instance, cxx::CheckKind, call.Shown());
+        d.req.config = &cfg;
+        if (!logDir_.empty()) {
+            d.req.log_file = filepath::Join(logDir_, encode(cfg.name), std::string(cxx::CheckKind), job.id.substr(job.id.find('/') + 1, 16) + ".log").str();
+        }
+        // The toolchain's files, with what its task exports (DSL-016), and
+        // the image of a configuration with a root (SANDBOX-008): the job
+        // waits for the jobs that produce them, and for nothing else
+        // (DSL-044 rule 8).
+        withToolchainAndEnv(d, tt, tt ? tt->env : std::vector<ExportedEnv>{});
+        withRoot(d, root);
+        d.job = std::make_shared<dsl::DeclaredJob>(std::move(job));
+        return d;
+    }
+
+    // The check job of a call, declared and needed: looked up, and run if
+    // no cache has it, as any job (rule 4), once for the build (rule 5).
+    std::variant<std::shared_ptr<CheckState>, std::string> checkJob(const dsl::CheckCall& call, const dsl::Config& cfg, const std::string& ws,
+                                                                    const std::string& instance, const std::optional<TaskToolchain>& tt,
+                                                                    const std::optional<RootImage>& root) {
+        auto made = checkDeclared(call, cfg, ws, instance, tt, root);
+        if (auto* e = std::get_if<std::string>(&made)) return *e;
+        Declared& d = std::get<Declared>(made);
+        const std::string id = d.job->id;
+        std::lock_guard lock(mu_);
+        if (auto it = checks_.find(id); it != checks_.end()) return it->second;
+        auto st = std::make_shared<CheckState>();
+        st->id = id;
+        st->name = d.req.name;
+        // It belongs to no task instance: a stand-in holds it, as each of
+        // the engine's jobs is of one.
+        Instance inst;
+        inst.info.name = id;
+        inst.info.task = cxx::CheckKind;
+        inst.info.config = cfg.name;
+        inst.state = Instance::State::evaluated;
+        inst.check = true;
+        inst.info.jobs.push_back(*d.job);
+        instances_.emplace(id, std::move(inst));
+        d.instance = id;
+        declared_.insert_or_assign(id, std::move(d));
+        checks_.emplace(id, st);
+        // Its result is read once it has run or hit; cancelled with it,
+        // the evaluations that wait stop waiting.
+        const JobId job = need(id);
+        build_.Add(JobSpec{"check", st->name, {job},
+                           [this, st](JobContext&) -> JobError {
+                               checkEnded(*st);
+                               return std::nullopt;
+                           },
+                           false, [st] { st->Fail({}); }});
+        return st;
+    }
+
+    // Reads the result of a check job that has run or hit, from its
+    // artifact in the local cache, fetched from the shared cache if only
+    // that has it.
+    void checkEnded(CheckState& st) {
+        {
+            std::lock_guard lock(st.mu);
+            if (st.done) return;
+        }
+        auto fp = fingerprintOf(st.id);
+        if (fp.cancelled) return st.Fail({});
+        if (fp.error) return st.Fail(*fp.error);
+        if (!fp.fingerprint) return st.Fail(std::format("{}: it has no fingerprint", st.name));
+        const std::string hex = ident::Hex(*fp.fingerprint);
+        if (!cache_->Contains(hex) && !(shared_ && shared_->Fetch(*fp.fingerprint, st.name, stopCtx_.first))) {
+            return st.Fail(stopping_ ? std::string() : std::format("{}: its artifact isn't in the local cache or the shared cache", st.name));
+        }
+        std::string why;
+        auto text = readOutput(*fp.fingerprint, cxx::CheckResultFile, why);
+        if (!text) return st.Fail(std::format("{}: its result can't be read: {}", st.name, why));
+        while (!text->empty() && (text->back() == '\n' || text->back() == '\r')) text->pop_back();
+        st.End(std::move(*text), hex);
+    }
+
+    // A check job's failure fails the evaluations that read its result
+    // (rule 6), and nothing by itself (rule 7): its job ends as succeeded,
+    // without an artifact. The error of any other job is its own.
+    JobError unlessCheck(const std::string& id, JobError error) {
+        if (!error) return error;
+        std::shared_ptr<CheckState> st;
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = checks_.find(id); it != checks_.end()) st = it->second;
+        }
+        if (!st) return error;
+        st->Fail(*error);
+        return std::nullopt;
+    }
+
+    // The toolchain and the image that a configuration takes from tasks,
+    // which the check jobs of a task instance wait for (rule 8): an error,
+    // empty if the build stopped, or nothing. Called with ic.mu held.
+    std::optional<std::string> checkToolchain(InstanceChecks& ic) {
+        if (ic.known) return std::nullopt;
+        const dsl::Config& cfg = *ic.cfg;
+        const dsl::Toolchain* t = cfg.CxxToolchain();
+        const bool fromTask = t && !t->task.empty();
+        if ((fromTask || cfg.root) && !ic.ctx) return std::string("the toolchain of its configuration isn't known");
+        if (fromTask) {
+            auto tt = toolchainFromTask(*ic.ctx, cfg, t->task, ic.self);
+            if (auto* e = std::get_if<std::string>(&tt)) return *e;
+            ic.toolchain = std::get<TaskToolchain>(std::move(tt));
+        }
+        if (cfg.root) {
+            auto ri = rootImage(*ic.ctx, cfg, ic.self);
+            if (auto* e = std::get_if<std::string>(&ri)) return e->empty() ? *e : std::format("{}: {}", ic.instance, *e);
+            ic.root = std::get<RootImage>(std::move(ri));
+        }
+        ic.known = true;
+        return std::nullopt;
+    }
+
+    // What names a check for jolt lsp (rule 11): its configuration and
+    // everything of its call.
+    static std::string checkKey(const std::string& config, const dsl::CheckCall& c) {
+        std::string k = config;
+        auto add = [&](std::string_view s) {
+            k += '\x1f';
+            k += s;
+        };
+        auto list = [&](const std::vector<std::string>& v) {
+            k += '\x1e';
+            for (const auto& s : v) add(s);
+        };
+        add(c.language);
+        add(c.function);
+        list(c.args);
+        list(c.includes);
+        list(c.defines);
+        list(c.flags);
+        list(c.ldflags);
+        add(c.prefix);
+        add(c.std);
+        list(c.syslibs);
+        return k;
+    }
+
+    // Records a check that an evaluation read, for jolt lsp, once.
+    void checkRead(const dsl::Config& cfg, const dsl::CheckCall& call, CheckAnswer::State state, const std::string& text) {
+        if (!check_ && !recipeChecks_) return;
+        CheckAnswer a;
+        a.key = checkKey(cfg.name, call);
+        a.config = cfg.name;
+        a.call = call.Shown();
+        a.file = call.file;
+        a.line = call.pos.line;
+        a.col = call.pos.col;
+        a.state = state;
+        (state == CheckAnswer::State::failed ? a.error : a.result) = text;
+        std::lock_guard lock(checkAnswersMu_);
+        for (auto& have : checkAnswers_) {
+            if (have.key != a.key) continue;
+            // An answer counts over none.
+            if (have.state == CheckAnswer::State::missing && state != CheckAnswer::State::missing) have = std::move(a);
+            return;
+        }
+        checkAnswers_.push_back(std::move(a));
+    }
+
+    // The error of a task instance whose evaluation for diagnostics read a
+    // check without an answer, or requires one that did: jolt lsp reports
+    // nothing for it (rule 11). Called with mu_ held.
+    std::string pendingCheckLocked(const std::string& instance) {
+        pendingInstances_.insert(instance);
+        return std::string(PendingCheck) + instance;
+    }
+    std::string pendingCheck(const std::string& instance) {
+        std::lock_guard lock(mu_);
+        return pendingCheckLocked(instance);
+    }
+
+    // The value of a check's result, or the error of one that isn't of
+    // the function's type.
+    static std::variant<dsl::Value, std::string> checkValue(const dsl::CheckFunction& fn, const std::string& result, const std::string& instance,
+                                                            const std::string& shown) {
+        switch (fn.result) {
+        case dsl::CheckFunction::Result::boolean:
+            if (result != "true" && result != "false") return std::format("{}: the check {} gave \"{}\", which is no bool", instance, shown, result);
+            return dsl::Value::Bool(result == "true");
+        case dsl::CheckFunction::Result::integer: {
+            std::int64_t n = 0;
+            auto [end, ec] = std::from_chars(result.data(), result.data() + result.size(), n);
+            if (ec != std::errc() || end != result.data() + result.size()) {
+                return std::format("{}: the check {} gave \"{}\", which is no int", instance, shown, result);
+            }
+            return dsl::Value::Int(n);
+        }
+        case dsl::CheckFunction::Result::string: return dsl::Value::String(result);
+        }
+        return dsl::Value::String(result);
+    }
+
+    // The result of a check call in the evaluation of a task instance,
+    // which waits for the check job (rule 1), or the error the evaluation
+    // fails with at the call.
+    std::variant<dsl::Value, std::string> askCheck(InstanceChecks& ic, const dsl::CheckCall& call) {
+        const std::string shown = call.Shown();
+        const dsl::CheckFunction* fn = dsl::FindCheckFunction(call.function);
+        if (!fn) return std::format("{} is no check function", shown);
+        if (check_) {
+            // Diagnostics run no job (IDE-001 rule 4): the answer is the
+            // one jolt lsp has, from the local cache or from the check job
+            // it ran in the background (rule 11).
+            const CheckAnswer* have = nullptr;
+            if (opts_.check_answers) {
+                if (auto it = opts_.check_answers->find(checkKey(ic.cfg->name, call)); it != opts_.check_answers->end()) have = &it->second;
+            }
+            if (have && have->state == CheckAnswer::State::answered) {
+                checkRead(*ic.cfg, call, CheckAnswer::State::answered, have->result);
+                return checkValue(*fn, have->result, ic.instance, shown);
+            }
+            if (have && have->state == CheckAnswer::State::failed) {
+                checkRead(*ic.cfg, call, CheckAnswer::State::failed, have->error);
+                return std::format("{}: the check {} has no result: {}", ic.instance, shown, have->error);
+            }
+            checkRead(*ic.cfg, call, CheckAnswer::State::missing, {});
+            std::lock_guard lock(ic.mu);
+            ic.pending = true;
+            return std::format("the check {} has no result yet", shown);
+        }
+        std::optional<TaskToolchain> tt;
+        std::optional<RootImage> root;
+        {
+            std::lock_guard lock(ic.mu);
+            if (auto e = checkToolchain(ic)) {
+                if (e->empty()) ic.stopped = true;
+                return e->empty() ? std::format("the build stopped before the check {} had a result", shown) : *e;
+            }
+            tt = ic.toolchain;
+            root = ic.root;
+        }
+        auto job = checkJob(call, *ic.cfg, ic.ws, ic.instance, tt, root);
+        if (auto* e = std::get_if<std::string>(&job)) return std::format("{}: {}", shown, *e);
+        const std::shared_ptr<CheckState> st = std::get<std::shared_ptr<CheckState>>(job);
+        CheckRead read;
+        bool unanswered = false;
+        std::string failure;
+        {
+            std::lock_guard lock(st->mu);
+            while (!st->done) st->changed.Wait();
+            unanswered = st->failed && st->error.empty();
+            if (st->failed) failure = st->error;
+            read.result = st->answer;
+            read.fingerprint = st->fingerprint;
+        }
+        if (unanswered || failure == NotRun) {
+            // Its job was cancelled or skipped: the build stopped, or a
+            // job it waits for failed, as its toolchain's.
+            checkRead(*ic.cfg, call, CheckAnswer::State::missing, {});
+            bool stopped;
+            {
+                std::lock_guard lock(mu_);
+                stopped = stopped_;
+            }
+            if (!stopped || failure == NotRun) {
+                return std::format("{}: the check {} has no result: {}", ic.instance, shown,
+                                   failure == NotRun ? "its job didn't run" : "a job that it waits for failed");
+            }
+            std::lock_guard lock(ic.mu);
+            ic.stopped = true;
+            return std::format("the build stopped before the check {} had a result", shown);
+        }
+        if (!failure.empty()) {
+            checkRead(*ic.cfg, call, CheckAnswer::State::failed, failure);
+            return std::format("{}: the check {} has no result: {}", ic.instance, shown, failure);
+        }
+        read.call = call;
+        auto value = checkValue(*fn, read.result, ic.instance, shown);
+        if (std::holds_alternative<std::string>(value)) return value;
+        checkRead(*ic.cfg, call, CheckAnswer::State::answered, read.result);
+        std::lock_guard lock(ic.mu);
+        const bool seen = std::any_of(ic.reads.begin(), ic.reads.end(),
+                                      [&](const CheckRead& r) { return r.fingerprint == read.fingerprint && r.call.Shown() == shown; });
+        if (!seen) ic.reads.push_back(std::move(read));
+        return value;
+    }
+
+    // The fingerprint, in hex, of the check job that a call gives now, as
+    // its lookup would compute it; nothing if it can't be known. A job
+    // that reads no other job's outputs is neither declared nor looked up
+    // (rule 12). One of a configuration that takes its toolchain or its
+    // image from a task has a fingerprint that covers theirs, which is
+    // known as its lookup knows it: the job is declared and waited for.
+    std::optional<std::string> checkFingerprintNow(const dsl::CheckCall& call, const dsl::Config& cfg, const std::string& ws,
+                                                   const std::string& instance, const std::optional<TaskToolchain>& tt,
+                                                   const std::optional<RootImage>& root) {
+        auto made = checkDeclared(call, cfg, ws, instance, tt, root);
+        if (std::holds_alternative<std::string>(made) || !executor_) return std::nullopt;
+        Declared& d = std::get<Declared>(made);
+        if (d.producers.empty()) {
+            RunRequest req = d.req;
+            req.job = d.job.get();
+            req.salt = opts_.salt;
+            req.describe = true;
+            RunResult r = executor_->Run(req);
+            if (r.error || r.cancelled) return std::nullopt;
+            return ident::Hex(r.fingerprint);
+        }
+        auto job = checkJob(call, cfg, ws, instance, tt, root);
+        if (std::holds_alternative<std::string>(job)) return std::nullopt;
+        const std::shared_ptr<CheckState> st = std::get<std::shared_ptr<CheckState>>(job);
+        std::lock_guard lock(st->mu);
+        while (!st->done) st->changed.Wait();
+        if (st->failed) return std::nullopt;
+        return st->fingerprint;
     }
 
     // A path as a message shows it: relative to the workspace root.
@@ -11963,9 +12507,11 @@ private:
         auto passedModules = ev.syslib_modules;
         auto passedModuleHeaders = ev.syslib_module_headers;
         auto instEnv = ev.env;
+        auto checksRead = ev.checks;
         std::lock_guard lock(mu_);
         auto& inst = instances_.at(name);
         inst.reads.swap(instReads);
+        inst.checks.swap(checksRead);
         inst.info.jobs.swap(jobs);
         inst.info.env.swap(env);
         inst.info.header_sources.swap(headerSources);
@@ -12044,13 +12590,44 @@ private:
         looked->on = keptWrite_;
         // Its recipe's workspace, whose rules directory it sees (DSL-022).
         const std::string ws = wsOf(def.file);
-        bool local = false;  // DIST-006
-        auto deps = dsl::EvaluateRequires(def, params, cfg, ectx, &local);
-        if (auto* e = std::get_if<dsl::Error>(&deps)) return e->String();
         const Instance* self;
         {
             std::lock_guard lock(mu_);
             self = &instances_.at(name);
+        }
+        // Its checks (DSL-044): a call waits for its check job. Shared
+        // with the evaluation of its for each blocks over outputs(), which
+        // comes later (DSL-031), when this job has ended.
+        auto checks = std::make_shared<InstanceChecks>();
+        checks->cfg = &cfg;
+        checks->instance = name;
+        checks->ws = ws;
+        checks->ctx = &ctx;
+        checks->self = self;
+        struct ChecksEnd {
+            std::shared_ptr<InstanceChecks> of;
+            ~ChecksEnd() {
+                std::lock_guard lock(of->mu);
+                of->ctx = nullptr;
+            }
+        } checksEnd{checks};
+        auto checksStopped = [&] {
+            std::lock_guard lock(checks->mu);
+            return checks->stopped;
+        };
+        auto checksPending = [&] {
+            std::lock_guard lock(checks->mu);
+            return checks->pending;
+        };
+        ectx.checks = std::make_shared<const dsl::Checker>([this, checks](const dsl::CheckCall& c) { return askCheck(*checks, c); });
+        bool local = false;  // DIST-006
+        auto deps = dsl::EvaluateRequires(def, params, cfg, ectx, &local);
+        // The build stopped while it waited for a check.
+        if (std::holds_alternative<dsl::Error>(deps) && checksStopped()) return std::nullopt;
+        if (std::holds_alternative<dsl::Error>(deps) && checksPending()) return pendingCheck(name);
+        if (auto* e = std::get_if<dsl::Error>(&deps)) return e->String();
+        {
+            std::lock_guard lock(mu_);
             instances_.at(name).local = local;
         }
         // Its dependencies first, so that its rules can read their artifacts
@@ -12172,7 +12749,10 @@ private:
             for (std::size_t k = 0; k < entries; ++k) {
                 auto [st, grouped] = waitSettledOrGroupedLocked(resolved[k].name, name);
                 if (grouped) continue;
-                if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", resolved[k].name, name);
+                if (st == Instance::State::failed) {
+                    if (pendingInstances_.contains(resolved[k].name)) return pendingCheckLocked(name);
+                    return std::format("the dependency \"{}\" of \"{}\" failed", resolved[k].name, name);
+                }
                 // The build stopped because of another job's error, which
                 // is the one to report.
                 if (st != Instance::State::evaluated) return std::nullopt;
@@ -12380,6 +12960,31 @@ private:
             std::lock_guard lock(mu_);
             instances_.at(name).image_root = ev.image_root;
         }
+        // Its checks compile with that toolchain, in that image (DSL-044
+        // rule 8). Those whose arguments are all literals are declared now,
+        // also those of a branch its evaluation doesn't take, so that they
+        // run in parallel (rule 7); their errors are those of the calls
+        // the evaluation reaches.
+        {
+            std::vector<dsl::CheckCall> literal;
+            std::optional<RootImage> imageRoot;
+            {
+                std::lock_guard lock(checks->mu);
+                checks->toolchain = taskToolchain;
+                checks->root = ev.image_root;
+                imageRoot = checks->root;
+                // Diagnostics declare no job (IDE-001 rule 4).
+                if (!checks->known && executor_) {
+                    for (const auto& part : dsl::PartsOf(def)) {
+                        dsl::EvalContext at = ectx;
+                        at.file = part.file;
+                        for (const dsl::Stmt* st : part.stmts) dsl::LiteralChecks(*st, at, literal);
+                    }
+                }
+                checks->known = true;
+            }
+            for (const auto& c : literal) (void)checkJob(c, cfg, ws, name, taskToolchain, imageRoot);
+        }
         ectx.toolchain_sysroot = (taskToolchain && taskToolchain->sysroot) || cfg.attrs.contains("sysroot");
         ectx.workspace_dir = wsOf(def.file);  // DSL-022, CXX-010
         // An msvc toolchain's include and library directories, which its
@@ -12435,6 +13040,9 @@ private:
                                    looked->Add(KeptLookup::declared, std::string(), a, whether(is));
                                    return is;
                                }});
+        // The build stopped while it waited for a check.
+        if (std::holds_alternative<dsl::Error>(eval) && checksStopped()) return RoundEnd{true, std::nullopt};
+        if (std::holds_alternative<dsl::Error>(eval) && checksPending()) return RoundEnd{true, pendingCheck(name)};
         if (auto* e = std::get_if<dsl::Error>(&eval)) return RoundEnd{true, e->String()};
         evaluation = std::move(std::get<dsl::TaskEvaluation>(eval));
         auto& te = *evaluation;
@@ -12608,6 +13216,10 @@ private:
         ev.syslib_module_headers = std::move(passedModuleHeaders);
         ev.env = std::move(instEnv);
         ev.seen_module_scans = std::move(seenModuleScans);
+        {
+            std::lock_guard lock(checks->mu);
+            ev.checks = checks->reads;
+        }
         if (checkKept_) {
             if (auto e = checkWritten(name, ev)) return RoundEnd{true, *e};
         }
@@ -12655,7 +13267,7 @@ private:
                 keep::Get(r, lookups);
                 keep::Get(r, kept);
                 if (!r.ok || r.at != bytes->size() || !kept.evaluation) evaluatedWhy = "its kept evaluation can't be read";
-                else if (auto bad = keptInvalid(ctx, cfg, self, disk, lookups, kept)) evaluatedWhy = *bad;
+                else if (auto bad = keptInvalid(ctx, cfg, self, ws, disk, lookups, kept)) evaluatedWhy = *bad;
                 else ok = true;
                 if (ok && !group) keptIs = keptEvaluationId(*keptKey, *bytes);
             }
@@ -12771,7 +13383,10 @@ private:
             std::lock_guard lock(mu_);
             {
                 auto st = waitSettledLocked(inst);
-                if (st == Instance::State::failed) return std::format("the tool \"{}\" of \"{}\" failed", inst, name);
+                if (st == Instance::State::failed) {
+                    if (pendingInstances_.contains(inst)) return pendingCheckLocked(name);
+                    return std::format("the tool \"{}\" of \"{}\" failed", inst, name);
+                }
                 if (st != Instance::State::evaluated) return std::nullopt;  // as for dependencies above
             }
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
@@ -13695,7 +14310,28 @@ CheckResult CheckRecipe(const SessionOptions& opts, const std::string& file) {
     Session s(o);
     s.SetCheck(file);
     SessionResult r = s.Run();
-    return CheckResult{r.errors, s.TakeSymbols()};
+    // A task instance that read a check without an answer has no errors
+    // yet (DSL-044 rule 11).
+    std::erase_if(r.errors, [](const std::string& e) { return e.find(PendingCheck) != std::string::npos; });
+    return CheckResult{r.errors, s.TakeSymbols(), s.TakeCheckAnswers()};
+}
+
+std::vector<CheckAnswer> RunRecipeChecks(const SessionOptions& opts, const std::string& file, bool run) {
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.run_jobs = true;
+    o.force = false;
+    o.logs = false;
+    o.kept = false;
+    // A task whose evaluation fails doesn't stop the checks of the others.
+    o.keep_going = true;
+    o.status = nullptr;
+    o.print = nullptr;
+    o.check_answers = nullptr;
+    Session s(o);
+    s.SetRecipeChecks(file, run);
+    (void)s.Run();
+    return s.TakeCheckAnswers();
 }
 
 SessionResult RunSession(const SessionOptions& opts) {

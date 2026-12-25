@@ -7443,3 +7443,77 @@ requirements:
       # against contracts/inspect.schema.json.
       - kind: contract
         ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL042_Contract_ABuiltinRulesEnumParamsValidate
+  - id: DSL-044
+    implementation:
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/task.cpp
+      - src/cxx/check.hpp
+      - src/cxx/check.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/cli/inspect.cpp
+      - src/lsp/server.hpp
+      - src/lsp/server.cpp
+      - docs/guide/checks.md
+      - docs/reference/language.md
+      - docs/reference/cli.md
+      - docs/caching.md
+      - docs/editor.md
+    evidence:
+      # S01 to S09, and rules 2 (a rule's body), 3, 7, 8 and 12. Rule 8's
+      # cycle can't arise: a toolchain's task is evaluated with the builtin
+      # toolchain of its kind (DSL-016), which a check in it asks
+      # (ACheckInAToolchainsTaskAsksTheBuiltinToolchain). Rule 7: the
+      # literal checks are declared when the evaluation begins and each
+      # has its own job; that they overlap in time isn't measured. A check
+      # that the task's requires, local or a switch reads is looked up in
+      # every build, also with a kept evaluation (rule 12 otherwise).
+      - kind: acceptance
+        ref: tests/acceptance/checks_test.cpp#ChecksTest.DSL044
+      # S10 and rule 11: jolt lsp's diagnostics, its background check jobs
+      # on open and save, the local cache's results, and cancelling.
+      - kind: acceptance
+        ref: tests/lsp/checks_test.cpp#LspChecksTest.DSL044
+      # Rule 4: a check job on a real worker (--remote-only), with the
+      # local build's fingerprints, and its result from the shared cache
+      # on a machine with an empty local cache and no worker.
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedCache
+      # Rules 1 to 3: where a check may be called, its arguments, and what
+      # the evaluator gives the checker.
+      - kind: unit
+        ref: tests/dsl/check_call_test.cpp#DSL044
+  - id: CXX-019
+    implementation:
+      - src/cxx/check.hpp
+      - src/cxx/check.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - docs/guide/checks.md
+      - docs/reference/language.md
+    evidence:
+      # S01 to S13 against the gcc of shell.nix. S03, and S08's 4-byte
+      # long, need the MinGW-w64 gcc of shell.nix (JOLT_WINDOWS=1) and skip
+      # without it. S10 gives the source's file as a path value
+      # (let src: path = "atomic.cpp"), as rule 10 says a string is the
+      # source's text; the evaluation reads the file, not the job.
+      - kind: acceptance
+        ref: tests/acceptance/checks_test.cpp#ChecksTest.CXX019
+      # The checks with an msvc toolchain from a task: clang-cl and
+      # lld-link with the CRT and SDK of JOLT_TEST_XWIN.
+      - kind: integration
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX019_TheChecksAnswerForAnMsvcToolchainFromATask
+      # A cross-compiling configuration, windows-amd64-gcc.
+      - kind: integration
+        ref: tests/acceptance/checks_test.cpp#ChecksTest.CXX019_S03_TheAnswerIsTheTargetsWhenCrossCompiling
+      - kind: unit
+        ref: tests/cxx/check_test.cpp#CXX019
+      - kind: unit
+        ref: tests/dsl/check_call_test.cpp#CXX019

@@ -624,6 +624,9 @@ inline const std::string StepMarker = "\x01" "step ";
 inline const std::string FileMarker = "\x1f" "ile ";
 inline const std::string LinkMarker = "\x01" "link ";
 inline const std::string DepfileMarker = "\x01" "depfile ";
+// A check job's (CXX-019 rule 14): the version of how its answer is read,
+// its language and its function, then its arguments.
+inline const std::string CheckMarker = "\x01" "check ";
 
 // A time limit as recipes write it: 30 s, 90 s, 30 min, 1 h (SANDBOX-003).
 std::string TimeLimitText(std::int64_t seconds);
