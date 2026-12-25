@@ -213,6 +213,9 @@ private:
         std::string group;
         bool keep_going = false;
         bool after_failure = false;
+        // A check job (JobDescription.failure_fails_nothing, DSL-044 rule
+        // 7): its failure stops nothing.
+        bool failure_fails_nothing = false;
     };
     struct Build {
         std::string id;

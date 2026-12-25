@@ -22,6 +22,12 @@ constexpr std::string_view syslibPrefix = "syslib.";
 bool stepMarker(const ident::Arg& a) {
     return a.size() == 1 && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with(engine::StepMarker);
 }
+// A check job's function, language and arguments (CXX-019 rule 14): the
+// job's fields carry them, and the executor adds the pseudo-argument from
+// those again.
+bool checkMarker(const ident::Arg& a) {
+    return !a.empty() && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with(engine::CheckMarker);
+}
 bool fileMarker(const ident::Arg& a, std::string& name, std::size_t& lines) {
     const std::string& marker = engine::FileMarker;
     if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with(marker)) return false;
@@ -341,13 +347,13 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     for (; k < inf.run.size(); ++k) {
         std::string name;
         std::size_t lines = 0;
-        if (stepMarker(inf.run[k]) || fileMarker(inf.run[k], name, lines) || depfileMarker(inf.run[k], name)) break;
+        if (checkMarker(inf.run[k]) || stepMarker(inf.run[k]) || fileMarker(inf.run[k], name, lines) || depfileMarker(inf.run[k], name)) break;
         job.run.push_back(toValue(inf.run[k]));
     }
     for (; k < inf.run.size(); ++k) {
         std::string name;
         std::size_t lines = 0;
-        if (stepMarker(inf.run[k])) continue;
+        if (stepMarker(inf.run[k]) || checkMarker(inf.run[k])) continue;
         if (depfileKind(inf.kind) && depfileMarker(inf.run[k], job.depfile)) {
             job.candidates = std::move(candidates);
             continue;

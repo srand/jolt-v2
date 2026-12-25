@@ -40,7 +40,10 @@
     "DSL-044-S09",
     "DSL-044-S10"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/inspect.schema.json",
+    "contracts/scheduler.proto"
+  ],
   "decisions": [
     "ADR-0004",
     "ADR-0025"

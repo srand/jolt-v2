@@ -6457,9 +6457,9 @@ requirements:
       - docs/reference/builtin-rules.md
       - docs/rules/primitives.md
     evidence:
-      # S01 to S07 and rules 1, 2, 4, 6 and 8 to 11, with literal values in
-      # place of cc.has_header and cc.sizeof (CXX-019, not implemented
-      # yet). Rule 6 is compared with the meson of shell.nix, apart from a
+      # S01 to S07 and rules 1, 2, 4, 6 and 8 to 11. S01 is built once
+      # with the Background's checks, cc.has_header and cc.sizeof
+      # (CXX-019); the other tests give their values as literals. Rule 6 is compared with the meson of shell.nix, apart from a
       # name no param has, which rule 6 and S02 write /* undef <name> */
       # and Meson 1.12 /* #undef <name> */. S07's compile runs in a second
       # configuration of the machine; linux-arm64-gcc, which the machine
@@ -7485,6 +7485,12 @@ requirements:
       - src/cli/inspect.cpp
       - src/lsp/server.hpp
       - src/lsp/server.cpp
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/dist/worker.cpp
+      - src/dist/worker_job.cpp
       - docs/guide/checks.md
       - docs/reference/language.md
       - docs/reference/cli.md
@@ -7506,10 +7512,18 @@ requirements:
       - kind: acceptance
         ref: tests/lsp/checks_test.cpp#LspChecksTest.DSL044
       # Rule 4: a check job on a real worker (--remote-only), with the
-      # local build's fingerprints, and its result from the shared cache
-      # on a machine with an empty local cache and no worker.
+      # local build's fingerprints, its line with its result and its log
+      # (rule 9), and its result from the shared cache on a machine with an
+      # empty local cache, where no job goes to the cluster.
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedCache
+      # Rule 7 on the cluster: the scheduler doesn't stop a build for a
+      # failed check job (JobDescription.failure_fails_nothing). Not
+      # tested with a real worker: no test makes a check fail on one.
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDSL044
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDSL044
       # Rules 1 to 3: where a check may be called, its arguments, and what
       # the evaluator gives the checker.
       - kind: unit

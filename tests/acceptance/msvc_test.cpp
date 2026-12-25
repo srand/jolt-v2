@@ -464,8 +464,8 @@ TEST_F(MsvcTest, CXX019_TheChecksAnswerForAnMsvcToolchainFromATask) {
     links      = cc.links("int main(void) { return 0; }", flags = ["/MD"])
     argument   = cc.has_argument("/W4")
     no_arg     = cc.has_argument("/no-such-option-of-cl")
-    ucrt       = cc.has_library("ucrt")
-    no_library = cc.has_library("no_such_library")
+    ucrt       = cc.has_library("ucrt", flags = ["/MD"])
+    no_library = cc.has_library("no_such_library", flags = ["/MD"])
   }
 }
 )");

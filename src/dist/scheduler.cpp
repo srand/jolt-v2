@@ -363,6 +363,7 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         j.group = str(d.TaskInstance);  // ENGINE-018 rule 11
         j.keep_going = d.KeepGoing;
         j.after_failure = d.AfterFailure;
+        j.failure_fails_nothing = d.FailureFailsNothing;  // DSL-044 rule 7
         if (d.Platform) {
             j.os = str(d.Platform->Os);
             j.arch = str(d.Platform->Arch);
@@ -1127,6 +1128,13 @@ void Scheduler::finish(Build& b, Job& j, pb::JobState state, Clock::time_point n
         for (auto d : j.dependents) updateReadiness(b, b.jobs.at(d), now);
         break;
     case pb::JobState::FAILED:
+        // A check job's failure fails nothing by itself (DSL-044 rule 7):
+        // the build's other jobs go on, and the client fails the
+        // evaluations that read its result.
+        if (j.failure_fails_nothing) {
+            cancelDependents(b, j, now);
+            break;
+        }
         noteFailure(b, j);  // ENGINE-018
         cancelDependents(b, j, now);
         if (!b.keep_going) stop(b, false, now);

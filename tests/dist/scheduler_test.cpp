@@ -63,6 +63,7 @@ struct JobSpec {
     std::string instance = "lib";
     bool keep_going = false;
     bool after_failure = false;
+    bool failure_fails_nothing = false;  // a check job (JobDescription.failure_fails_nothing, DSL-044 rule 7)
     // The hosts whose credentials it needs (JobDescription.credential_hosts,
     // DOWNLOAD-003 rule 7).
     std::vector<std::string> credential_hosts = {};
@@ -274,6 +275,7 @@ struct Sim {
         d->TaskInstance = j.instance;
         d->KeepGoing = j.keep_going;
         d->AfterFailure = j.after_failure;
+        d->FailureFailsNothing = j.failure_fails_nothing;
         for (const auto& h : j.credential_hosts) d->CredentialHosts = gopp::append(std::move(d->CredentialHosts), gopp::string(h));
         c.Description = d;
         return c;
@@ -1687,6 +1689,31 @@ TEST(SchedulerENGINE003, S08_WithKeepGoingJobsThatDontDependOnAFailureStillRun) 
     EXPECT_EQ(sim.state(b, 4), pb::JobState::READY);
     sim.tick();
     EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+// A check job's failure fails nothing by itself (DSL-044 rule 7): the
+// scheduler doesn't stop the build for it, as it does for another job's
+// failure, and the client fails the evaluations that read its result.
+TEST(SchedulerDSL044, Rule7_AFailedCheckJobDoesntStopTheBuildsOtherJobs) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .kind = "cxx.check", .failure_fails_nothing = true}, {.id = 2, .kind = "cxx.check", .failure_fails_nothing = true},
+                               {.id = 3}})
+                    .ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::READY);
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);  // the next job, on the CPU the failed one left
+    // A job submitted after it isn't cancelled either (ENGINE-003 scenario S07).
+    ASSERT_TRUE(sim.submit(b, {{.id = 4}}).ok());
+    EXPECT_NE(sim.state(b, 4), pb::JobState::CANCELLED);
 }
 
 TEST(SchedulerENGINE003, S10_AnInterruptLetsRunningJobsFinishAndCancelsTheRest) {

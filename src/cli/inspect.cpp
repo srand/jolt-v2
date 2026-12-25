@@ -115,7 +115,13 @@ void influencesText(std::string& o, const Inspection::Job& j) {
             if (!plain || !a[0].text.starts_with(marker)) return std::nullopt;
             return a[0].text.substr(marker.size());
         };
-        if (auto rest = after(engine::StepMarker)) {
+        if (!a.empty() && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with(engine::CheckMarker)) {
+            // A check's reading version, language and function, then its
+            // arguments (CXX-019 rule 14).
+            std::string text = a[0].text.substr(engine::CheckMarker.size());
+            for (std::size_t n = 1; n < a.size(); ++n) text += " " + a[n].text;
+            o += std::format("        check           {}\n", text);
+        } else if (auto rest = after(engine::StepMarker)) {
             o += std::format("        step            {}\n", *rest);
         } else if (auto rest = after(engine::LinkMarker)) {
             o += std::format("        link            {}\n", *rest);

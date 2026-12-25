@@ -134,6 +134,10 @@ struct Description {
     // assigns an after_failure job once its dependencies have ended.
     bool keep_going = false;
     bool after_failure = false;
+    // A check job (JobDescription.failure_fails_nothing, DSL-044 rule 7),
+    // outside the fingerprint: its failure doesn't stop the scheduling of
+    // the build's other jobs.
+    bool failure_fails_nothing = false;
     // The hosts of a download job's URLs for which the client has a
     // credential (JobDescription.credential_hosts, DOWNLOAD-003 rule 7),
     // outside the fingerprint: the scheduler assigns it only where each is

@@ -3,7 +3,7 @@
 // on a cluster set up with jolt cluster init, enrollment and what is
 // connected (Cluster, DIST-008).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, DSL-034, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PUBLISH-001, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, DSL-034, DSL-044, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PUBLISH-001, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -587,8 +587,9 @@ message JobFinished {
   // For SUCCEEDED: what the job published, which the client's job line
   // names after the job's name (AttemptResult.detail): for an http.put job
   // the URL and the status code, for a github.release job the release's
-  // URL and "N uploaded, N replaced, N kept" (PUBLISH-001 rules 4 and 6).
-  // Empty for other jobs, and from a scheduler that doesn't relay it.
+  // URL and "N uploaded, N replaced, N kept" (PUBLISH-001 rules 4 and 6);
+  // for a cxx.check job "= " and its answer (DSL-044 rule 9). Empty for
+  // other jobs, and from a scheduler that doesn't relay it.
   string detail = 10;
 }
 
@@ -797,7 +798,8 @@ message AttemptResult {
   // For SUCCEEDED: what an http.put or github.release job published, as
   // the job's line names it (PUBLISH-001 rules 4 and 6); the scheduler
   // relays it in JobFinished.detail. The job's output doesn't hold that
-  // line: it is the job's own output only. Empty for other jobs.
+  // line: it is the job's own output only. For a cxx.check job: "= " and
+  // its answer (DSL-044 rule 9). Empty for other jobs.
   string detail = 8;
 }
 
@@ -1126,6 +1128,12 @@ message JobDescription {
   // assigned once the jobs whose outputs it reads have ended.
   bool keep_going = 19;
   bool after_failure = 20;
+  // A cxx.check job (DSL-044 rule 7), outside the fingerprint: its failure
+  // fails nothing by itself, so the scheduler doesn't stop scheduling the
+  // build's other jobs when it fails, as it does for another job's
+  // failure (ENGINE-003). The client fails the evaluations that read its
+  // result.
+  bool failure_fails_nothing = 21;
 }
 
 // A part of a session artifact that a job produces (ENGINE-016).

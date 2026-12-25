@@ -3744,6 +3744,9 @@ private:
             // (ENGINE-018 rule 11).
             desc.keep_going = x.job->keep_going;
             desc.after_failure = x.job->after_failure;
+            // A check job's failure fails nothing by itself (DSL-044 rule
+            // 7): the scheduler goes on with the build's other jobs.
+            desc.failure_fails_nothing = x.job->kind == cxx::CheckKind;
         }
         desc.name = req.name;
         desc.task_instance = instance;
@@ -4040,7 +4043,12 @@ private:
             ctx.Cancel();
             return std::nullopt;
         }
-        if (req.log_file) {
+        // A check job that gave a result: what its compiler printed for a
+        // source it rejects is no output of the job, as when it runs here
+        // (DSL-044 rules 6 and 9); its log comes from its artifact, below.
+        const bool checked = req.job && req.job->kind == cxx::CheckKind && res.state == dist::pb::JobState::SUCCEEDED;
+        if (checked) parts.clear();
+        if (req.log_file && !checked) {
             os::MkdirAll(filepath::Dir(*req.log_file), 0777);
             os::WriteFile(*req.log_file, output, 0666);
         }
@@ -4089,6 +4097,16 @@ private:
         // Held for the build, and read from the shared cache (DIST-001).
         if (!sharedTree(res.fingerprint, req.name)) {
             return ended(std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url()));
+        }
+        // A check job's log: the source, the command, the output and the
+        // result, as its worker wrote them into its artifact (DSL-044 rule
+        // 9).
+        if (checked && req.log_file && (cache_->Contains(ident::Hex(res.fingerprint)) || shared_->Fetch(res.fingerprint, req.name, stopCtx_.first))) {
+            std::string why;
+            if (auto text = readOutput(res.fingerprint, cxx::CheckLogFile, why)) {
+                os::MkdirAll(filepath::Dir(*req.log_file), 0777);
+                os::WriteFile(*req.log_file, *text, 0666);
+            }
         }
         return ended(createJobs(id));  // ADR-0004
     }

@@ -812,6 +812,26 @@ TEST(ContractDIST008, EnrollmentAndTheClusterListSurviveTheWireFormat) {
     EXPECT_EQ(l2.Clients[0]->Builds, 1u);
 }
 
+// JobDescription.failure_fails_nothing = 21 (DSL-044 rule 7), which the
+// client sets for a check job and the scheduler reads back.
+TEST(ContractDSL044, Rule7_FailureFailsNothingHasTheContractsFieldNumber) {
+    pb::JobDescription m;
+    m.FailureFailsNothing = true;
+    auto [w, err] = gopp::proto::Marshal(m);
+    ASSERT_TRUE(err == nullptr);
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(w.data()), w.size()), std::string("\xa8\x01\x01", 3));  // (21 << 3) | 0, as a varint, then true
+
+    jolt::dist::Description d;
+    d.name = "net@linux-amd64-gcc cxx.check cc.has_header(\"sys/epoll.h\")";
+    auto back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(d)));
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::Description>(back)) << std::get<std::string>(back);
+    EXPECT_FALSE(std::get<jolt::dist::Description>(back).failure_fails_nothing);
+    d.failure_fails_nothing = true;
+    back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(d)));
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::Description>(back)) << std::get<std::string>(back);
+    EXPECT_TRUE(std::get<jolt::dist::Description>(back).failure_fails_nothing);
+}
+
 // JobDescription.keep_going = 19 and after_failure = 20 (ENGINE-018 rule
 // 11), with the task instance in task_instance = 2, which the client fills
 // from each job and the scheduler reads back (dist::ToWire, FromWire).

@@ -764,8 +764,8 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
 
 // DSL-044 rule 4: a check job runs on a worker, where it gives the result
 // and the fingerprints of the local build, and its artifact is published
-// to the shared cache, from which a machine without the result gets it
-// with no worker to run it.
+// to the shared cache, from which a machine without the result gets it:
+// no job goes to the cluster.
 TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedCache) {
     write("build/rules/.keep", "");
     write("net/jolt.build", R"(task net {
@@ -782,19 +782,43 @@ TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedC
     // the worker.
     remoteOnly = true;
     auto r = compare({"net"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs() << schedulerLog.str();
     EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.has_header(\"sys/epoll.h\") = true (")) << printed;
     EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.sizeof(\"long\") = 8 (")) << printed;
     EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.has_function(\"no_such_function\") = false (")) << printed;
+    // What the linker printed for the program it rejects is in the check's
+    // log, with the source, the command and the result, and not in the
+    // build's output (DSL-044 rules 6 and 9).
+    EXPECT_FALSE(contains(printed, "undefined reference")) << printed;
+    std::size_t logs = 0;
+    bool rejected = false;
+    const std::string logDir = Join(ws, ".jolt", "log");
+    for (const auto& rel : WalkTree(logDir)) {
+        if (rel.find("/cxx.check/") == std::string::npos || !rel.ends_with(".log")) continue;
+        ++logs;
+        const std::string text = ReadFile(Join(logDir, rel));
+        EXPECT_TRUE(contains(text, "check.c:\n")) << text;
+        EXPECT_TRUE(contains(text, "\ncommand: ")) << text;
+        EXPECT_TRUE(contains(text, "\nresult: ")) << text;
+        rejected = rejected || (contains(text, "undefined reference") && contains(text, "\nresult: false\n"));
+    }
+    EXPECT_EQ(logs, 3u);
+    EXPECT_TRUE(rejected);
 
-    // Another machine: its local cache is empty, and no worker is left.
-    // The results come from the shared cache, as the objects do.
-    stopWorker("w1");
+    // Another machine: its local cache is empty. The results come from
+    // the shared cache, as the objects do, and the scheduler gets no job
+    // (a remote build needs a worker all the same, whose toolchain the
+    // fingerprints name, DIST-001).
     RemoveAll(Join(ws, ".jolt"));
+    const std::size_t before = schedulerLog.str().size();
     auto again = run({"net"}, true, Join(base, "other-cache"));
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
-    EXPECT_FALSE(contains(printed, "cxx.check")) << printed;
-    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/net/lib/libnet.a"))) << printed;
+    // No check job runs, nor a compile: their artifacts are downloaded.
+    EXPECT_FALSE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check")) << printed;
+    EXPECT_FALSE(contains(printed, "cxx.compile")) << printed;
+    const std::string after = schedulerLog.str().substr(before);
+    EXPECT_TRUE(!contains(after, " finished: ") || contains(after, " finished: 0 succeeded, 0 failed, 0 cancelled")) << after;
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/net/archive/libnet.a"))) << printed;
 }
 
 // CXX-016 S12: the compiles on the workers read the precompiled header

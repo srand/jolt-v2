@@ -1440,6 +1440,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     e.Result->Fingerprint = bytes(res.fingerprint);
     e.Result->RunMs = started == std::chrono::steady_clock::time_point{} ? 0 : millis(ended - started);
     e.Result->StagingMs = stats.Ms;
+    // A check job's answer, for the client's line (DSL-044 rule 9).
+    e.Result->Detail = gopp::string(res.detail);
     finish(key, e);
 }
 
