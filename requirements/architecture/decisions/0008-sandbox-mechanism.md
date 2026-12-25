@@ -358,7 +358,7 @@ libraries) bound read-only at its path. The emulator runs inside the
 sandbox as a native program, so its calls are checked as usual.
 
 
-## Amendment (2026-12-25, drafted with SANDBOX-011, awaiting approval): detection only in a build that audits
+## Amendment (2026-12-25): detection only in a build that audits (SANDBOX-011)
 
 Enforcement and detection were decided together, and measured apart since.
 Enforcement is the namespaces: what a job can't use isn't in its sandbox.

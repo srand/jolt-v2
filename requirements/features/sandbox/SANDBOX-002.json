@@ -49,7 +49,7 @@
       "integration",
       "security"
     ],
-    "notes": "Amended 2026-12-18 (user decision): rule 9's /etc/hosts also maps the job's host name to the loopback addresses. Amendment drafted 2026-12-25 (SANDBOX-011, awaiting approval): a violation is reported in a build that audits, so scenario S10 runs jolt build --audit."
+    "notes": "Amended 2026-12-18 (user decision): rule 9's /etc/hosts also maps the job's host name to the loopback addresses. Amended 2026-12-25 (user-approved, SANDBOX-011): a violation is reported in a build that audits, so scenario S10 runs jolt build --audit."
   },
   "open_questions": []
 }

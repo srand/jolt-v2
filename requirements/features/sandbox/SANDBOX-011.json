@@ -3,7 +3,7 @@
   "title": "Check jobs for sandbox violations only in a build that audits",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers get their builds without the cost of watching every path and network call of every job, which on a large workspace is more than a third of a cold build's CPU time, because the sandbox confines a job whether or not it is watched; and whoever wants to know which jobs reach for what they didn't declare, such as a CI build, asks for an audit and gets the job, the path or address and the kind of access named.",
   "preconditions": [
     "A job that executes commands is staging on the client's machine or a worker (ENGINE-003, ENGINE-005)."
@@ -47,7 +47,7 @@
       "contract",
       "security"
     ],
-    "notes": "Requested 2026-12-25 after measuring the reference workspace's cold build on 8 CPUs (requirements/product/vision.md O1): with every job watched 24.3 s for 243 tasks and 553 s for all 2,000; with no job watched 18.5 s and 325 s; Bazel 9.4 with its sandbox 24.3 s and 384 s. The user's answers: detection is off unless asked for, all of it; a flag and a workspace setting named audit; an audit reuses cached artifacts; the build decides for its jobs on workers. Security: a test that a job of a build that doesn't audit still can't read, write or reach what SANDBOX-001 hides."
+    "notes": "Requested and approved 2026-12-25 after measuring the reference workspace's cold build on 8 CPUs (requirements/product/vision.md O1): with every job watched 24.3 s for 243 tasks and 553 s for all 2,000; with no job watched 18.5 s and 325 s; Bazel 9.4 with its sandbox 24.3 s and 384 s. The user's answers: detection is off unless asked for, all of it; a flag and a workspace setting named audit; an audit reuses cached artifacts; the build decides for its jobs on workers. Security: a test that a job of a build that doesn't audit still can't read, write or reach what SANDBOX-001 hides. Approved with these as drafted: --no-audit; only the workspace root's audit counts; the jobs of other commands follow the workspace setting; macOS follows, Windows is unaffected."
   },
   "open_questions": []
 }
