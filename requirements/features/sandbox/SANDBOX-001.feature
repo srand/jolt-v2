@@ -20,7 +20,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   @SANDBOX-001-S02
   Scenario: Reading an existing undeclared file fails the job even if its command succeeds
     Given the job's command reads "ws/gen/secret.txt", ignores the error and exits with 0
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the job fails
     And the error names the job, the path "ws/gen/secret.txt" and the access "read"
     And no artifact is published for the job
@@ -41,14 +41,14 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   @SANDBOX-001-S05
   Scenario: Writing outside the output directory fails the job
     Given the job's command writes "ws/gen/generated.h"
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the job fails
     And the error names the job, the path "ws/gen/generated.h" and the access "write"
 
   @SANDBOX-001-S06
   Scenario: Running an undeclared host program fails the job
     Given the job runs ["sh", "-c", "echo hi"] and its rule doesn't use host.sh
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the job fails
     And the error names the access "execute" and the path of "sh"
 
@@ -61,7 +61,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   @SANDBOX-001-S08
   Scenario Outline: Reaching beyond loopback fails the job
     Given the job's command <attempt>
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the job fails
     And the error names the job and "<target>"
 
@@ -103,7 +103,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   Scenario: On macOS, an undeclared path is denied but still fails the job
     Given a configuration "macos-arm64-clang" and a macOS machine with clang
     And the job's command reads "ws/gen/secret.txt", ignores the error and exits with 0
-    When the user runs "jolt build gen@macos-arm64-clang" in "ws"
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
     Then the command gets a permission error for "ws/gen/secret.txt"
     And the job fails
     And the error names the job, the path "ws/gen/secret.txt" and the access "read"
@@ -127,7 +127,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   Scenario: A job can't change a dependency artifact
     Given a task "lib" whose artifact holds "lib.a"
     And "gen" depends on "lib" and its command appends to the staged "lib.a"
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the command gets a permission or read-only file system error for "lib.a"
     And the job fails
     And the local cache's "lib.a" of "lib" is unchanged
@@ -204,7 +204,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   Scenario: Running a hidden program fails the job wherever it is
     Given "/usr/bin/git" exists on the machine and the job's rule doesn't use host.git
     And the job's command runs "/usr/bin/git --version", ignores the error and exits with 0
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the job fails
     And the error names the job, the path "/usr/bin/git" and the access "execute"
 
@@ -234,7 +234,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   Scenario: A search of PATH that finds no program the job can run reports what exists on the machine
     Given the job's PATH is "/usr/bin", where the job can't run "/usr/bin/sh", which exists on the machine
     And the job's command runs "sh -c true" through execvp
-    When the user runs "jolt build gen" in "ws"
+    When the user runs "jolt build --audit gen" in "ws"
     Then the job fails with an error saying the sandbox forbids "execute /usr/bin/sh"
 
   @SANDBOX-001-S30

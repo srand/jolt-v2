@@ -13,14 +13,14 @@ Feature: Run 32-bit programs, and programs a registered emulator runs, in a job'
   @SANDBOX-010-S02
   Scenario: An i386 program reading a file outside the job's inputs is reported like a 64-bit one
     Given the job of "t" runs an i386 program that opens "/home/user/.ssh/id_rsa", which exists on the machine
-    When the user runs "jolt build t" in "ws"
+    When the user runs "jolt build --audit t" in "ws"
     Then the program sees that the file doesn't exist
     And the job fails with the violation of SANDBOX-001 naming "/home/user/.ssh/id_rsa", as it would for a 64-bit program
 
   @SANDBOX-010-S03
   Scenario: An i386 program connecting to the network is reported like a 64-bit one
     Given the job of "t" runs an i386 program that connects to 93.184.216.34 port 80 through socketcall
-    When the user runs "jolt build t" in "ws"
+    When the user runs "jolt build --audit t" in "ws"
     Then the job fails with the network violation of SANDBOX-001 naming 93.184.216.34
 
   @SANDBOX-010-S04

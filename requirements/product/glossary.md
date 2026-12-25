@@ -50,6 +50,7 @@
 | resources | The CPUs, memory and time limit a job declares; used for scheduling and stopping hung jobs, never part of its fingerprint | not: requirements, limits, quota |
 | job kind | The primitive a job uses (for example `cxx.compile`), or `job` for a plain job block | not: job type |
 | sandbox | The confinement every executing job runs in: it reads only declared inputs, dependency artifacts, its toolchain and declared host programs, writes only its own directories, and has only a private loopback network, unless its rule grants it caps.network (SANDBOX-004) | not: container, jail |
+| audit | A build that checks its jobs for sandbox violations and fails those that break a sandbox rule, naming what they reached for; asked for with `--audit` or `audit = true` in the workspace block. Other builds confine their jobs the same way without checking them (SANDBOX-011) | not: strict mode, detection |
 | host program | A program installed on the machine that runs a job (for example `python3`), defined once with `host` in a `*.rules` file (or built into Jolt), used in rules with `use host.<name>`, and fingerprinted by its executable's hash; python3 is a fallback that python jobs use when the workspace doesn't define it (DSL-025) | not: tool (built by a task), toolchain |
 | primitive | A job kind implemented in C++ inside Jolt (sandboxed command, C/C++ compile, link, archive) that rules use | not: rule |
 | named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |

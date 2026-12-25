@@ -357,3 +357,42 @@ registration's interpreter (and, if dynamically linked, its loader and
 libraries) bound read-only at its path. The emulator runs inside the
 sandbox as a native program, so its calls are checked as usual.
 
+
+## Amendment (2026-12-25, drafted with SANDBOX-011, awaiting approval): detection only in a build that audits
+
+Enforcement and detection were decided together, and measured apart since.
+Enforcement is the namespaces: what a job can't use isn't in its sandbox.
+Detection is the seccomp filter that sends every path and network call to
+the supervisor, which only reports. A compile with hundreds of include
+directories makes thousands of such calls, most of them failed lookups of a
+header in a directory that doesn't hold it, and each one costs the trip to
+the supervisor and back: about 10 µs of CPU time, which the 2026-12-05
+amendment found well within budget for the builds measured then.
+
+On the reference workspace (vision.md O1; 2,000 tasks, 20,000 compiles, up
+to 2,000 include directories for a compile; cold caches, 8 CPUs) it isn't:
+
+| | 243 tasks | all 2,000 tasks |
+| --- | --- | --- |
+| every job watched | 24.3 s, 177 CPU-s | 553 s, 3,816 CPU-s |
+| no job watched | 18.5 s, 129 CPU-s | 325 s, 2,016 CPU-s |
+| Bazel 9.4 with its sandbox | 24.3 s, 163 CPU-s | 384 s, 1,898 CPU-s |
+
+Watching is about 43% of the whole build's CPU time there, and it doesn't
+make artifacts any more correct: a job that isn't watched still can't read,
+write or reach what its sandbox doesn't show.
+
+So detection becomes something a build asks for (SANDBOX-011): a build that
+audits (`--audit`, or `audit = true` in the workspace block) runs every job
+with the filter and the supervisor as before, and any other build runs
+every job as a `caps.sandbox` job runs (SANDBOX-009), with the filter that
+only refuses `io_uring_setup` and `open_by_handle_at` and no listener. The
+mechanism of detection is unchanged.
+
+Not chosen now: keeping detection on for every build and making it cheap,
+by watching only the calls that write, execute or connect with the filter
+and catching reads below the workspace, the local cache and the home
+directory with a file system of Jolt's own mounted there (FUSE), which
+would see only the lookups of what the sandbox hides. It needs `/dev/fuse`
+on every machine that runs jobs and a second mechanism beside the first.
+It stays open as a way to make audits themselves cheaper.

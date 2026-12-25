@@ -1,0 +1,53 @@
+{
+  "id": "SANDBOX-011",
+  "title": "Check jobs for sandbox violations only in a build that audits",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Developers get their builds without the cost of watching every path and network call of every job, which on a large workspace is more than a third of a cold build's CPU time, because the sandbox confines a job whether or not it is watched; and whoever wants to know which jobs reach for what they didn't declare, such as a CI build, asks for an audit and gets the job, the path or address and the kind of access named.",
+  "preconditions": [
+    "A job that executes commands is staging on the client's machine or a worker (ENGINE-003, ENGINE-005)."
+  ],
+  "rules": [
+    "A build audits when it is asked to, and not otherwise: jolt build and jolt monitor take --audit, which makes the build audit, and --no-audit, which makes it not audit; without either, the build audits if the workspace block of the build's workspace root's jolt.workspace sets audit = true (DSL-011 rule 12). --audit and --no-audit together are a usage error naming both. The jobs that any other command runs, such as jolt generate's, are audited if the workspace sets audit = true.",
+    "In a build that doesn't audit, no job is checked for the attempts that SANDBOX-001 rules 6 and 8 report: reading, listing or executing a path it can't read that exists on the machine, writing outside what it can write, a connection outside its private loopback and a DNS lookup. They aren't reported and don't fail the job, and they still fail for the job as they fail in any build: such a path looks as if it doesn't exist, the write is refused, and the connection or lookup fails. The job fails only as a job without violations does: if its command fails, passes its time limit (SANDBOX-003) or misses a declared output. This is how a job with caps.sandbox runs in any build (SANDBOX-009 rule 4).",
+    "Everything else of SANDBOX-001, SANDBOX-002 and SANDBOX-003 applies in every build, audited or not: a job sees, reads, executes and writes only what those let it, its network is the private loopback unless its rule grants it caps.network (SANDBOX-004), its own directories are at their fixed paths (SANDBOX-001 rule 18), and io_uring_setup and open_by_handle_at fail. So an artifact depends only on what its fingerprint covers whether or not the build that made it audited (IDENT-INV-001).",
+    "In a build that audits, every job that executes commands is checked as SANDBOX-001 rules 6 and 8 say, and a job that breaks a sandbox rule fails with their error and publishes no artifact (SANDBOX-001 rule 13). A job whose rule grants it caps.sandbox isn't checked in an audit either (SANDBOX-009).",
+    "Whether a build audits is no part of a job's identity: the fingerprint is the same, a build that audits uses the artifacts of builds that didn't, and the other way round. An audit therefore checks the jobs that run in it, and none of those whose artifacts the caches hold: jolt build --audit --force, or --audit with a salt (ENGINE-008), runs them. The evaluation kept of a task instance (ENGINE-020) and the fingerprints kept of its jobs (IDENT-004, IDENT-005) don't depend on it.",
+    "In a distributed build, the build's choice travels with each job (contracts/scheduler.proto JobDescription.audit): a worker checks a job exactly when the job's build audits, as the client's machine does, and has no setting of its own for it.",
+    "Platform exception, macOS: in a build that doesn't audit, a path outside what a job can read is denied with a permission error (SANDBOX-001 rule 14) without being reported and without failing the job. Platform exception, Windows: blocked accesses and connections are never named and never fail the job (SANDBOX-001 rule 15), so a build that audits runs its jobs there as one that doesn't; --audit and audit = true are accepted."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "SANDBOX-011-S01",
+    "SANDBOX-011-S02",
+    "SANDBOX-011-S03",
+    "SANDBOX-011-S04",
+    "SANDBOX-011-S05",
+    "SANDBOX-011-S06",
+    "SANDBOX-011-S07",
+    "SANDBOX-011-S08",
+    "SANDBOX-011-S09",
+    "SANDBOX-011-S10"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Builds.Build",
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration",
+      "contract",
+      "security"
+    ],
+    "notes": "Requested 2026-12-25 after measuring the reference workspace's cold build on 8 CPUs (requirements/product/vision.md O1): with every job watched 24.3 s for 243 tasks and 553 s for all 2,000; with no job watched 18.5 s and 325 s; Bazel 9.4 with its sandbox 24.3 s and 384 s. The user's answers: detection is off unless asked for, all of it; a flag and a workspace setting named audit; an audit reuses cached artifacts; the build decides for its jobs on workers. Security: a test that a job of a build that doesn't audit still can't read, write or reach what SANDBOX-001 hides."
+  },
+  "open_questions": []
+}

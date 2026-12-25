@@ -77,6 +77,6 @@ Feature: Give every job the system files and devices ordinary programs need
   Scenario: On macOS, writing /tmp is a violation
     Given a configuration "macos-arm64-clang" and a macOS machine with clang
     And the job's command writes "/tmp/scratch"
-    When the user runs "jolt build t@macos-arm64-clang" in "ws"
+    When the user runs "jolt build --audit t@macos-arm64-clang" in "ws"
     Then the job fails
     And the error names the path "/tmp/scratch" and the access "write"
