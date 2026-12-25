@@ -38,7 +38,9 @@
   `build.jolt` at the repository root, which fetches go++'s dependencies;
   it runs in the Nix shell of `shell.nix` and compiles with its GCC 16
   (ADR-0015), targeting musl, and links the jolt binary fully statically
-  (ADR-0016). Do not add CMake, Meson or another build system.
+  (ADR-0016). CMake builds of go++ and Jolt exist beside it for those who
+  have neither Jolt (ADR-0026); they are part of no gate. Do not add Meson
+  or another build system.
 
 - **License: GPLv3** (ADR-0013), with the text in LICENSE. Every dependency
   must be GPLv3-compatible. Keep the notices of third-party code: the BSD

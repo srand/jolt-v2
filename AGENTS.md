@@ -226,7 +226,7 @@ JOLT_WINDOWS=1 artifacts/jolt/bin/jolt build -j 6 jolt.cli@windows-amd64-gcc jol
 nix-shell third_party/go++/nix/windows.nix --run 'wine .jolt/out/windows-amd64-gcc/jolt.tests/bin/jolt.tests.exe --gtest_brief=1'
 ```
 
-Jolt and go++ also build with CMake (ADR-0026, proposed): `CMakeLists.txt`,
+Jolt and go++ also build with CMake (ADR-0026): `CMakeLists.txt`,
 and `third_party/go++/CMakeLists.txt` with `cmake/`, which Jolt's includes
 with `add_subdirectory`. It is an additional build for those who have
 neither Jolt, not a gate and not what a change is verified with: it

@@ -27,4 +27,7 @@ release, once it can build go++.
 
 - Building Jolt requires legacy Jolt to be installed.
 - No other build system is added to the repository.
+  Note (2026-12-25): ADR-0026 adds CMake builds of go++ and Jolt beside
+  this build, for those who have neither Jolt. They are part of no gate,
+  and this decision stands: legacy Jolt builds Jolt for the gates.
 - A later ADR replaces this one when Jolt becomes self-hosting.

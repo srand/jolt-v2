@@ -1,6 +1,6 @@
 # ADR-0026: CMake builds of go++ and Jolt, beside the Jolt builds
 
-- **Status:** proposed
+- **Status:** accepted (2026-12-25)
 - **Date:** 2026-12-25
 - **Requirements:** none directly; constrains how Jolt itself is built
   (ADR-0002, ADR-0015, ADR-0016) and changes one sentence of
@@ -106,13 +106,13 @@ Details:
   the next decision.
 - The sentence "Do not add CMake, Meson or another build system" of
   `../principles.md`, and ADR-0002's consequence "No other build system is
-  added to the repository", no longer hold as written. This ADR is
-  proposed: neither file is changed with it. On acceptance, the sentence in
-  `../principles.md` becomes: "CMake builds of go++ and Jolt exist beside
-  it for those who have neither Jolt (ADR-0026); they are part of no gate.
-  Do not add Meson or another build system.", and ADR-0002 gets a note
-  that names this ADR. ADR-0002's decision itself stands: legacy Jolt still
-  builds Jolt for the gates.
+  added to the repository", no longer held as written. With the user's
+  acceptance of this ADR on 2026-12-25, the sentence in `../principles.md`
+  became: "CMake builds of go++ and Jolt exist beside it for those who
+  have neither Jolt (ADR-0026); they are part of no gate. Do not add Meson
+  or another build system.", and ADR-0002 got a note that names this ADR.
+  ADR-0002's decision itself stands: legacy Jolt still builds Jolt for the
+  gates.
 - Only Linux x86-64 in the Nix shell is verified. The conditions for
   Windows are written as the Jolt builds have them and aren't tested; go++
   has no macOS backend, so neither build does more for macOS than the Jolt
