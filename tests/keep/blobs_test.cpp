@@ -602,6 +602,150 @@ TEST(ENGINE020, Blobs_AMapIsReadAsItIsKeptAndMadeWhenRead) {
     (void)gopp::os::RemoveAll(cache);
 }
 
+// The map of where a task instance's dependencies' files are staged is the
+// maps of the task instances below it (engine::UnionMap): it is kept from
+// those, as a map of its entries is kept, and isn't made for it.
+TEST(ENGINE020, Blobs_AMapOfMapsIsKeptWithoutBeingMade) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    using Staged = engine::SharedMap<std::string, std::string>;
+    auto ownOf = [](int k) {
+        keep::MapStorage m;
+        for (int f = 0; f < 50; ++f) m["lib" + std::to_string(k) + "\ninclude/h" + std::to_string(f) + ".h"] = "linux/lib" + std::to_string(k);
+        return m;
+    };
+    // Forty libraries, each above the one before it: what a library passes
+    // up is its own files over what the one below it passes up.
+    std::vector<Staged> passed;
+    std::vector<keep::MapStorage> made;
+    std::vector<ident::Digest> digests;
+    std::size_t whole = 0, kept = 0;
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        for (int k = 0; k < 40; ++k) {
+            Staged own(ownOf(k));
+            Staged map = k > 0 ? engine::UnionOf<std::string, std::string>({own, passed.back()}) : own;
+            keep::MapStorage entries = ownOf(k);
+            if (k > 0) entries.insert(made.back().begin(), made.back().end());
+            std::vector<std::shared_ptr<const keep::MapStorage>> bases;
+            if (k > 0) bases.push_back(passed.back().Hold());
+            auto d = blobs.Keep(map, bases);
+            ASSERT_TRUE(d);
+            ASSERT_EQ(entries.size(), 50u * (k + 1));
+            EXPECT_EQ(*d, keep::DigestOf(entries));
+            // Kept once: again gives the same hash, and so does a map of
+            // its entries.
+            EXPECT_EQ(blobs.Keep(map, {}), d);
+            EXPECT_EQ(blobs.Keep(std::make_shared<const keep::MapStorage>(entries), {}), d);
+            whole += keep::Encode(entries).size();
+            kept += fileSize(store.BlobFile(*d));
+            passed.push_back(map);
+            made.push_back(std::move(entries));
+            digests.push_back(*d);
+        }
+        for (std::size_t k = 1; k < passed.size(); ++k) {
+            ASSERT_NE(passed[k].Kept(), nullptr);
+            EXPECT_FALSE(passed[k].Kept()->Made()) << k;
+            EXPECT_EQ(passed[k].Kept()->Leaves()->size(), k + 1);
+        }
+        // A record holds its hash, and a digest counts it as a map of its
+        // entries is counted.
+        keep::RecordBlobs record(&blobs);
+        keep::Writer w;
+        w.blobs = &record;
+        keep::Put(w, passed.back());
+        EXPECT_EQ(w.out.size(), 1 + digests.back().size());
+        EXPECT_EQ(keep::DigestBytes(passed.back()), keep::DigestBytes(Staged(made.back())));
+        EXPECT_FALSE(passed.back().Kept()->Made());
+        // Read in the session that kept it, it is that map, still not made.
+        keep::Reader reader(w.out);
+        reader.blobs = &record;
+        Staged back;
+        keep::Get(reader, back);
+        ASSERT_TRUE(reader.ok);
+        EXPECT_TRUE(back.SharesWith(passed.back()));
+        EXPECT_FALSE(passed.back().Kept()->Made());
+        EXPECT_TRUE(back.contains("lib7\ninclude/h3.h"));
+        EXPECT_FALSE(back.contains("lib40\ninclude/h3.h"));
+        EXPECT_FALSE(passed.back().Kept()->Made());
+        // As the map of its entries, it is made.
+        auto storage = blobs.Map(digests[30]);
+        ASSERT_TRUE(storage);
+        EXPECT_EQ(*storage, made[30]);
+        EXPECT_TRUE(passed[30].Kept()->Made());
+        EXPECT_FALSE(passed[20].Kept()->Made());
+        EXPECT_EQ(back.Map(), made.back());
+    }
+    // Each is what it adds to the one below it.
+    EXPECT_LT(kept * 10, whole);
+    // Another session reads any of them.
+    keep::BlobStore blobs(&store, nullptr);
+    for (std::size_t k : {std::size_t{0}, std::size_t{1}, std::size_t{17}, digests.size() - 1}) {
+        Staged read = blobs.LazyMap(digests[k]);
+        ASSERT_TRUE(read.HasStorage()) << k;
+        EXPECT_EQ(read.Map(), made[k]) << k;
+    }
+    (void)gopp::os::RemoveAll(cache);
+}
+
+// A map of maps that share keys, as the files of a task that several
+// below pass up: kept as the map of its entries, whether what it adds to
+// is made or not, and a small one isn't kept apart.
+TEST(ENGINE020, Blobs_AMapOfMapsWithTheSameKeysIsKeptAsItsEntries) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    using Staged = engine::SharedMap<std::string, std::string>;
+    auto filesOf = [](const std::string& lib, int n, const std::string& at) {
+        keep::MapStorage m;
+        for (int f = 0; f < n; ++f) m[lib + "\ninclude/h" + std::to_string(f) + ".h"] = at;
+        return m;
+    };
+    keep::BlobStore blobs(&store, nullptr);
+    // The same files staged at two places: the first map's place is kept.
+    Staged a(filesOf("a", 60, "first")), a2(filesOf("a", 80, "second")), b(filesOf("b", 40, "b"));
+    Staged all = engine::UnionOf<std::string, std::string>({a, b, a2});
+    keep::MapStorage entries = filesOf("a", 60, "first");
+    for (const auto& e : filesOf("b", 40, "b")) entries.insert(e);
+    for (const auto& e : filesOf("a", 80, "second")) entries.insert(e);
+    ASSERT_EQ(entries.size(), 120u);
+    // A made base, and then one that isn't.
+    auto base = std::make_shared<const keep::MapStorage>(filesOf("a", 80, "second"));
+    ASSERT_TRUE(blobs.Keep(base, {}));
+    auto d = blobs.Keep(all, {base});
+    ASSERT_TRUE(d);
+    EXPECT_EQ(*d, keep::DigestOf(entries));
+    EXPECT_FALSE(all.Kept()->Made());
+    Staged c(filesOf("c", 10, "c"));
+    Staged above = engine::UnionOf<std::string, std::string>({c, all});
+    keep::MapStorage more = entries;
+    for (const auto& e : filesOf("c", 10, "c")) more.insert(e);
+    auto d2 = blobs.Keep(above, {all.Hold()});
+    ASSERT_TRUE(d2);
+    EXPECT_EQ(*d2, keep::DigestOf(more));
+    EXPECT_LT(fileSize(store.BlobFile(*d2)), keep::Encode(more).size() / 4);
+    EXPECT_FALSE(all.Kept()->Made());
+    EXPECT_FALSE(above.Kept()->Made());
+    // Maps whose keys are all the same ones are few entries: not kept apart.
+    Staged x(filesOf("x", 20, "1")), y(filesOf("x", 20, "2"));
+    Staged few = engine::UnionOf<std::string, std::string>({x, y});
+    EXPECT_FALSE(blobs.Keep(few, {}));
+    keep::RecordBlobs record(&blobs);
+    keep::Writer w;
+    w.blobs = &record;
+    keep::Put(w, few);
+    keep::Reader reader(w.out);
+    reader.blobs = &record;
+    Staged back;
+    keep::Get(reader, back);
+    ASSERT_TRUE(reader.ok);
+    EXPECT_EQ(back.Map(), filesOf("x", 20, "1"));
+    // Another session reads them.
+    keep::BlobStore other(&store, nullptr);
+    EXPECT_EQ(other.LazyMap(*d).Map(), entries);
+    EXPECT_EQ(other.LazyMap(*d2).Map(), more);
+    (void)gopp::os::RemoveAll(cache);
+}
+
 // Whether a kept map has a key is found in what each map of its chain adds
 // and removes, the nearest first: the answer is the made map's, and no map
 // is made for it.

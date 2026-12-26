@@ -74,6 +74,10 @@ public:
     // storage that isn't kept apart, which the record then holds itself.
     virtual std::optional<ident::Digest> Keep(const std::shared_ptr<const ListStorage>& list) = 0;
     virtual std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map) = 0;
+    // The same of a map whose storage may be lazy: one that is other maps
+    // (engine::LazyMap::Leaves) is kept as it is read from them, where the
+    // store can, and not made for it.
+    virtual std::optional<ident::Digest> Keep(const engine::SharedMap<std::string, std::string>& map) { return Keep(map.Share()); }
     // The same of a list whose storage may be lazy: one in runs
     // (dsl::LazyVector::InRuns) is kept as it is read from its runs, where
     // the store can, and not made for it.
@@ -597,6 +601,56 @@ struct Codec<dsl::CowVector<T>> {
     }
 };
 
+// The entries of maps one over another (engine::UnionCursor), as Put
+// writes a map of them, whether for a digest or not: their count, then
+// each.
+struct UnionWritten {
+    std::size_t count = 0;  // of entries
+    std::size_t bytes = 0;  // of the map as it is written
+    ident::Digest digest{};  // of those bytes: what DigestOf gives of the map
+};
+// The entries, in key order: where each is in the map that has it.
+using UnionEntry = const MapStorage::value_type*;
+inline std::vector<UnionEntry> UnionEntries(const std::vector<std::shared_ptr<const MapStorage>>& maps) {
+    std::vector<UnionEntry> out;
+    std::size_t most = 0;
+    for (const auto& m : maps) most += m ? m->size() : 0;
+    out.reserve(most);
+    engine::UnionCursor<std::string, std::string> entries(maps);
+    while (const auto* e = entries.Next()) out.push_back(e);
+    return out;
+}
+// What the map of them is written as, without the bytes: hashed a piece
+// at a time.
+inline UnionWritten UnionDigest(const std::vector<UnionEntry>& entries) {
+    UnionWritten out;
+    out.count = entries.size();
+    ident::Hasher h;
+    Writer w;
+    w.Uint(out.count);
+    for (UnionEntry e : entries) {
+        w.Bytes(e->first);
+        w.Bytes(e->second);
+        if (w.out.size() >= (std::size_t{1} << 16)) {
+            h.Update(w.out);
+            out.bytes += w.out.size();
+            w.out.clear();
+        }
+    }
+    h.Update(w.out);
+    out.bytes += w.out.size();
+    out.digest = h.Final();
+    return out;
+}
+// The bytes themselves.
+inline void PutUnion(Writer& w, const std::vector<UnionEntry>& entries) {
+    w.Uint(entries.size());
+    for (UnionEntry e : entries) {
+        w.Bytes(e->first);
+        w.Bytes(e->second);
+    }
+}
+
 template <class K, class V>
 struct Codec<engine::SharedMap<K, V>> {
     static void Put(Writer& w, const engine::SharedMap<K, V>& v) {
@@ -606,6 +660,30 @@ struct Codec<engine::SharedMap<K, V>> {
             w.Byte(w.digests ? 1 : 3);
             w.out.append(reinterpret_cast<const char*>(lazy->Digest()->data()), lazy->Digest()->size());
             return;
+        }
+        if constexpr (std::is_same_v<std::map<K, V>, MapStorage>) {
+            // A map that is other maps, not made: its hash is of its
+            // entries as they are read from those, the bytes that a map of
+            // them has, and it is kept from them.
+            if (const auto* lazy = v.Kept(); lazy && lazy->Leaves() && !lazy->Made() && (w.digests || w.blobs)) {
+                if (w.digests) {
+                    const auto p = v.Hold();
+                    std::optional<ident::Digest> d;
+                    if (w.memo) d = w.memo->Find(p.get(), &TypeTag<MapStorage>::tag);
+                    if (!d) {
+                        d = UnionDigest(UnionEntries(*lazy->Leaves())).digest;
+                        if (w.memo) w.memo->Add(p, &TypeTag<MapStorage>::tag, *d);
+                    }
+                    w.Byte(1);
+                    w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
+                    return;
+                }
+                if (auto d = w.blobs->Keep(v)) {
+                    w.Byte(3);
+                    w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
+                    return;
+                }
+            }
         }
         detail::PutShared(w, v.Share());
     }

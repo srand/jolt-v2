@@ -500,30 +500,107 @@ MapStorage Apply(const MapDelta& d, const MapStorage& base) {
     return out;
 }
 
-template <>
-BlobStore::Known<ListStorage>& BlobStore::known<ListStorage>() {
-    return lists_;
-}
-template <>
-BlobStore::Known<MapStorage>& BlobStore::known<MapStorage>() {
-    return maps_;
+namespace {
+
+// A map's entries in key order: those of a map, or of the maps that one
+// which isn't made is of.
+class Entries {
+public:
+    Entries(const MapStorage* made, const engine::LazyMap<std::string, std::string>* united) {
+        if (united) {
+            united_.emplace(*united->Leaves());
+        } else {
+            it_ = made->begin();
+            end_ = made->end();
+        }
+    }
+    // Those read from the maps already.
+    explicit Entries(const std::vector<UnionEntry>& read) : read_(&read) {}
+    const MapStorage::value_type* Next() {
+        if (read_) return at_ < read_->size() ? (*read_)[at_++] : nullptr;
+        if (united_) return united_->Next();
+        return it_ == end_ ? nullptr : &*it_++;
+    }
+
+private:
+    const std::vector<UnionEntry>* read_ = nullptr;
+    std::size_t at_ = 0;
+    std::optional<engine::UnionCursor<std::string, std::string>> united_;
+    MapStorage::const_iterator it_, end_;
+};
+
+// DeltaOf, of entries: count is how many map has.
+std::optional<MapDelta> deltaOf(Entries map, std::size_t count, Entries base) {
+    MapDelta d;
+    const auto* a = map.Next();
+    const auto* b = base.Next();
+    std::size_t same = 0;
+    while (a || b) {
+        const int c = !a ? 1 : !b ? -1 : a->first.compare(b->first);
+        if (c < 0) {
+            d.added.emplace_back(a->first, a->second);
+            a = map.Next();
+        } else if (c > 0) {
+            d.removed.push_back(b->first);
+            b = base.Next();
+        } else {
+            if (a->second == b->second) ++same;
+            else d.added.emplace_back(a->first, a->second);
+            a = map.Next();
+            b = base.Next();
+        }
+    }
+    if (same * 2 < count) return std::nullopt;
+    return d;
 }
 
+}  // namespace
+
 // A blob's bytes: 0 and the storage, or 1, the base's hash and the delta.
-template <class T>
-std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, const std::vector<std::shared_ptr<const T>>& bases) {
-    if (!s || s->size() < Least) return std::nullopt;
-    Known<T>& k = known<T>();
+// A map that is other maps and isn't made (united) is read from those,
+// here and as the base of another, and stays unmade.
+std::optional<ident::Digest> BlobStore::keepMap(const std::shared_ptr<const MapStorage>& s, const engine::LazyMap<std::string, std::string>* united,
+                                                const std::vector<std::shared_ptr<const MapStorage>>& bases) {
+    if (!s) return std::nullopt;
+    Known<MapStorage>& k = maps_;
     {
         std::lock_guard lock(mu_);
         if (auto it = k.digest.find(s.get()); it != k.digest.end()) return it->second.first;
     }
+    UnionWritten written;
+    if (united) {
+        // Not one of less than Least without a look at its entries: maps
+        // that share keys have fewer than their sizes say.
+        std::size_t most = 0;
+        for (const auto& leaf : *united->Leaves()) most += leaf->size();
+        if (most < Least) return std::nullopt;
+    } else if (s->size() < Least) {
+        return std::nullopt;
+    }
     // The big ones one at a time: task instances that require each other
-    // are evaluated together and each keeps much the same big lists, and
+    // are evaluated together and each keeps much the same big maps, and
     // the first of them is to be there as the base of the others.
     std::unique_lock big(bigMu_, std::defer_lock);
-    if (s->size() >= Big) big.lock();
-    const ident::Digest digest = DigestOf(*s, memo_);
+    {
+        std::size_t most = 0;
+        if (united) {
+            for (const auto& leaf : *united->Leaves()) most += leaf->size();
+        } else {
+            most = s->size();
+        }
+        if (most >= Big) big.lock();
+    }
+    std::vector<UnionEntry> read;  // of one that isn't made: its entries, read from the maps once
+    if (united) {
+        read = UnionEntries(*united->Leaves());
+        if (read.size() < Least) return std::nullopt;
+        written = UnionDigest(read);
+    } else {
+        written.count = s->size();
+        written.digest = DigestOf(*s, memo_);
+    }
+    const std::size_t size = written.count;
+    const ident::Digest digest = written.digest;
     bool kept;
     {
         std::lock_guard lock(mu_);
@@ -536,46 +613,77 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
         // holds the most of it; then the biggest kept in this session,
         // which does for task instances that require each other. A base
         // of less than half its size can't hold half of it.
-        std::vector<std::pair<std::shared_ptr<const T>, ident::Digest>> from;
+        struct From {
+            std::shared_ptr<const MapStorage> base;
+            const engine::LazyMap<std::string, std::string>* united;
+            ident::Digest digest;
+        };
+        std::vector<From> from;
         {
             std::lock_guard lock(mu_);
-            std::shared_ptr<const T> nearest, biggest;
-            auto away = [&](const std::shared_ptr<const T>& b) { return b->size() > s->size() ? b->size() - s->size() : s->size() - b->size(); };
+            // Of a base that is known: an unmade one isn't read as a map.
+            auto sizeOf = [&](const std::shared_ptr<const MapStorage>& b) {
+                auto it = unitedMaps_.find(b.get());
+                return it != unitedMaps_.end() ? it->second.count : b->size();
+            };
+            auto away = [&](const std::shared_ptr<const MapStorage>& b) { return sizeOf(b) > size ? sizeOf(b) - size : size - sizeOf(b); };
+            std::shared_ptr<const MapStorage> nearest, biggest;
             for (const auto& b : bases) {
-                if (!b || b == s || b->size() * 2 < s->size() || !k.digest.contains(b.get())) continue;
+                if (!b || b == s || !k.digest.contains(b.get()) || sizeOf(b) * 2 < size) continue;
                 if (!nearest || away(b) <= away(nearest)) nearest = b;
-                if (!biggest || b->size() > biggest->size()) biggest = b;
+                if (!biggest || sizeOf(b) > sizeOf(biggest)) biggest = b;
             }
             for (const auto& b : {nearest, biggest, k.biggest}) {
-                if (!b || b == s || b->size() * 2 < s->size()) continue;
-                if (std::any_of(from.begin(), from.end(), [&](const auto& f) { return f.first == b; })) continue;
-                from.emplace_back(b, k.digest.at(b.get()).first);
+                if (!b || b == s || sizeOf(b) * 2 < size) continue;
+                if (std::any_of(from.begin(), from.end(), [&](const auto& f) { return f.base == b; })) continue;
+                auto it = unitedMaps_.find(b.get());
+                from.push_back(From{b, it != unitedMaps_.end() ? it->second.map : nullptr, k.digest.at(b.get()).first});
             }
         }
+        // Whole only if nothing it adds to makes it smaller: a map that
+        // isn't made is then written from the maps it is of.
         std::string bytes;
-        {
+        std::size_t whole = written.bytes + 1;
+        if (!united) {
             Writer w;
             w.Byte(0);
             Put(w, *s);
             bytes = std::move(w.out);
+            whole = bytes.size();
         }
-        const std::size_t whole = bytes.size();
-        for (const auto& [base, baseDigest] : from) {
-            auto delta = DeltaOf(*s, *base);
+        std::size_t least = whole;
+        for (const auto& f : from) {
+            auto delta = deltaOf(united ? Entries(read) : Entries(s.get(), nullptr), size, Entries(f.base.get(), f.united));
             if (!delta) continue;
             Writer w;
             w.Byte(1);
-            Put(w, baseDigest);
+            Put(w, f.digest);
             Put(w, *delta);
-            if (w.out.size() < bytes.size()) bytes = std::move(w.out);
-            if (bytes.size() * 8 < whole) break;  // good enough
+            if (w.out.size() < least) {
+                bytes = std::move(w.out);
+                least = bytes.size();
+            }
+            if (least * 8 < whole) break;  // good enough
+        }
+        if (bytes.empty()) {
+            Writer w;
+            w.out.reserve(whole);
+            w.Byte(0);
+            PutUnion(w, read);
+            bytes = std::move(w.out);
         }
         store_->WriteBlob(digest, bytes);
     }
     std::lock_guard lock(mu_);
+    // Known as what it is from here on: the store holds it.
+    if (united) unitedMaps_.emplace(s.get(), United{united, size});
     k.digest.emplace(s.get(), std::pair{digest, s});
     auto [it, added] = k.storage.emplace(digest, s);  // holds it: no other storage gets its address
-    if (added && (!k.biggest || s->size() > k.biggest->size())) k.biggest = s;
+    auto sizeOf = [&](const std::shared_ptr<const MapStorage>& b) {
+        auto u = unitedMaps_.find(b.get());
+        return u != unitedMaps_.end() ? u->second.count : b->size();
+    };
+    if (added && (!k.biggest || size > sizeOf(k.biggest))) k.biggest = s;
     return digest;
 }
 
@@ -686,7 +794,13 @@ std::optional<ident::Digest> BlobStore::Keep(const dsl::CowVector<dsl::Value>& l
     return keepList(list.Share(), nullptr, bases);
 }
 std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases) {
-    return keep<MapStorage>(map, bases);
+    return keepMap(map, nullptr, bases);
+}
+std::optional<ident::Digest> BlobStore::Keep(const engine::SharedMap<std::string, std::string>& map,
+                                             const std::vector<std::shared_ptr<const MapStorage>>& bases) {
+    const auto* lazy = map.Kept();
+    if (lazy && lazy->Leaves() && !lazy->Made()) return keepMap(map.Hold(), lazy, bases);
+    return keepMap(map.Share(), nullptr, bases);
 }
 // A list is read as it is kept: follows the bases down to one that is
 // known, or kept whole, as load does, and makes a KeptList of each above
@@ -878,16 +992,23 @@ std::shared_ptr<const KeptMap> BlobStore::loadMap(const ident::Digest& want) {
     ident::Digest d = want;
     for (;;) {
         std::shared_ptr<const MapStorage> held;
+        const engine::LazyMap<std::string, std::string>* heldUnited = nullptr;
         {
             std::lock_guard lock(mu_);
             if (auto it = mapNodes_.find(d); it != mapNodes_.end()) {
                 base = it->second;
                 break;
             }
-            // Kept by this session, as a map.
-            if (auto it = k.storage.find(d); it != k.storage.end()) held = it->second;
+            // Kept by this session, as a map, or as the maps it is of.
+            if (auto it = k.storage.find(d); it != k.storage.end()) {
+                held = it->second;
+                if (auto u = unitedMaps_.find(held.get()); u != unitedMaps_.end()) heldUnited = u->second.map;
+            }
         }
         if (held) {
+            // One that isn't made is a map from here on: a kept map's base
+            // is read as one.
+            if (heldUnited) heldUnited->Make();
             base = add(std::make_shared<KeptMap>(d, std::move(held)));
             break;
         }
@@ -923,6 +1044,16 @@ std::shared_ptr<const KeptMap> BlobStore::loadMap(const ident::Digest& want) {
 
 std::shared_ptr<const MapStorage> BlobStore::Map(const ident::Digest& d) { return KeptMap::Storage(loadMap(d)); }
 engine::SharedMap<std::string, std::string> BlobStore::LazyMap(const ident::Digest& d) {
+    {
+        // One this session kept from the maps it is of is that, unmade.
+        std::lock_guard lock(mu_);
+        if (auto it = maps_.storage.find(d); it != maps_.storage.end()) {
+            if (auto u = unitedMaps_.find(it->second.get()); u != unitedMaps_.end()) {
+                return engine::SharedMap<std::string, std::string>::Lazy(
+                    std::shared_ptr<const engine::LazyMap<std::string, std::string>>(it->second, u->second.map));
+            }
+        }
+    }
     auto node = loadMap(d);
     if (!node) return {};
     // Storage that the session holds as a map is that map.

@@ -209,6 +209,11 @@ public:
     // read before, in this session); nothing for storage below Least.
     std::optional<ident::Digest> Keep(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases);
     std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases);
+    // The same of a map whose storage may be lazy. One that is other maps
+    // (engine::LazyMap::Leaves) is kept as it is read from them and stays
+    // unmade: its storage is then known as that, and may be one of bases
+    // unmade (engine::SharedMap::Hold). Any other lazy map is made.
+    std::optional<ident::Digest> Keep(const engine::SharedMap<std::string, std::string>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases);
     // The same of a list whose storage may be lazy. One in runs
     // (dsl::LazyVector::InRuns) is kept as its runs give it and stays
     // unmade: its storage is then known as that, and may be one of bases
@@ -238,10 +243,8 @@ private:
         std::map<ident::Digest, std::shared_ptr<const T>> storage;   // which holds it
         std::shared_ptr<const T> biggest;                            // of those kept in this session
     };
-    template <class T>
-    Known<T>& known();
-    template <class T>
-    std::optional<ident::Digest> keep(const std::shared_ptr<const T>& s, const std::vector<std::shared_ptr<const T>>& bases);
+    std::optional<ident::Digest> keepMap(const std::shared_ptr<const MapStorage>& s, const engine::LazyMap<std::string, std::string>* united,
+                                         const std::vector<std::shared_ptr<const MapStorage>>& bases);
     std::optional<ident::Digest> keepList(const std::shared_ptr<const ListStorage>& s, const dsl::LazyVector<dsl::Value>* runs,
                                           const std::vector<std::shared_ptr<const ListStorage>>& bases);
     // The list in runs that storage is, if it was kept as one. With mu_.
@@ -255,6 +258,14 @@ private:
     gopp::sync::Mutex bigMu_;  // held while one of Big is kept; before mu_
     Known<ListStorage> lists_;
     Known<MapStorage> maps_;
+    // The storage of maps_ that is a map of other maps, which may not be
+    // made, with the number of its entries: read from those maps, and made
+    // before it is anything's map.
+    struct United {
+        const engine::LazyMap<std::string, std::string>* map = nullptr;
+        std::size_t count = 0;
+    };
+    std::map<const MapStorage*, United> unitedMaps_;
     // The storage of lists_ that is a list in runs, which may not be made:
     // read by its runs, and made before it is anything's vector.
     std::map<const ListStorage*, const dsl::LazyVector<dsl::Value>*> runLists_;
@@ -280,6 +291,14 @@ public:
     std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map) override {
         auto d = store_->Keep(map, maps);
         if (d) maps.push_back(map);
+        return d;
+    }
+    std::optional<ident::Digest> Keep(const engine::SharedMap<std::string, std::string>& map) override {
+        auto d = store_->Keep(map, maps);
+        if (!d) return d;
+        // As the store keeps it: a map of other maps stays unmade.
+        const auto* lazy = map.Kept();
+        maps.push_back(lazy && lazy->Leaves() ? map.Hold() : map.Share());
         return d;
     }
     std::optional<ident::Digest> Keep(const dsl::CowVector<dsl::Value>& list) override {

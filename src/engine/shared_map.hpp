@@ -6,11 +6,17 @@
 #include <array>
 #include <atomic>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <algorithm>
+#include <functional>
 #include <optional>
+#include <string>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace jolt::engine {
 
@@ -49,6 +55,12 @@ public:
     // Whether it has the key, as the made map would say: answered without
     // making the map, by one that can.
     virtual std::optional<bool> Has(const K&) const { return std::nullopt; }
+    // The maps it is, one over another, if that is how it knows its
+    // entries (UnionMap): every entry of the first, then those of each
+    // next whose keys the ones before it don't have. They are made maps,
+    // each once, which the map holds; who reads its entries from them
+    // (UnionCursor) needn't make it. Null for any other map.
+    virtual const std::vector<std::shared_ptr<const std::map<K, V>>>* Leaves() const { return nullptr; }
 
 protected:
     // Puts its entries into the map. Called once.
@@ -94,7 +106,14 @@ public:
     size_type count(const K& k) const { return get().count(k); }
     const V& at(const K& k) const { return get().at(k); }
     size_type size() const { return get().size(); }
-    bool empty() const { return get().empty(); }
+    // A map that is other maps (LazyMap::Leaves), none of them empty,
+    // isn't made for it.
+    bool empty() const {
+        if (const auto* kept = Kept(); kept && !kept->Made()) {
+            if (const auto* leaves = kept->Leaves()) return leaves->empty();
+        }
+        return get().empty();
+    }
     // The map itself, to read.
     const map_type& Map() const { return get(); }
 
@@ -139,6 +158,9 @@ public:
         m.m_ = std::const_pointer_cast<LazyMap<K, V>>(std::move(lazy));
         return m;
     }
+    // The storage as it is, a lazy map not made: for who holds it, or
+    // knows it by its address.
+    std::shared_ptr<const map_type> Hold() const { return m_; }
     // The lazy map it shares, made or not; null if it shares none.
     const LazyMap<K, V>* Kept() const { return m_ && lazy_ ? static_cast<const LazyMap<K, V>*>(m_.get()) : nullptr; }
     // Whether it shares a map at all, made or not.
@@ -180,5 +202,231 @@ private:
     std::shared_ptr<map_type> m_;
     bool lazy_ = false;  // m_ is a LazyMap
 };
+
+// The entries of maps one over another (LazyMap::Leaves), in key order,
+// each key once, from the first of the maps that has it: read from the
+// maps as they are, without a map of them all. The maps must outlive it.
+template <class K, class V>
+class UnionCursor {
+public:
+    using Map = std::map<K, V>;
+    using Entry = typename Map::value_type;
+
+    explicit UnionCursor(const std::vector<std::shared_ptr<const Map>>& maps) {
+        heap_.reserve(maps.size());
+        for (std::size_t k = 0; k < maps.size(); ++k) {
+            if (maps[k] && !maps[k]->empty()) heap_.push_back(At{maps[k]->begin(), maps[k]->end(), k});
+        }
+        std::make_heap(heap_.begin(), heap_.end(), after);
+        take();
+    }
+    // The next entry; null after the last.
+    const Entry* Next() {
+        while (has_) {
+            const Entry* e = &*cur_.it;
+            // The first of its map since the map was taken up may be a key
+            // that a map before it had: not again. The others come after
+            // the last, as a map's keys do.
+            const bool again = first_ && last_ && !(last_->first < e->first);
+            first_ = false;
+            if (++cur_.it == cur_.end) {
+                take();
+            } else if (!alone_ && !(cur_.it->first < heap_.front().it->first)) {
+                heap_.push_back(cur_);
+                std::push_heap(heap_.begin(), heap_.end(), after);
+                take();
+            }
+            if (again) continue;
+            last_ = e;
+            return e;
+        }
+        return nullptr;
+    }
+
+private:
+    struct At {
+        typename Map::const_iterator it, end;
+        std::size_t map = 0;  // its place among the maps
+    };
+    // Whether a's first key comes after b's, or is b's and a is the later
+    // map: the heap's first is the one to read next.
+    static bool after(const At& a, const At& b) {
+        if (b.it->first < a.it->first) return true;
+        if (a.it->first < b.it->first) return false;
+        return a.map > b.map;
+    }
+    // Takes up the map whose first key is the least, the earliest map of
+    // those with that key.
+    void take() {
+        has_ = !heap_.empty();
+        if (!has_) return;
+        std::pop_heap(heap_.begin(), heap_.end(), after);
+        cur_ = heap_.back();
+        heap_.pop_back();
+        first_ = true;
+        // All of it comes before every other map's first key, as the files
+        // of one task come before those of the next: read without a look
+        // at the others.
+        alone_ = heap_.empty() || std::prev(cur_.end)->first < heap_.front().it->first;
+    }
+
+    std::vector<At> heap_;
+    At cur_{};
+    bool has_ = false, first_ = false, alone_ = false;
+    const Entry* last_ = nullptr;
+};
+
+// A map that is other maps, one over another: every entry of the first,
+// then those of each next whose keys the ones before it don't have. The
+// map of where a task instance's dependencies' files are staged is each
+// dependency's own map over the one that dependency passes up (CXX-001):
+// held as that, it is as big as the number of task instances below, not
+// as the number of their files, which every task instance would hold a
+// copy of. It is made into a map only when it is read as one, as a job
+// that runs does; what is kept of it is read from the maps (UnionCursor).
+template <class K, class V>
+class UnionMap final : public LazyMap<K, V> {
+public:
+    using Map = std::map<K, V>;
+
+    // The maps, in order. One that is such a map itself, and not made, is
+    // the maps it is of; any other is made, if it isn't, and held.
+    explicit UnionMap(const std::vector<SharedMap<K, V>>& maps) {
+        std::vector<const Map*> seen;  // sorted
+        auto add = [&](std::shared_ptr<const Map> leaf) {
+            if (!leaf || leaf->empty()) return;
+            auto at = std::lower_bound(seen.begin(), seen.end(), leaf.get(), std::less<const Map*>());
+            if (at != seen.end() && *at == leaf.get()) return;
+            seen.insert(at, leaf.get());
+            leaves_.push_back(std::move(leaf));
+        };
+        for (const auto& m : maps) {
+            if (!m.HasStorage()) continue;
+            const auto* lazy = m.Kept();
+            if (const auto* below = lazy && !lazy->Made() ? lazy->Leaves() : nullptr) {
+                for (const auto& leaf : *below) add(leaf);
+                continue;
+            }
+            add(m.Share());
+        }
+    }
+
+    const std::vector<std::shared_ptr<const Map>>* Leaves() const override { return &leaves_; }
+    // Both look only at the maps whose keys may be about the one asked
+    // for (ranges): a task instance's map holds the files of its own
+    // task, group by group, and the keys of a group come one after
+    // another.
+    std::optional<bool> Has(const K& k) const override {
+        const auto& r = ranges();
+        // Those whose first key isn't after k, from the last of them down
+        // while one of them or of those before it ends at k or later.
+        auto at = std::upper_bound(r.begin(), r.end(), k, [](const K& key, const Range& x) { return key < *x.first; });
+        while (at != r.begin()) {
+            --at;
+            if (*at->lastBefore < k) break;
+            if (!(*at->last < k) && at->leaf->contains(k)) return true;
+        }
+        return false;
+    }
+    bool MayHaveGroup(const K& group) const override {
+        if constexpr (std::is_same_v<K, std::string>) {
+            const std::string first = group + "\n";
+            const auto& r = ranges();
+            // One that starts with a key of the group, or one that starts
+            // before the group and has a key of it further on.
+            auto at = std::lower_bound(r.begin(), r.end(), first, [](const Range& x, const K& key) { return *x.first < key; });
+            if (at != r.end() && at->first->starts_with(first)) return true;
+            while (at != r.begin()) {
+                --at;
+                if (*at->lastBefore < first) break;
+                auto it = at->leaf->lower_bound(first);
+                if (it != at->leaf->end() && it->first.starts_with(first)) return true;
+            }
+            return false;
+        } else {
+            (void)group;
+            return true;
+        }
+    }
+
+protected:
+    void Fill(Map& into) const override {
+        UnionCursor<K, V> entries(leaves_);
+        while (const auto* e = entries.Next()) into.emplace_hint(into.end(), *e);
+    }
+
+private:
+    std::vector<std::shared_ptr<const Map>> leaves_;
+    // The runs of keys of its maps, by their first keys, each with the
+    // greatest last key of it and the runs before it: a key is in none of
+    // the runs from where that one is less than it, on down. A run is a
+    // map's keys of one group, those with the same text before their
+    // first newline (a map of other keys is one run): a map of a task's
+    // files has the workspace's among them, far from the ones its jobs
+    // make, and as one run it would be about nearly every key. Made when
+    // first asked for.
+    struct Range {
+        const Map* leaf = nullptr;
+        const K* first = nullptr;
+        const K* last = nullptr;
+        const K* lastBefore = nullptr;
+    };
+    const std::vector<Range>& ranges() const {
+        if (rangesMade_.load(std::memory_order_acquire)) return ranges_;
+        std::lock_guard lock(rangesMu_);
+        if (rangesMade_.load(std::memory_order_relaxed)) return ranges_;
+        ranges_.reserve(leaves_.size() * 2);
+        for (const auto& leaf : leaves_) {  // none is empty
+            if constexpr (std::is_same_v<K, std::string>) {
+                for (auto it = leaf->begin(); it != leaf->end();) {
+                    // Its group's keys end before the one that has the
+                    // character after a newline where they have the newline.
+                    const auto nl = it->first.find('\n');
+                    auto next = leaf->end();
+                    if (nl != std::string::npos) {
+                        std::string after = it->first.substr(0, nl);
+                        after.push_back(static_cast<char>('\n' + 1));
+                        next = leaf->lower_bound(after);
+                        if (next == it) next = std::next(it);  // never: its own key is before that one
+                    }
+                    ranges_.push_back(Range{leaf.get(), &it->first, &std::prev(next)->first, nullptr});
+                    it = next;
+                }
+            } else {
+                ranges_.push_back(Range{leaf.get(), &leaf->begin()->first, &std::prev(leaf->end())->first, nullptr});
+            }
+        }
+        std::sort(ranges_.begin(), ranges_.end(), [](const Range& a, const Range& b) { return *a.first < *b.first; });
+        const K* last = nullptr;
+        for (auto& r : ranges_) {
+            if (!last || *last < *r.last) last = r.last;
+            r.lastBefore = last;
+        }
+        rangesMade_.store(true, std::memory_order_release);
+        return ranges_;
+    }
+    mutable std::atomic<bool> rangesMade_{false};
+    mutable gopp::sync::Mutex rangesMu_;
+    mutable std::vector<Range> ranges_;
+};
+
+// The maps one over another, as one map: none is no map, one is itself,
+// and more are a UnionMap, which isn't made until it is read as a map.
+template <class K, class V>
+SharedMap<K, V> UnionOf(const std::vector<SharedMap<K, V>>& maps) {
+    const SharedMap<K, V>* only = nullptr;
+    std::size_t held = 0;
+    for (const auto& m : maps) {
+        if (!m.HasStorage()) continue;
+        only = &m;
+        ++held;
+    }
+    if (held == 0) return {};
+    if (held == 1) return *only;  // as it is: a lazy one isn't made
+    auto all = std::make_shared<UnionMap<K, V>>(maps);
+    if (all->Leaves()->empty()) return {};
+    if (all->Leaves()->size() == 1) return SharedMap<K, V>::Sharing(all->Leaves()->front());
+    return SharedMap<K, V>::Lazy(std::move(all));
+}
 
 }  // namespace jolt::engine

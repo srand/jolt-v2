@@ -1423,8 +1423,11 @@ private:
         // staged in their jobs, by StagedKey (CXX-001): its own artifacts'
         // paths, then those it passes up whose keys aren't among them. The
         // latter are usually where its own jobs find its dependencies' files
-        // too, and then share that map (declareJobs).
-        std::map<std::string, std::string> own_origins;
+        // too, and then share that map (declareJobs). A task instance that
+        // requires it holds the two as they are, not their entries
+        // (UnionMap): a key added to own_origins later is added to a map
+        // of its own.
+        SharedMap<std::string, std::string> own_origins;
         SharedMap<std::string, std::string> passed_origins;
         // What own_origins and passed_origins hold, so that a task instance
         // that requires several whose origins hold each other's, as those
@@ -10314,29 +10317,6 @@ private:
         inst.origins_cover = std::move(cover);
     }
 
-    class SortedAdder {
-    public:
-        explicit SortedAdder(std::map<std::string, std::string>& to) : to_(to), pos_(to.begin()) {}
-        void Add(const std::string& k, const std::string& v) {
-            for (int steps = 0; pos_ != to_.end(); ++steps) {
-                const int c = pos_->first.compare(k);
-                if (c == 0) return;
-                if (c > 0) break;
-                if (steps == 8) {
-                    pos_ = to_.lower_bound(k);
-                    if (pos_ != to_.end() && pos_->first == k) return;
-                    break;
-                }
-                ++pos_;
-            }
-            to_.emplace_hint(pos_, k, v);
-        }
-
-    private:
-        std::map<std::string, std::string>& to_;
-        std::map<std::string, std::string>::iterator pos_;
-    };
-
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
     // modules too, like headers (CXX-006), rule.meson's meson (MESON-001),
     // rule.autotools's autotools (AUTOTOOLS-001 rule 10),
@@ -10568,7 +10548,7 @@ private:
             for (const auto& d : deps) {
                 auto tf = programFiles(instances_.at(d).exports, p->second);
                 if (!tf) continue;
-                withLib(*tf, instances_.at(d).exports, instances_.at(d).own_origins);  // DSL-037 rule 11
+                withLib(*tf, instances_.at(d).exports, instances_.at(d).own_origins.Map());  // DSL-037 rule 11
                 programs.emplace(job.id, std::move(*tf));
                 break;
             }
@@ -10629,7 +10609,10 @@ private:
     struct Merged {
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
-        std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
+        // By StagedKey (CXX-001): the maps of the task instances it
+        // requires, one over another (UnionOf), each instance's own before
+        // the one it passes up.
+        std::vector<SharedMap<std::string, std::string>> staged, passedOrigins;
         // The origins (Instance::origins_id) whose keys staged and
         // passedOrigins hold all of, sorted.
         std::vector<std::uint64_t> stagedCover, passedCover;
@@ -10673,10 +10656,9 @@ private:
         if (!parts.rest) return;
         // Without a private dependency, what it passes up is what it
         // stages: the same map, shared below, not a copy. A key m.staged
-        // already, as most are through diamonds, keeps its file, and
+        // has already, as most are through diamonds, keeps its file, and
         // its own files come before those it passes up: its two maps
-        // merged in key order, so that each is added from where the
-        // previous one was rather than searched for.
+        // after those there are, its own first (UnionOf).
         // Not the keys of origins a map holds all of already: adding them
         // again, each of which keeps its file, changes nothing.
         auto covered = [&](const std::vector<std::uint64_t>& cover) {
@@ -10692,29 +10674,18 @@ private:
         const bool passes = anyPrivate && !private_;
         const bool stageIt = !covered(m.stagedCover);
         const bool passIt = passes && !covered(m.passedCover);
-        std::optional<SortedAdder> toStaged, toPassed;
-        if (stageIt) toStaged.emplace(m.staged);
-        if (passIt) toPassed.emplace(m.passedOrigins);
-        auto stage = [&](const std::string& k, const std::string& v) {
-            if (toStaged) toStaged->Add(k, v);
-            if (toPassed) toPassed->Add(k, v);
+        // Its two maps as they are, its own first: neither is read here.
+        auto stage = [&](std::vector<SharedMap<std::string, std::string>>& to) {
+            if (!dep.own_origins.empty()) to.push_back(dep.own_origins);
+            if (dep.passed_origins.HasStorage()) to.push_back(dep.passed_origins);
         };
-        if (stageIt || passIt) {
-            auto a = dep.own_origins.begin(), ae = dep.own_origins.end();
-            auto b = dep.passed_origins.begin(), be = dep.passed_origins.end();
-            while (a != ae || b != be) {
-                const int c = a == ae ? 1 : b == be ? -1 : a->first.compare(b->first);
-                if (c <= 0) {
-                    stage(a->first, a->second);
-                    ++a;
-                    if (c == 0) ++b;
-                } else {
-                    stage(b->first, b->second);
-                    ++b;
-                }
-            }
-            if (stageIt) covers(m.stagedCover);
-            if (passIt) covers(m.passedCover);
+        if (stageIt) {
+            stage(m.staged);
+            covers(m.stagedCover);
+        }
+        if (passIt) {
+            stage(m.passedOrigins);
+            covers(m.passedCover);
         }
         for (const auto& [k, v] : dep.syslibs) {
             if (parts.noArchives) break;
@@ -12564,7 +12535,7 @@ private:
             if (!added) it->second.matched = it->second.matched || cf.matched;
         }
         inst.visible.swap(visible);
-        inst.own_origins.swap(ownOrigins);
+        inst.own_origins = SharedMap<std::string, std::string>(std::move(ownOrigins));
         inst.passed_origins = ev.passed_origins;
         inst.origins_id = ++originsIds_;
         passedCover.push_back(inst.origins_id);  // the newest id: the greatest
@@ -12918,11 +12889,14 @@ private:
         // staged, rather than a copy each; the task instance passes the same
         // map up when it passes everything up (no private dependency adds
         // to it).
-        stagedShared = SharedMap<std::string, std::string>(std::move(staged));
+        // Neither is a map of its own unless something reads it as one: it
+        // is the maps of the task instances below it (UnionOf).
+        stagedShared = UnionOf(staged);
         passedCover = anyPrivate ? std::move(mg.passedCover) : std::move(mg.stagedCover);
-        SharedMap<std::string, std::string> passedShared =
-            !anyPrivate || (passedOrigins.size() == stagedShared.size() && passedOrigins == stagedShared.Map()) ? stagedShared
-                                                                                                                : SharedMap(std::move(passedOrigins));
+        const bool sameMaps = passedOrigins.size() == staged.size() &&
+                              std::equal(passedOrigins.begin(), passedOrigins.end(), staged.begin(),
+                                         [](const auto& a, const auto& b) { return a.SharesWith(b); });
+        SharedMap<std::string, std::string> passedShared = !anyPrivate || sameMaps ? stagedShared : UnionOf(passedOrigins);
         // Its direct dependencies' own artifacts, which its body reads by
         // task name (DSL-009).
         direct = dsl::DirectDeps{};
@@ -13392,7 +13366,10 @@ private:
                 for (std::size_t k = 0; k < entries; ++k) {
                     const Instance* dep = evaluatedDeps[k];
                     if (!dep) continue;
-                    blobs.maps.push_back(dep->passed_origins.Share());
+                    // One that is the maps below it stays that: the store
+                    // reads the one it kept from those.
+                    const auto* lazy = dep->passed_origins.Kept();
+                    blobs.maps.push_back(lazy && lazy->Leaves() ? dep->passed_origins.Hold() : dep->passed_origins.Share());
                     for (const auto& [art, fields] : dep->visible) {
                         for (const auto& [f, v] : fields) {
                             if (v.kind != dsl::Value::Kind::list || v.items.size() < keep::BlobStore::Least) continue;
@@ -13449,7 +13426,7 @@ private:
             }
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
             if (auto* e = std::get_if<std::string>(&tf)) return *e;
-            withLib(std::get<ToolFiles>(tf), instances_.at(inst).exports, instances_.at(inst).own_origins);  // DSL-037 rules 10 to 12
+            withLib(std::get<ToolFiles>(tf), instances_.at(inst).exports, instances_.at(inst).own_origins.Map());  // DSL-037 rules 10 to 12
             tools[t.name] = std::get<ToolFiles>(tf);
             // A Java program's launcher runs with the java toolchain of the
             // tool task's configuration (JAVA-003 rule 6).
