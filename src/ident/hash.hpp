@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -69,5 +70,12 @@ private:
 // String of each, in order. Made once for strings that many encodings
 // cover (Encoder::Encoded).
 std::string EncodedStrings(const std::vector<std::string>& v);
+// The same in pieces, for strings that aren't held as a vector: the start
+// of a list of n strings, then each string, given whole or as the parts
+// it is joined of.
+void AppendEncodedList(std::string& out, std::size_t n);
+void AppendEncodedString(std::string& out, std::initializer_list<std::string_view> parts);
+// What a list of n strings of that many bytes together takes.
+inline std::size_t EncodedStringsSize(std::size_t n, std::size_t bytes) { return 9 + 9 * n + bytes; }
 
 }  // namespace jolt::ident

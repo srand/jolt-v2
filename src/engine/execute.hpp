@@ -1364,23 +1364,59 @@ private:
     std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const std::string& root,
                                                                                                const dsl::Value& srcdir,
                                                                                                const dsl::Value* configured);
+    // A job's candidate headers in its order, as the runs of values they
+    // are: a list in runs (dsl::RunList), as a task's headers and its
+    // dependencies' are, isn't made for it.
+    struct CandidateView {
+        std::vector<std::span<const dsl::Value>> runs;
+        std::vector<std::size_t> ends;  // parallel to runs: the count up to and with each
+        CandidateView() = default;
+        explicit CandidateView(std::span<const dsl::Value> values);
+        explicit CandidateView(const dsl::CowVector<dsl::Value>& list);
+        std::size_t size() const { return ends.empty() ? 0 : ends.back(); }
+        bool empty() const { return size() == 0; }
+        const dsl::Value& operator[](std::size_t k) const;
+        // fn(k, value) of each, in order, until one returns false: whether
+        // none did.
+        template <class F>
+        bool Each(F&& fn) const {
+            std::size_t k = 0;
+            for (const auto& run : runs) {
+                for (const dsl::Value& v : run) {
+                    if (!fn(k++, v)) return false;
+                }
+            }
+            return true;
+        }
+    };
     // The candidate headers of a compile (IDENT-002), as every compile with
     // the same ones shares them, once per build: their keys in include
     // records, sorted, which its base fingerprint covers and include records
     // are matched against, and which of them are checked for each compile.
     // Contents are looked up only for the headers of include records, and
-    // for all of them once the compile runs.
+    // for all of them once the compile runs. The keys are held once, as
+    // the bytes the fingerprint covers, and the candidates themselves
+    // where the job has them: a task with thousands of headers below it
+    // has thousands of compiles' worth of these.
     struct CandidateList {
-        std::shared_ptr<const std::vector<std::string>> sorted;  // keys, sorted
-        std::shared_ptr<const std::string> encoded;              // their ident::EncodedStrings
-        // Parallel to sorted: each key's position in the job's candidates,
-        // the last one's of equal keys.
+        // The keys, sorted, as ident::EncodedStrings gives them.
+        std::shared_ptr<const std::string> encoded;
+        // Parallel to at: where each sorted key's bytes start in encoded.
+        std::vector<std::size_t> starts;
+        // Each sorted key's position in the job's candidates, the last
+        // one's of equal keys.
         std::vector<std::uint32_t> at;
         // In the job's order, the candidates that aren't files of the
         // workspace index's snapshot (generated ones, files outside it),
         // and the first one the snapshot has as unreadable, if any, after
         // which none: the others' contents are known without an error.
         std::vector<std::uint32_t> checked;
+
+        std::size_t size() const { return at.size(); }
+        std::string_view Key(std::size_t sorted) const;
+        // The position in the job's candidates of the one with this key,
+        // the last of them; nothing if none has it.
+        std::optional<std::uint32_t> Find(std::string_view key) const;
     };
     const keep::Store* keptFps_ = nullptr;
     bool checkKeptFps_ = false;
@@ -1534,10 +1570,13 @@ private:
         joinedCandidates_;
     std::shared_ptr<const std::vector<dsl::Value>> joinedCandidates(std::span<const dsl::Value> own,
                                                                     const std::shared_ptr<const std::vector<dsl::Value>>& shared);
-    std::shared_ptr<const CandidateList> candidateList(std::span<const dsl::Value> candidates, const std::string& root,
+    // Of candidates that are the whole of a storage, which may be a list
+    // that isn't made: the list made for that storage; of others, by their
+    // content.
+    std::shared_ptr<const CandidateList> candidateList(const CandidateView& candidates, const std::string& root,
                                                        const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr);
-    std::shared_ptr<const CandidateList> candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root);
-    std::shared_ptr<const CandidateList> makeCandidateList(std::span<const dsl::Value> candidates, const std::string& root);
+    std::shared_ptr<const CandidateList> candidateListByContent(const CandidateView& candidates, const std::string& root);
+    std::shared_ptr<const CandidateList> makeCandidateList(const CandidateView& candidates, const std::string& root);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

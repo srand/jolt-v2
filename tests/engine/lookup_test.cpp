@@ -170,6 +170,61 @@ TEST_F(LookupTest, IDENT002_ARecordMatchesOnlyCandidatesWithTheirContentNow) {
     EXPECT_EQ(r.fingerprint, jolt::ident::CompileFingerprint(*baseB, {y}));
 }
 
+// Candidate headers that are a list in runs, as a task's headers with its
+// dependencies' are (DSL-009): a compile with no kept fingerprint is
+// looked up, with the base fingerprint and the record of a compile that
+// lists the same headers itself, without that list being made.
+TEST_F(LookupTest, IDENT002_ASharedCandidateListInRunsIsntMadeForALookup) {
+    auto path = [](int k) { return jolt::dsl::Value::Path("lib/h" + std::to_string(k) + ".h"); };
+    std::vector<jolt::dsl::Value> first, second;
+    for (int k = 0; k < 100; ++k) first.push_back(path(k));
+    for (int k = 50; k < 200; ++k) second.push_back(path(k));
+    // 0 to 49 of the first, then the second, as KeepLastOf leaves them.
+    std::vector<std::string> headers;
+    for (int k = 0; k < 200; ++k) {
+        headers.push_back("lib/h" + std::to_string(k) + ".h");
+        write(headers.back(), "int h" + std::to_string(k) + "();\n");
+    }
+    auto exec = executor();
+    auto listed = compile("lib/a.cpp", headers);
+    jolt::dsl::CowVector<jolt::dsl::Value> a(first), b(second);
+    jolt::dsl::CowVector<jolt::dsl::Value> merged = jolt::dsl::KeepLastOf({&a, &b});
+    ASSERT_NE(merged.Pieces(), nullptr);
+    ASSERT_TRUE(merged.Pieces()->InRuns());
+    auto shared = compile("lib/a.cpp", {});
+    shared.inputs = jolt::dsl::ValueList({jolt::dsl::Value::Path("lib/a.cpp")}, merged);
+
+    auto base = exec->Run(request(listed, false));
+    ASSERT_FALSE(base.error) << *base.error;
+    ASSERT_TRUE(base.unknown);
+    auto looked = exec->Run(request(shared, false));
+    ASSERT_FALSE(looked.error) << *looked.error;
+    EXPECT_TRUE(looked.unknown);
+    EXPECT_EQ(looked.fingerprint, base.fingerprint);
+    // A record of headers in both runs, the first and the last of the
+    // sorted ones among them, and one of a header that isn't a candidate.
+    const auto h = [](int k) {
+        return jolt::ident::ReadHeader{"lib/h" + std::to_string(k) + ".h", jolt::ident::HashBytes("int h" + std::to_string(k) + "();\n")};
+    };
+    const auto z = jolt::ident::ReadHeader{"lib/z.h", jolt::ident::HashBytes("int z();\n")};
+    const jolt::ident::Digest baseFingerprint = looked.fingerprint;
+    const std::vector<jolt::ident::ReadHeader> record{h(0), h(49), h(50), h(99), h(199)};
+    cache->AddIncludeRecord(jolt::ident::Hex(baseFingerprint), {h(0), z});
+    cache->AddIncludeRecord(jolt::ident::Hex(baseFingerprint), record);
+    looked = exec->Run(request(shared, false));
+    ASSERT_FALSE(looked.error) << *looked.error;
+    EXPECT_FALSE(looked.unknown);
+    EXPECT_EQ(looked.fingerprint, jolt::ident::CompileFingerprint(baseFingerprint, record));
+    EXPECT_EQ(looked.fingerprint, exec->Run(request(listed, false)).fingerprint);
+    EXPECT_FALSE(merged.Pieces()->Made());
+    // Shown (jolt inspect), its candidates are listed in the job's order.
+    auto inspected = exec->Run(request(shared, true));
+    ASSERT_FALSE(inspected.error) << *inspected.error;
+    ASSERT_TRUE(inspected.influences);
+    EXPECT_EQ(inspected.influences->candidate_headers, headers);
+    EXPECT_FALSE(merged.Pieces()->Made());
+}
+
 // A candidate header that can't be read fails every compile that has it,
 // with the same error, the first one in the job's order.
 TEST_F(LookupTest, IDENT002_ACandidateThatCantBeReadFailsTheLookup) {

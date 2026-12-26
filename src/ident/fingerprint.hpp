@@ -252,8 +252,9 @@ struct JobInfluences {
     // are the same: Fingerprint covers these instead, with the same result,
     // when they are set.
     std::shared_ptr<const std::vector<std::string>> sorted_candidate_headers;
-    // With them, if set: their EncodedStrings, made once for those compiles,
-    // which Fingerprint writes instead of encoding them again.
+    // Their EncodedStrings, made once for those compiles, which Fingerprint
+    // writes instead of encoding them again: with them, or in their place,
+    // for who doesn't hold them as strings. Of none, not set.
     std::shared_ptr<const std::string> encoded_candidate_headers;
     // The names of the capabilities its rule grants it, such as "network"
     // (SANDBOX-004), any order.

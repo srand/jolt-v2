@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -200,13 +201,46 @@ TEST(SharedMap, AUnionAnswersForAKeyAsItsMadeMapDoes) {
             for (int f = 0; f < 9; ++f) {
                 const std::string key = group + "\n" + "f" + std::to_string(f);
                 EXPECT_EQ(all.contains(key), made.contains(key)) << round << " " << group << " f" << f;
+                // Its value is the first map's that has the key.
+                const std::string* value = all.Find(key);
+                auto it = made.find(key);
+                ASSERT_EQ(value != nullptr, it != made.end()) << round << " " << group << " f" << f;
+                if (value) {
+                    EXPECT_EQ(*value, it->second) << round << " " << group << " f" << f;
+                }
             }
         }
+        // Gone through, its entries are the made map's, in its order.
+        std::vector<std::pair<std::string, std::string>> walked;
+        for (const auto& [key, value] : all.Each()) walked.emplace_back(key, value);
+        EXPECT_EQ(walked, (std::vector<std::pair<std::string, std::string>>(made.begin(), made.end()))) << round;
+        EXPECT_EQ(all.Find("g1"), nullptr);
         EXPECT_FALSE(all.MayHaveGroup("g"));
         EXPECT_FALSE(all.contains("g1"));
         EXPECT_FALSE(all.contains(""));
         EXPECT_FALSE(all.contains("z"));
         EXPECT_FALSE(all.Kept()->Made()) << round;
         EXPECT_EQ(all.Map(), made) << round;
+        // A made one answers the same.
+        std::size_t count = 0;
+        for (const auto& [key, value] : all.Each()) {
+            ASSERT_NE(all.Find(key), nullptr);
+            EXPECT_EQ(*all.Find(key), value);
+            EXPECT_EQ(all.at(key), value);
+            ++count;
+        }
+        EXPECT_EQ(count, made.size());
     }
+    // A map that isn't a union, and none at all.
+    Staged plain(files("a", 3));
+    ASSERT_NE(plain.Find("a\ninclude/h1.h"), nullptr);
+    EXPECT_EQ(*plain.Find("a\ninclude/h1.h"), "a/h1");
+    EXPECT_EQ(plain.Find("a\ninclude/h3.h"), nullptr);
+    std::size_t count = 0;
+    for (const auto& entry : plain.Each()) count += entry.first.size() > 0;
+    EXPECT_EQ(count, 3u);
+    Staged none;
+    EXPECT_EQ(none.Find("x"), nullptr);
+    for (const auto& entry : none.Each()) ADD_FAILURE() << entry.first;
+    EXPECT_THROW(plain.at("missing"), std::out_of_range);
 }

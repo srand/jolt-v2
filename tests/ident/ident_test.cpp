@@ -928,6 +928,23 @@ TEST(IDENT002, SortedSharedCandidateHeadersGiveTheSameBaseFingerprint) {
     JobInfluences encoded = shared;
     encoded.encoded_candidate_headers = std::make_shared<const std::string>(EncodedStrings(*sorted));
     EXPECT_EQ(Hex(Fingerprint(encoded)), Hex(Fingerprint(listed)));
+    // With their encoding alone, made of each string in parts, the same
+    // again.
+    JobInfluences alone = listed;
+    alone.candidate_headers.clear();
+    std::string pieces;
+    AppendEncodedList(pieces, sorted->size());
+    for (const auto& h : *sorted) {
+        const auto colon = h.find(':');
+        if (colon == std::string::npos) AppendEncodedString(pieces, {h});
+        else AppendEncodedString(pieces, {std::string_view(h).substr(0, colon), ":", std::string_view(h).substr(colon + 1)});
+    }
+    EXPECT_EQ(pieces, EncodedStrings(*sorted));
+    std::size_t bytes = 0;
+    for (const auto& h : *sorted) bytes += h.size();
+    EXPECT_EQ(pieces.size(), EncodedStringsSize(sorted->size(), bytes));
+    alone.encoded_candidate_headers = std::make_shared<const std::string>(std::move(pieces));
+    EXPECT_EQ(Hex(Fingerprint(alone)), Hex(Fingerprint(listed)));
     // None, shared or not, is no candidate_headers field at all.
     JobInfluences none = listed;
     none.candidate_headers.clear();

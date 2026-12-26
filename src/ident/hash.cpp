@@ -166,6 +166,21 @@ std::string EncodedStrings(const std::vector<std::string>& v) {
     return out;
 }
 
+void AppendEncodedList(std::string& out, std::size_t n) {
+    char buf[9];
+    tagBytes(buf, 'l', n);
+    out.append(buf, sizeof(buf));
+}
+
+void AppendEncodedString(std::string& out, std::initializer_list<std::string_view> parts) {
+    std::size_t n = 0;
+    for (std::string_view part : parts) n += part.size();
+    char buf[9];
+    tagBytes(buf, 's', n);
+    out.append(buf, sizeof(buf));
+    for (std::string_view part : parts) out += part;
+}
+
 void Encoder::String(std::string_view s) {
     tag('s', s.size());
     h_.Update(s);

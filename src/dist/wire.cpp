@@ -420,7 +420,7 @@ Execution ExecutionOf(const engine::RunRequest& in) {
     e.syslibs = req.syslibs;
     e.syslib_modules = req.syslib_modules;
     // The workspace files of dependency artifacts staged by name (CXX-001).
-    for (const auto& [key, at] : req.staged) {
+    for (const auto& [key, at] : req.staged.Each()) {
         if (key.starts_with(engine::StagedKey("", ""))) e.staged_by_name.push_back(StagedByName{key.substr(1), at});
     }
 

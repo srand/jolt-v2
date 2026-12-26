@@ -3174,7 +3174,7 @@ std::string missingPath(const RunRequest& req, const std::string& producer, cons
         }
         return out;
     };
-    for (const auto& [key, where] : req.staged) {
+    for (const auto& [key, where] : req.staged.Each()) {
         if (!key.starts_with(producer + "\n")) continue;
         std::string at = key.substr(producer.size() + 1);
         if (at != text && !(at.ends_with("/") && text.starts_with(at)) && !text.starts_with(at + "/")) continue;
@@ -3200,8 +3200,7 @@ std::optional<std::string> stagedByName(const RunRequest& req, const ToolFiles& 
     const dsl::Value* prog = tf.program ? &*tf.program : tf.programs.empty() ? nullptr : &tf.programs.begin()->second;
     if (!prog || tf.files.empty()) return std::nullopt;
     auto whereOf = [&](const dsl::Value& v) -> const std::string* {
-        auto it = req.staged.find(StagedKey(v.producer, v.text));
-        return it == req.staged.end() ? nullptr : &it->second;
+        return req.staged.Find(StagedKey(v.producer, v.text));
     };
     const std::string* w = whereOf(*prog);
     if (!w || !w->ends_with("/" + prog->text)) return std::nullopt;
@@ -3237,7 +3236,7 @@ std::optional<dsl::Value> stagedValue(const RunRequest& req, const std::string& 
     const std::string rel = p.substr(deps.size());
     const std::pair<const std::string, std::string>* best = nullptr;
     std::size_t bestSize = 0;
-    for (const auto& entry : req.staged) {
+    for (const auto& entry : req.staged.Each()) {
         std::string where = entry.second;
         while (where.ends_with("/")) where.pop_back();
         if (where.empty() || (rel != where && !rel.starts_with(where + "/"))) continue;
@@ -3262,10 +3261,10 @@ std::optional<dsl::Value> stagedValue(const RunRequest& req, const std::string& 
 // Where a rule.ninja job sees a file of a dependency's artifact staged,
 // relative to /jolt/deps: the inverse of stagedValue.
 std::optional<std::string> stagedWhere(const RunRequest& req, const dsl::Value& v) {
-    if (auto it = req.staged.find(StagedKey(v.producer, v.text)); it != req.staged.end()) return it->second;
+    if (const std::string* it = req.staged.Find(StagedKey(v.producer, v.text))) return *it;
     std::optional<std::string> found;
     std::size_t foundSize = 0;
-    for (const auto& [key, where] : req.staged) {
+    for (const auto& [key, where] : req.staged.Each()) {
         const auto nl = key.find('\n');
         if (nl == std::string::npos || key.compare(0, nl, v.producer) != 0 || nl != v.producer.size()) continue;
         std::string text = key.substr(nl + 1);
@@ -3316,9 +3315,9 @@ RunResult Executor::runImport(const RunRequest& req) {
     std::vector<std::string> depRoots;
     if (auto pp = job.fields.find("prefix_path"); pp != job.fields.end()) {
         for (const auto& v : pp->second.items) {
-            auto st = req.staged.find(StagedKey(v.producer, v.text));
-            if (st == req.staged.end()) continue;
-            std::string root = normal(slash(native::DepsDir, st->second));
+            const std::string* st = req.staged.Find(StagedKey(v.producer, v.text));
+            if (!st) continue;
+            std::string root = normal(slash(native::DepsDir, *st));
             while (root.size() > 1 && root.ends_with("/")) root.pop_back();
             depRoots.push_back(root);
         }
@@ -3478,7 +3477,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     // generate a build file see them: a path below one is a file of that
     // artifact (NINJA-001 rule 6).
     std::vector<std::string> depRoots;
-    for (const auto& [key, where] : req.staged) {
+    for (const auto& [key, where] : req.staged.Each()) {
         std::string at = normal(slash(native::DepsDir, where));
         while (at.size() > 1 && at.ends_with("/")) at.pop_back();
         depRoots.push_back(std::move(at));
@@ -6643,11 +6642,51 @@ std::shared_ptr<const std::vector<dsl::Value>> Executor::joinedCandidates(std::s
     return joinedCandidates_.emplace(key, std::pair(shared, std::shared_ptr<const std::vector<dsl::Value>>(std::move(joined)))).first->second.second;
 }
 
-std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span<const dsl::Value> candidates, const std::string& root,
+Executor::CandidateView::CandidateView(std::span<const dsl::Value> values) {
+    if (values.empty()) return;
+    runs.push_back(values);
+    ends.push_back(values.size());
+}
+
+Executor::CandidateView::CandidateView(const dsl::CowVector<dsl::Value>& list) {
+    std::size_t n = 0;
+    dsl::ForEachRun(list, [&](std::span<const dsl::Value> run) {
+        if (run.empty()) return;
+        n += run.size();
+        runs.push_back(run);
+        ends.push_back(n);
+    });
+}
+
+const dsl::Value& Executor::CandidateView::operator[](std::size_t k) const {
+    if (runs.size() == 1) return runs[0][k];
+    const std::size_t r = static_cast<std::size_t>(std::upper_bound(ends.begin(), ends.end(), k) - ends.begin());
+    return runs[r][k - (r == 0 ? 0 : ends[r - 1])];
+}
+
+std::string_view Executor::CandidateList::Key(std::size_t sorted) const {
+    // Each key follows its tag of 9 bytes (ident::EncodedStrings).
+    const std::size_t from = starts[sorted];
+    const std::size_t to = sorted + 1 < starts.size() ? starts[sorted + 1] - 9 : encoded->size();
+    return std::string_view(*encoded).substr(from, to - from);
+}
+
+std::optional<std::uint32_t> Executor::CandidateList::Find(std::string_view key) const {
+    std::size_t lo = 0, hi = at.size();  // the first sorted key after it
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (key < Key(mid)) hi = mid;
+        else lo = mid + 1;
+    }
+    if (lo == 0 || Key(lo - 1) != key) return std::nullopt;
+    return at[lo - 1];
+}
+
+std::shared_ptr<const Executor::CandidateList> Executor::candidateList(const CandidateView& candidates, const std::string& root,
                                                                       const std::shared_ptr<const std::vector<dsl::Value>>& storage) {
     // The candidates are the whole of a shared, immutable storage: the list
     // made for it before, if any.
-    const bool whole = storage && storage->data() == candidates.data() && storage->size() == candidates.size();
+    const bool whole = storage != nullptr;
     if (whole) {
         std::lock_guard lock(candidateListsMu_);
         if (auto it = candidateListsByStorage_.find({storage.get(), root}); it != candidateListsByStorage_.end()) return it->second.second;
@@ -7030,17 +7069,18 @@ std::optional<ident::Digest> Executor::ArtifactContent(const ident::Digest& fing
     return entry->content;
 }
 
-std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root) {
+std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(const CandidateView& candidates, const std::string& root) {
     // By the candidates' producers and paths, and the root their paths are
     // relative to.
     ident::Hasher h;
     ident::Encoder e(h);
     e.String(root);
     e.List(candidates.size());
-    for (const auto& c : candidates) {
+    candidates.Each([&](std::size_t, const dsl::Value& c) {
         e.String(c.producer);
         e.String(c.text);
-    }
+        return true;
+    });
     const ident::Digest id = h.Final();
     {
         std::lock_guard lock(candidateListsMu_);
@@ -7051,22 +7091,43 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(
     return candidateLists_.emplace(id, std::move(list)).first->second;
 }
 
-std::shared_ptr<const Executor::CandidateList> Executor::makeCandidateList(std::span<const dsl::Value> candidates, const std::string& root) {
+std::shared_ptr<const Executor::CandidateList> Executor::makeCandidateList(const CandidateView& candidates, const std::string& root) {
     auto list = std::make_shared<CandidateList>();
-    std::vector<std::string> keys;
-    keys.reserve(candidates.size());
-    for (const auto& c : candidates) keys.push_back(c.producer.empty() ? c.text : c.producer + ":" + c.text);
-    std::vector<std::uint32_t> order(candidates.size());
+    // A candidate's key in include records: a workspace file's path, a
+    // generated one's producer, a colon and its path. Sorted as those
+    // strings sort, without making them.
+    std::vector<const dsl::Value*> values;
+    values.reserve(candidates.size());
+    std::size_t bytes = 0;
+    candidates.Each([&](std::size_t, const dsl::Value& c) {
+        values.push_back(&c);
+        bytes += c.text.size() + (c.producer.empty() ? 0 : c.producer.size() + 1);
+        return true;
+    });
+    auto before = [&](std::uint32_t a, std::uint32_t b) {
+        const dsl::Value& x = *values[a];
+        const dsl::Value& y = *values[b];
+        if (x.producer.empty() && y.producer.empty()) return x.text < y.text;
+        auto key = [](const dsl::Value& v) { return v.producer.empty() ? v.text : v.producer + ":" + v.text; };
+        return key(x) < key(y);
+    };
+    std::vector<std::uint32_t> order(values.size());
     std::iota(order.begin(), order.end(), 0u);
-    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return keys[a] < keys[b]; });
-    auto sorted = std::make_shared<std::vector<std::string>>();
-    sorted->reserve(order.size());
-    for (std::uint32_t k : order) sorted->push_back(std::move(keys[k]));
-    list->encoded = std::make_shared<const std::string>(ident::EncodedStrings(*sorted));
-    list->sorted = std::move(sorted);
+    std::stable_sort(order.begin(), order.end(), before);
+    std::string encoded;
+    encoded.reserve(ident::EncodedStringsSize(values.size(), bytes));
+    ident::AppendEncodedList(encoded, values.size());
+    list->starts.reserve(order.size());
+    for (std::uint32_t k : order) {
+        const dsl::Value& c = *values[k];
+        list->starts.push_back(encoded.size() + 9);
+        if (c.producer.empty()) ident::AppendEncodedString(encoded, {c.text});
+        else ident::AppendEncodedString(encoded, {c.producer, ":", c.text});
+    }
+    list->encoded = std::make_shared<const std::string>(std::move(encoded));
     list->at = std::move(order);
-    for (std::uint32_t k = 0; k < candidates.size(); ++k) {
-        const dsl::Value& c = candidates[k];
+    for (std::uint32_t k = 0; k < values.size(); ++k) {
+        const dsl::Value& c = *values[k];
         if (!c.producer.empty()) {
             list->checked.push_back(k);
             continue;
@@ -7147,7 +7208,7 @@ std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& in) {
     if (req.task_toolchain) relocateEnv(req.task_toolchain->env);
     // Workspace files of dependencies' artifacts are staged by their paths.
     std::map<std::string, std::string> staged;
-    for (const auto& [key, at] : in.staged) {
+    for (const auto& [key, at] : in.staged.Each()) {
         auto nl = key.find('\n');
         std::string producer = key.substr(0, nl);
         std::string text = nl == std::string::npos ? std::string() : key.substr(nl + 1);
@@ -7180,13 +7241,18 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
     }
     // The compile's own candidates before the shared list, as run joins
     // them: one storage for the compiles with the same ones.
-    const std::shared_ptr<const std::vector<dsl::Value>> shared = tail.Share();
-    const std::shared_ptr<const std::vector<dsl::Value>> list = whole ? shared : joinedCandidates(job.inputs.Head().subspan(1), shared);
+    // A shared list that is the whole of them isn't made for their list
+    // either.
+    if (whole) {
+        (void)candidateList(CandidateView(tail), root_, tail.Hold());
+        return;
+    }
+    const std::shared_ptr<const std::vector<dsl::Value>> list = joinedCandidates(job.inputs.Head().subspan(1), tail.Share());
     if (keptFps_) {
         (void)candidateContent(dsl::CowVector<dsl::Value>(list), root_, nullptr);
         return;
     }
-    (void)candidateList(*list, root_, list);
+    (void)candidateList(CandidateView(std::span<const dsl::Value>(*list)), root_, list);
 }
 
 namespace {
@@ -7207,7 +7273,7 @@ public:
             if (it != c_.producers.end()) hexDirs_.emplace(hex, it->second);
             filesDirs_.emplace(normal(cache.FilesDir(hex)), hex);
         }
-        for (const auto& [key, where] : req.staged) {
+        for (const auto& [key, where] : req.staged.Each()) {
             auto nl = key.find('\n');
             if (nl == std::string::npos) continue;
             std::string w = where;
@@ -7554,8 +7620,8 @@ CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, cons
         std::string src;
         if (in.producer.empty()) {
             src = slash(root, in.text);
-        } else if (auto it = req.staged.find(StagedKey(in.producer, in.text)); it != req.staged.end()) {
-            src = paths.Map(normal(slash(slash(stage, "deps"), it->second)));
+        } else if (const std::string* it = req.staged.Find(StagedKey(in.producer, in.text))) {
+            src = paths.Map(normal(slash(slash(stage, "deps"), *it)));
         } else {
             src = paths.Map(normal(slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(in.producer))), in.text)));
         }
@@ -9195,7 +9261,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The job's candidate headers, by their paths (IDENT-002), as the
     // compiles with the same ones share them; and the contents of the
     // generated ones, by position.
-    std::span<const dsl::Value> candidateValues;
+    CandidateView candidateValues;
     std::shared_ptr<const CandidateList> candidateKeys;
     std::map<std::uint32_t, ident::Digest> generatedNow;
     // Checks them, in order: false if the job's fingerprint can't be
@@ -9213,11 +9279,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::span<const dsl::Value> laterValues;
     std::optional<dsl::CowVector<dsl::Value>> laterList;
     // The storage of the candidates read as values: candidateValues is
-    // its span.
+    // its runs.
     std::shared_ptr<const std::vector<dsl::Value>> candidateStorage;
     // Of a list that is the whole of a storage, or of values: a list that
     // is kept as what it adds to another is made only when its values are
-    // read, which they aren't while a fingerprint is kept under its key.
+    // read, which they aren't while a fingerprint is kept under its key;
+    // a list in runs, as a task's headers with its dependencies' are, is
+    // never made for it.
     auto addCandidates = [&](std::span<const dsl::Value> values, const dsl::CowVector<dsl::Value>* list = nullptr, bool now = false) -> bool {
         const char* what = depfileJob ? "candidate" : "header";
         if (keepsFingerprint && !now) {
@@ -9234,15 +9302,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (trace && !now) trace->Unsupported("candidate headers that one hash doesn't count");
         std::shared_ptr<const std::vector<dsl::Value>> storage;
         if (list) {
-            storage = list->Share();
+            storage = list->Hold();
             candidateStorage = storage;
-            values = storage ? std::span<const dsl::Value>(*storage) : std::span<const dsl::Value>();
+            candidateValues = CandidateView(*list);
+        } else {
+            candidateValues = CandidateView(values);
         }
-        candidateValues = values;
-        candidateKeys = candidateList(values, root, storage);
+        candidateKeys = candidateList(candidateValues, root, storage);
         for (std::uint32_t k : candidateKeys->checked) {
             if (lookupAbandoned()) return false;
-            const dsl::Value& in = values[k];
+            const dsl::Value& in = candidateValues[k];
             // A version reads no producer's artifact (SBOM-001 rule 4).
             if (req.version && !in.producer.empty()) continue;
             if (in.producer.empty()) {
@@ -9279,9 +9348,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // them where its influences are shown or sent (ENGINE-009,
         // DIST-001), otherwise sorted once for every compile that has them.
         if (req.inspect || req.describe) {
-            for (const auto& in : values) inf.candidate_headers.push_back(in.producer.empty() ? in.text : in.producer + ":" + in.text);
-        } else if (!values.empty()) {
-            inf.sorted_candidate_headers = candidateKeys->sorted;
+            candidateValues.Each([&](std::size_t, const dsl::Value& in) {
+                inf.candidate_headers.push_back(in.producer.empty() ? in.text : in.producer + ":" + in.text);
+                return true;
+            });
+        } else if (!candidateValues.empty()) {
             inf.encoded_candidate_headers = candidateKeys->encoded;
         }
         return true;
@@ -9995,14 +10066,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // content, a generated one by its producer's fingerprint and path.
     if (req.version && compile && !candidateValues.empty()) {
         std::vector<ident::ReadHeader> all;
-        for (const auto& in : candidateValues) {
+        candidateValues.Each([&](std::size_t, const dsl::Value& in) {
             if (in.producer.empty()) {
                 auto h = index_.Hash(slash(root, in.text));
                 all.push_back(ident::ReadHeader{in.text, h ? *h : ident::Digest{}});
             } else {
                 all.push_back(ident::ReadHeader{in.producer + ":" + in.text, ident::HashBytes(ident::Hex(req.producers.at(in.producer)) + ":" + in.text)});
             }
-        }
+            return true;
+        });
         res.fingerprint = ident::CompileFingerprint(base, std::move(all));
     }
     // A job sent to the cluster is described by its influences and, for a
@@ -10046,10 +10118,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return index_.Hash(std::get<std::string>(it->second));
         }
         if (!candidateKeys) return std::nullopt;
-        const auto& keys = *candidateKeys->sorted;
-        auto it = std::upper_bound(keys.begin(), keys.end(), key);
-        if (it == keys.begin() || *std::prev(it) != key) return std::nullopt;
-        const std::uint32_t k = candidateKeys->at[static_cast<std::size_t>(std::prev(it) - keys.begin())];
+        const auto at = candidateKeys->Find(key);
+        if (!at) return std::nullopt;
+        const std::uint32_t k = *at;
         const dsl::Value& in = candidateValues[k];
         if (!in.producer.empty()) return generatedNow.at(k);
         return index_.Hash(slash(root, in.text));
@@ -10266,8 +10337,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // none of them (ENGINE-005). Thousands of compiles may wait at once,
     // each with thousands of candidate headers.
     const StagingJob stagingJob;
-    for (std::uint32_t k = 0; k < candidateValues.size(); ++k) {
-        const dsl::Value& in = candidateValues[k];
+    candidates.reserve(candidateValues.size());
+    const bool candidatesRead = candidateValues.Each([&](std::size_t k, const dsl::Value& in) {
         Candidate c;
         c.value = &in;
         if (in.producer.empty()) {
@@ -10276,16 +10347,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!h) {
                 res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, depfileJob ? "candidate" : "header",
                                         in.text);
-                return res;
+                return false;
             }
             c.hash = *h;
             candidateFiles.push_back(slash(root, in.text));
         } else {
             c.key = in.producer + ":" + in.text;
-            c.hash = generatedNow.at(k);
+            c.hash = generatedNow.at(static_cast<std::uint32_t>(k));
         }
         candidates.push_back(std::move(c));
-    }
+        return true;
+    });
+    if (!candidatesRead) return res;
 
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp", "home", "deps", "tools", "scratch"});
@@ -10723,8 +10796,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& d : deps) {
                 if (in.producer != d.producer || !in.text.starts_with(d.text)) continue;
                 const std::string hex = ident::Hex(req.producers.at(d.producer));
-                auto st = req.staged.find(StagedKey(d.producer, d.text));
-                std::string root = st != req.staged.end() ? slash(slash(stage, "deps"), st->second) : slash(slash(slash(stage, "deps"), hex), d.text);
+                const std::string* st = req.staged.Find(StagedKey(d.producer, d.text));
+                std::string root = st ? slash(slash(stage, "deps"), *st) : slash(slash(slash(stage, "deps"), hex), d.text);
                 std::string to = slash(root, in.text.substr(d.text.size()));
                 bool file = false;
                 if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
@@ -10879,7 +10952,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     static const std::map<std::string, std::string> noNames;
     std::shared_ptr<const std::map<std::string, std::string>> namesMade;
     if (ViewsDependencies() && !req.staged.empty()) {
-        const auto stagedMap = req.staged.Share();
+        const auto stagedMap = req.staged.Hold();  // as it is: one that is other maps isn't made
         std::shared_ptr<StagedNames> entry;
         {
             std::lock_guard lock(stagedNamesMu_);
@@ -10892,7 +10965,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (!entry->by_name || entry->staged.lock() != stagedMap) {
             std::map<std::string, std::string> names;
             std::vector<std::string_view> workspaceFiles;  // where the workspace files of artifacts are staged
-            for (const auto& [key, where] : req.staged) {
+            for (const auto& [key, where] : req.staged.Each()) {
                 auto nl = key.find('\n');
                 if (nl == std::string::npos) continue;
                 if (nl == 0) {
@@ -10940,7 +11013,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const std::string wsPrefix = root.ends_with('/') ? root : root + "/";
         // Which directories, found once for the jobs that share the plan
         // and the map of what is staged where, as a task's compiles do.
-        const auto stagedMap = req.staged.Share();
+        const auto stagedMap = req.staged.Hold();  // as it is: one that is other maps isn't made
         std::shared_ptr<WholeStagedEntry> entry;
         {
             std::lock_guard lock(wholeStagedMu_);
@@ -10957,31 +11030,30 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!entry->made || entry->plan.lock() != whole || entry->staged.lock() != stagedMap) {
                 auto made = std::make_shared<WholeStaged>();
                 std::vector<std::string_view> places;  // where anything is staged, sorted
-                places.reserve(req.staged.size());
-                for (const auto& [key, where] : req.staged) places.push_back(where);
+                for (const auto& [key, where] : req.staged.Each()) places.push_back(where);
                 std::sort(places.begin(), places.end());
                 // By a path as the recipe's values name it: whole, or from
                 // the workspace root (on a worker, Relocate).
-                auto stagedAt = [&](const std::string& path, bool relative) {
-                    if (!relative) return req.staged.find(StagedKey({}, path));
-                    return path.starts_with(wsPrefix) ? req.staged.find(StagedKey({}, path.substr(wsPrefix.size()))) : req.staged.end();
+                auto stagedAt = [&](const std::string& path, bool relative) -> const std::string* {
+                    if (!relative) return req.staged.Find(StagedKey({}, path));
+                    return path.starts_with(wsPrefix) ? req.staged.Find(StagedKey({}, path.substr(wsPrefix.size()))) : nullptr;
                 };
                 for (std::uint32_t k = 0; k < whole->dirs.size(); ++k) {
                     const auto& d = whole->dirs[k];
                     if (d.files.empty()) continue;
-                    const bool relative = stagedAt(wsFiles[d.files.front()], false) == req.staged.end();
+                    const bool relative = stagedAt(wsFiles[d.files.front()], false) == nullptr;
                     std::string at;
                     bool ok = true;
                     for (std::uint32_t i : d.files) {
                         const std::string& f = wsFiles[i];
-                        const auto it = stagedAt(f, relative);
-                        if (it == req.staged.end()) {
+                        const std::string* it = stagedAt(f, relative);
+                        if (!it) {
                             ok = false;
                             break;
                         }
                         // "/<its path in the directory>"
                         const std::string_view rel = std::string_view(f).substr(d.path.size());
-                        const std::string& where = it->second;
+                        const std::string& where = *it;
                         if (where.size() <= rel.size() || !where.ends_with(rel)) {
                             ok = false;
                             break;
@@ -11000,8 +11072,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     // At it, only the directory itself, as an artifact's
                     // include path is: what the view is.
                     if (const auto same = std::equal_range(places.begin(), places.end(), std::string_view(at)); same.first != same.second) {
-                        const auto self = stagedAt(d.path, relative);
-                        if (same.second - same.first != 1 || self == req.staged.end() || self->second != at) continue;
+                        const std::string* self = stagedAt(d.path, relative);
+                        if (same.second - same.first != 1 || !self || *self != at) continue;
                     }
                     if (std::any_of(byName.begin(), byName.end(),
                                     [&](const auto& n) { return !n.second.empty() && (at == n.first || at.starts_with(n.first + "/")); })) {
@@ -11038,9 +11110,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             while (named.size() > 1 && named.ends_with('/')) named.remove_suffix(1);
             if (wsViewed.contains(named)) return std::nullopt;
         }
-        auto it = req.staged.find(StagedKey(producer, text));
-        if (it == req.staged.end()) return std::nullopt;
-        std::string to = slash(slash(stage, "deps"), it->second);
+        const std::string* it = req.staged.Find(StagedKey(producer, text));
+        if (!it) return std::nullopt;
+        std::string to = slash(slash(stage, "deps"), *it);
         if (exists(to)) return std::nullopt;
         if (const auto* kept = afterFailure(producer)) {
             // A path it doesn't get is absent (ENGINE-018 rule 5).
@@ -11059,7 +11131,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (!producer.empty()) {
             const std::string hex = ident::Hex(req.producers.at(producer));
             if (!artifactHas(cache_, hex, text)) return missingPath(req, producer, text);
-            if (auto dir = nameDir(it->second, text)) {
+            if (auto dir = nameDir(*it, text)) {
                 auto b = byName.find(*dir);
                 if (b != byName.end() && b->second == producer) {
                     if (viewed(slash(slash(stage, "deps"), *dir))) return std::nullopt;
@@ -11072,8 +11144,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             // The files its job added beside it when it finished, such as
             // the file a shared library's soname names, which the linker
             // looks for beside it (AUTOTOOLS-001 rule 9).
-            if (!it->second.ends_with(text)) return std::nullopt;
-            const std::string dirOf = it->second.substr(0, it->second.size() - text.size());
+            if (!it->ends_with(text)) return std::nullopt;
+            const std::string dirOf = it->substr(0, it->size() - text.size());
             for (const auto& a : AddedWith(cache_, hex, text)) {
                 const std::string at = slash(slash(stage, "deps"), dirOf + a);
                 if (exists(at) || viewed(at)) continue;
@@ -11137,8 +11209,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         const std::string project = cmake::native::ProjectFileOf(job.kind);
-        auto st = req.staged.find(StagedKey(src.producer, src.text));
-        std::string dir = st != req.staged.end() ? slash(slash(stage, "deps"), st->second)
+        const std::string* st = req.staged.Find(StagedKey(src.producer, src.text));
+        std::string dir = st ? slash(slash(stage, "deps"), *st)
                                                  : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(src.producer))), src.text);
         if (!isRegular(onHost(slash(dir, project)))) {
             // The producer's task instance: its job ids are <instance>/<rule>#<n>.
@@ -11355,7 +11427,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (pt) {
         pythonExe = pt->exe;
         auto staged = [&](const dsl::Value& v) {
-            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+            if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
             return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
         };
         if (auto it = job.fields.find(python::EnvField); it != job.fields.end() && !it->second.producer.empty()) pythonExe = staged(it->second);
@@ -11371,7 +11443,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::string perlExe, perlLib, perlArtifact;
     if (plt) {
         auto staged = [&](const dsl::Value& v) {
-            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+            if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
             return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
         };
         perlExe = plt->exe;
@@ -11500,8 +11572,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // version is the toolchain's, and the targeting pack and the shared
         // runtime of its target framework (rule 2).
         const dsl::Value& v = *dotnetTaskRoot;
-        auto st = req.staged.find(StagedKey(v.producer, v.text));
-        const std::string root = st != req.staged.end() ? slash(slash(stage, "deps"), st->second)
+        const std::string* st = req.staged.Find(StagedKey(v.producer, v.text));
+        const std::string root = st ? slash(slash(stage, "deps"), *st)
                                                         : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
         auto fieldText = [&](const char* name) {
             auto it = job.fields.find(name);
@@ -11581,7 +11653,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         if (auto it = job.fields.find(dotnet::PackagesField); it != job.fields.end() && !it->second.producer.empty()) {
             const dsl::Value& v = it->second;
-            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) dotnetPackages = slash(slash(stage, "deps"), st->second);
+            if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) dotnetPackages = slash(slash(stage, "deps"), *st);
             else dotnetPackages = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
         }
     }
@@ -11593,7 +11665,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::string javaHome, javaJars;
     if (javaJob || toolJava) {
         auto staged = [&](const dsl::Value& v) {
-            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+            if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
             return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
         };
         if (jdk && jdkTask) {
@@ -11640,7 +11712,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (nodeJob && nt) {
         if (nodeTask) {
             auto staged = [&](const dsl::Value& v) {
-                if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+                if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
                 return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
             };
             nodeExe = staged(job.fields.at(node::TaskNodeField));
@@ -11795,9 +11867,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::string dirs;
         if (auto it = job.fields.find("dependencies"); edge && it != job.fields.end()) {
             for (const auto& d : it->second.items) {
-                auto st = req.staged.find(StagedKey(d.producer, d.text));
-                if (st == req.staged.end()) continue;
-                std::string prefix = slash(cmake::native::DepsDir, st->second);
+                const std::string* st = req.staged.Find(StagedKey(d.producer, d.text));
+                if (!st) continue;
+                std::string prefix = slash(cmake::native::DepsDir, *st);
                 for (const char* sub : {"lib/pkgconfig", "share/pkgconfig"}) dirs += normal(slash(prefix, sub)) + "\n";
             }
         }
@@ -11893,8 +11965,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (seg.kind != dsl::Segment::Kind::path || seg.producer.empty()) continue;
             auto pit = req.producers.find(seg.producer);
             if (pit == req.producers.end()) continue;
-            auto st = req.staged.find(StagedKey(seg.producer, seg.text));
-            const std::string at = st != req.staged.end() ? slash(slash(stage, "deps"), st->second)
+            const std::string* st = req.staged.Find(StagedKey(seg.producer, seg.text));
+            const std::string at = st ? slash(slash(stage, "deps"), *st)
                                                           : slash(slash(slash(stage, "deps"), ident::Hex(pit->second)), seg.text);
             // Only an executable: an archive or a data file among the
             // arguments (a link's big.a) isn't run, and isn't read here.
@@ -12177,8 +12249,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 // The jobs of the native modes see their dependencies at a
                 // fixed path (CMAKE-002, MESON-002).
                 const std::string depsAt = native ? std::string(cmake::native::DepsDir) : slash(stage, "deps");
-                if (auto it = req.staged.find(StagedKey(s.producer, s.text)); it != req.staged.end()) {
-                    arg += slash(depsAt, it->second);
+                if (const std::string* it = req.staged.Find(StagedKey(s.producer, s.text))) {
+                    arg += slash(depsAt, *it);
                 } else {
                     arg += s.producer.empty() ? slash(root, s.text) : slash(slash(depsAt, ident::Hex(req.producers.at(s.producer))), s.text);
                 }
@@ -13572,7 +13644,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // A path of the job's files where it is on this machine.
         auto hostOf = [&](const dsl::Segment& s) {
             std::string at;
-            if (auto it = req.staged.find(StagedKey(s.producer, s.text)); it != req.staged.end()) at = slash(slash(stage, "deps"), it->second);
+            if (const std::string* it = req.staged.Find(StagedKey(s.producer, s.text))) at = slash(slash(stage, "deps"), *it);
             else at = s.producer.empty() ? slash(root, s.text) : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(s.producer))), s.text);
             return normal(onHost(at));
         };
@@ -13842,8 +13914,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // artifact.
         auto realPath = [&](const dsl::Value& v) {
             std::string real;
-            if (auto it = req.staged.find(StagedKey(v.producer, v.text)); it != req.staged.end()) {
-                real = slash(slash(stage, "deps"), it->second);
+            if (const std::string* it = req.staged.Find(StagedKey(v.producer, v.text))) {
+                real = slash(slash(stage, "deps"), *it);
             } else if (v.producer.empty()) {
                 real = slash(root, v.text);
             } else {

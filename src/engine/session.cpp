@@ -3884,7 +3884,7 @@ private:
                     }
                 }
                 std::set<std::string> at = {ident::Hex(pfp)};
-                for (const auto& [key, where] : req.staged) {
+                for (const auto& [key, where] : req.staged.Each()) {
                     if (!key.starts_with(pid + "\n")) continue;
                     std::string text = key.substr(pid.size() + 1);
                     if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));
@@ -3910,7 +3910,7 @@ private:
             if (kept) {
                 clientOnly = true;
                 std::set<std::string> at = {ident::Hex(pfp)};
-                for (const auto& [key, where] : req.staged) {
+                for (const auto& [key, where] : req.staged.Each()) {
                     if (!key.starts_with(pid + "\n")) continue;
                     std::string text = key.substr(pid.size() + 1);
                     if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));
@@ -3932,7 +3932,7 @@ private:
                                    shared_->Url());
             }
             std::set<std::string> at = {ident::Hex(pfp)};
-            for (const auto& [key, where] : req.staged) {
+            for (const auto& [key, where] : req.staged.Each()) {
                 if (!key.starts_with(pid + "\n")) continue;
                 std::string text = key.substr(pid.size() + 1);
                 if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));

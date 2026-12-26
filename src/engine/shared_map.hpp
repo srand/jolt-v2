@@ -55,6 +55,9 @@ public:
     // Whether it has the key, as the made map would say: answered without
     // making the map, by one that can.
     virtual std::optional<bool> Has(const K&) const { return std::nullopt; }
+    // The value of the key, null if it has none, as the made map would
+    // say: answered without making the map, by one that can.
+    virtual std::optional<const V*> Value(const K&) const { return std::nullopt; }
     // The maps it is, one over another, if that is how it knows its
     // entries (UnionMap): every entry of the first, then those of each
     // next whose keys the ones before it don't have. They are made maps,
@@ -70,6 +73,9 @@ private:
     mutable std::atomic<bool> made_{false};
     mutable gopp::sync::Mutex mu_;
 };
+
+template <class K, class V>
+class MapWalk;
 
 // Reads like a const std::map<K, V>; copying it copies a pointer. Changing
 // it (operator[], emplace, insert, insert_or_assign, erase, clear) copies
@@ -104,7 +110,26 @@ public:
         return get().contains(k);
     }
     size_type count(const K& k) const { return get().count(k); }
-    const V& at(const K& k) const { return get().at(k); }
+    // The value of the key, null if it has none. A lazy map that isn't
+    // made yet and can tell without isn't made for it: a job that runs
+    // asks where the files it names are staged, a few of the many its
+    // task instance's dependencies have.
+    const V* Find(const K& k) const {
+        if (const auto* kept = Kept(); kept && !kept->Made()) {
+            if (auto v = kept->Value(k)) return *v;
+        }
+        const map_type& m = get();
+        auto it = m.find(k);
+        return it == m.end() ? nullptr : &it->second;
+    }
+    const V& at(const K& k) const {
+        if (const V* v = Find(k)) return *v;
+        return get().at(k);  // throws
+    }
+    // Its entries in key order, to go through with a range-based for. A
+    // lazy map that is other maps and isn't made yet is read from those
+    // (UnionCursor), and isn't made for it. The map must outlive the walk.
+    MapWalk<K, V> Each() const;
     size_type size() const { return get().size(); }
     // A map that is other maps (LazyMap::Leaves), none of them empty,
     // isn't made for it.
@@ -276,6 +301,50 @@ private:
     const Entry* last_ = nullptr;
 };
 
+// A map's entries in key order, for a range-based for (SharedMap::Each):
+// those of a map, or of maps one over another.
+template <class K, class V>
+class MapWalk {
+public:
+    using Map = std::map<K, V>;
+    using Entry = typename Map::value_type;
+    struct End {};
+    class Iter {
+    public:
+        explicit Iter(const Map& made) : it_(made.begin()), end_(made.end()) { cur_ = it_ == end_ ? nullptr : &*it_; }
+        explicit Iter(const std::vector<std::shared_ptr<const Map>>& maps) : united_(std::in_place, maps) { cur_ = united_->Next(); }
+        const Entry& operator*() const { return *cur_; }
+        Iter& operator++() {
+            if (united_) cur_ = united_->Next();
+            else cur_ = ++it_ == end_ ? nullptr : &*it_;
+            return *this;
+        }
+        bool operator!=(End) const { return cur_ != nullptr; }
+
+    private:
+        const Entry* cur_ = nullptr;
+        std::optional<UnionCursor<K, V>> united_;
+        typename Map::const_iterator it_, end_;
+    };
+
+    explicit MapWalk(const Map* made) : made_(made) {}
+    explicit MapWalk(const std::vector<std::shared_ptr<const Map>>* maps) : maps_(maps) {}
+    Iter begin() const { return maps_ ? Iter(*maps_) : Iter(*made_); }
+    End end() const { return {}; }
+
+private:
+    const Map* made_ = nullptr;
+    const std::vector<std::shared_ptr<const Map>>* maps_ = nullptr;
+};
+
+template <class K, class V>
+MapWalk<K, V> SharedMap<K, V>::Each() const {
+    if (const auto* kept = Kept(); kept && !kept->Made()) {
+        if (const auto* leaves = kept->Leaves()) return MapWalk<K, V>(leaves);
+    }
+    return MapWalk<K, V>(&get());
+}
+
 // A map that is other maps, one over another: every entry of the first,
 // then those of each next whose keys the ones before it don't have. The
 // map of where a task instance's dependencies' files are staged is each
@@ -328,6 +397,23 @@ public:
         }
         return false;
     }
+    // The first of the maps with the key gives its value.
+    std::optional<const V*> Value(const K& k) const override {
+        const auto& r = ranges();
+        const V* found = nullptr;
+        std::size_t order = leaves_.size();
+        auto at = std::upper_bound(r.begin(), r.end(), k, [](const K& key, const Range& x) { return key < *x.first; });
+        while (at != r.begin()) {
+            --at;
+            if (*at->lastBefore < k) break;
+            if (at->order >= order || *at->last < k) continue;
+            if (auto it = at->leaf->find(k); it != at->leaf->end()) {
+                found = &it->second;
+                order = at->order;
+            }
+        }
+        return found;
+    }
     bool MayHaveGroup(const K& group) const override {
         if constexpr (std::is_same_v<K, std::string>) {
             const std::string first = group + "\n";
@@ -367,6 +453,7 @@ private:
     // first asked for.
     struct Range {
         const Map* leaf = nullptr;
+        std::size_t order = 0;  // the map's place among the maps
         const K* first = nullptr;
         const K* last = nullptr;
         const K* lastBefore = nullptr;
@@ -376,7 +463,8 @@ private:
         std::lock_guard lock(rangesMu_);
         if (rangesMade_.load(std::memory_order_relaxed)) return ranges_;
         ranges_.reserve(leaves_.size() * 2);
-        for (const auto& leaf : leaves_) {  // none is empty
+        for (std::size_t order = 0; order < leaves_.size(); ++order) {
+            const auto& leaf = leaves_[order];  // none is empty
             if constexpr (std::is_same_v<K, std::string>) {
                 for (auto it = leaf->begin(); it != leaf->end();) {
                     // Its group's keys end before the one that has the
@@ -389,11 +477,11 @@ private:
                         next = leaf->lower_bound(after);
                         if (next == it) next = std::next(it);  // never: its own key is before that one
                     }
-                    ranges_.push_back(Range{leaf.get(), &it->first, &std::prev(next)->first, nullptr});
+                    ranges_.push_back(Range{leaf.get(), order, &it->first, &std::prev(next)->first, nullptr});
                     it = next;
                 }
             } else {
-                ranges_.push_back(Range{leaf.get(), &leaf->begin()->first, &std::prev(leaf->end())->first, nullptr});
+                ranges_.push_back(Range{leaf.get(), order, &leaf->begin()->first, &std::prev(leaf->end())->first, nullptr});
             }
         }
         std::sort(ranges_.begin(), ranges_.end(), [](const Range& a, const Range& b) { return *a.first < *b.first; });
