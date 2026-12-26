@@ -152,17 +152,70 @@ namespace {
 
 std::size_t groupOf(std::string_view key) { return std::hash<std::string_view>()(key.substr(0, key.find('\n'))); }
 
+// A map's entries as they are written (Put of a std::map): their count,
+// then each key and value. Calls each(key, value) for each; false if the
+// bytes aren't that.
+template <class F>
+bool entriesOf(Reader& r, F&& each) {
+    const std::size_t n = r.Count();
+    for (std::size_t k = 0; k < n && r.ok; ++k) {
+        const std::string_view key = r.Bytes();
+        const std::string_view value = r.Bytes();
+        if (r.ok) each(key, value);
+    }
+    return r.ok;
+}
+
 }  // namespace
+
+bool KeptMap::Whole(std::string_view bytes, std::size_t at) {
+    Reader r(bytes);
+    r.at = at;
+    return at <= bytes.size() && entriesOf(r, [](std::string_view, std::string_view) {}) && r.at == bytes.size();
+}
+
+// As Put writes a MapDelta: the keys removed, then the entries added.
+bool KeptMap::Delta(std::string_view bytes, std::size_t at) {
+    if (at > bytes.size()) return false;
+    Reader r(bytes);
+    r.at = at;
+    const std::size_t n = r.Count();
+    for (std::size_t k = 0; k < n && r.ok; ++k) (void)r.Bytes();
+    return r.ok && entriesOf(r, [](std::string_view, std::string_view) {}) && r.at == bytes.size();
+}
+
+const MapDelta& KeptMap::delta() const {
+    if (deltaMade_.load(std::memory_order_acquire)) return delta_;
+    std::lock_guard lock(bytesMu_);
+    if (deltaMade_.load(std::memory_order_relaxed)) return delta_;
+    Reader r(bytes_);
+    r.at = at_;
+    Get(r, delta_);  // whole: Delta
+    std::string().swap(bytes_);
+    deltaMade_.store(true, std::memory_order_release);
+    return delta_;
+}
 
 void KeptMap::makeGroups() const {
     std::lock_guard lock(groupsMu_);
     if (groupsMade_.load(std::memory_order_relaxed)) return;
     if (base_) groups_ = base_->groups_;  // made: MayHaveGroup
     const std::size_t had = groups_.size();
-    if (!base_) {
-        for (const auto& [key, value] : held_ ? *held_ : static_cast<const MapStorage&>(*this)) groups_.push_back(groupOf(key));
+    if (base_) {
+        for (const auto& [key, value] : delta().added) groups_.push_back(groupOf(key));
+    } else if (held_) {
+        for (const auto& [key, value] : *held_) groups_.push_back(groupOf(key));
     } else {
-        for (const auto& [key, value] : delta_.added) groups_.push_back(groupOf(key));
+        // Of its bytes, if it isn't made: the map isn't made for it. Fill
+        // lets go of the bytes once the map holds its entries.
+        std::lock_guard bytes(bytesMu_);
+        if (!bytes_.empty()) {
+            Reader r(bytes_);
+            r.at = at_;
+            entriesOf(r, [&](std::string_view key, std::string_view) { groups_.push_back(groupOf(key)); });
+        } else {
+            for (const auto& [key, value] : static_cast<const MapStorage&>(*this)) groups_.push_back(groupOf(key));
+        }
     }
     std::sort(groups_.begin() + had, groups_.end());
     std::inplace_merge(groups_.begin(), groups_.begin() + had, groups_.end());
@@ -183,12 +236,13 @@ bool KeptMap::MayHaveGroup(const std::string& group) const {
 void KeptMap::makeIndex() const {
     std::lock_guard lock(indexMu_);
     if (indexMade_.load(std::memory_order_relaxed)) return;
-    index_.reserve(delta_.added.size() + delta_.removed.size());
-    for (std::size_t i = 0; i < delta_.added.size(); ++i) {
-        index_.push_back(Indexed{std::hash<std::string_view>()(delta_.added[i].first), static_cast<std::uint32_t>(i), false});
+    const MapDelta& d = delta();
+    index_.reserve(d.added.size() + d.removed.size());
+    for (std::size_t i = 0; i < d.added.size(); ++i) {
+        index_.push_back(Indexed{std::hash<std::string_view>()(d.added[i].first), static_cast<std::uint32_t>(i), false});
     }
-    for (std::size_t i = 0; i < delta_.removed.size(); ++i) {
-        index_.push_back(Indexed{std::hash<std::string_view>()(delta_.removed[i]), static_cast<std::uint32_t>(i), true});
+    for (std::size_t i = 0; i < d.removed.size(); ++i) {
+        index_.push_back(Indexed{std::hash<std::string_view>()(d.removed[i]), static_cast<std::uint32_t>(i), true});
     }
     std::sort(index_.begin(), index_.end());
     indexMade_.store(true, std::memory_order_release);
@@ -201,13 +255,15 @@ std::optional<bool> KeptMap::Has(const std::string& key) const {
     const std::size_t hash = std::hash<std::string_view>()(key);
     for (const KeptMap* m = this; m; m = m->base_.get()) {
         if (m->held_) return m->held_->contains(key);
-        if (m->Made() || !m->base_) return static_cast<const MapStorage&>(*m).contains(key);
-        if (m->delta_.added.size() + m->delta_.removed.size() > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
+        // One kept whole is made for it: it has nothing else to look in.
+        if (m->Made() || !m->base_) return m->Items().contains(key);
+        const MapDelta& d = m->delta();
+        if (d.added.size() + d.removed.size() > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
         if (!m->indexMade_.load(std::memory_order_acquire)) m->makeIndex();
         bool removed = false;
         for (auto it = std::lower_bound(m->index_.begin(), m->index_.end(), Indexed{hash, 0, false}); it != m->index_.end() && it->hash == hash; ++it) {
-            if (!it->removed && m->delta_.added[it->at].first == key) return true;
-            if (it->removed && m->delta_.removed[it->at] == key) removed = true;
+            if (!it->removed && d.added[it->at].first == key) return true;
+            if (it->removed && d.removed[it->at] == key) removed = true;
         }
         if (removed) return false;
     }
@@ -219,11 +275,21 @@ void KeptMap::Fill(MapStorage& into) const {
         into = *held_;
         return;
     }
+    if (!base_) {
+        // Kept whole: its entries, in the order they were written in, a
+        // map's. The bytes go once the map holds them (makeGroups).
+        std::lock_guard lock(bytesMu_);
+        Reader r(bytes_);
+        r.at = at_;
+        entriesOf(r, [&](std::string_view key, std::string_view value) { into.emplace_hint(into.end(), std::string(key), std::string(value)); });
+        std::string().swap(bytes_);
+        return;
+    }
     // The bases below it first, the deepest first, as a list's.
     std::vector<const KeptMap*> below;
     for (const KeptMap* b = base_.get(); b && !b->held_ && !b->Made(); b = b->base_.get()) below.push_back(b);
     for (std::size_t i = below.size(); i-- > 0;) below[i]->Make();
-    into = Apply(delta_, base_->Items());
+    into = Apply(delta(), base_->Items());
 }
 
 std::optional<MapDelta> DeltaOf(const MapStorage& map, const MapStorage& base) {
@@ -488,7 +554,12 @@ std::shared_ptr<const KeptMap> BlobStore::loadMap(const ident::Digest& want) {
         }
         return it->second;
     };
-    std::vector<std::pair<ident::Digest, MapDelta>> above;  // want first
+    struct Above {
+        ident::Digest digest;
+        std::string bytes;  // its file's
+        std::size_t at;     // where its delta is in them
+    };
+    std::vector<Above> above;  // want first
     std::shared_ptr<const KeptMap> base;
     ident::Digest d = want;
     for (;;) {
@@ -511,16 +582,13 @@ std::shared_ptr<const KeptMap> BlobStore::loadMap(const ident::Digest& want) {
         if (auto bytes = above.size() < longest ? store_->ReadBlob(d) : std::nullopt) {
             Reader r(*bytes);
             const std::uint8_t kind = r.Byte();
+            // Neither is made of the bytes here: only told to be whole.
             if (kind == 0) {
-                MapStorage whole;
-                Get(r, whole);
-                if (r.ok && r.at == bytes->size()) base = add(std::make_shared<KeptMap>(d, std::move(whole)));
+                if (r.ok && KeptMap::Whole(*bytes, r.at)) base = add(std::make_shared<KeptMap>(d, std::move(*bytes), r.at));
             } else if (kind == 1) {
-                MapDelta delta;
                 Get(r, next);
-                Get(r, delta);
-                if (r.ok && r.at == bytes->size()) {
-                    above.emplace_back(d, std::move(delta));
+                if (r.ok && KeptMap::Delta(*bytes, r.at)) {
+                    above.push_back(Above{d, std::move(*bytes), r.at});
                     read = true;
                 }
             }
@@ -530,12 +598,12 @@ std::shared_ptr<const KeptMap> BlobStore::loadMap(const ident::Digest& want) {
             // One that can't be read is in the way of keeping it again, and
             // so are those made of it.
             if (store_->HasBlob(d)) store_->DropBlob(d);
-            for (const auto& [ad, delta] : above) store_->DropBlob(ad);
+            for (const auto& a : above) store_->DropBlob(a.digest);
             return nullptr;
         }
         d = next;
     }
-    for (std::size_t i = above.size(); i-- > 0;) base = add(std::make_shared<KeptMap>(above[i].first, base, std::move(above[i].second)));
+    for (std::size_t i = above.size(); i-- > 0;) base = add(std::make_shared<KeptMap>(above[i].digest, base, std::move(above[i].bytes), above[i].at));
     return base;
 }
 

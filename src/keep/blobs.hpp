@@ -88,14 +88,24 @@ std::optional<MapDelta> DeltaOf(const MapStorage& map, const MapStorage& base);
 MapStorage Apply(const MapDelta& d, const MapStorage& base);
 
 // A map as it is kept, whole or as what it adds to a base, which it stays
-// in memory until it is read (engine::LazyMap).
+// in memory until it is read (engine::LazyMap): the bytes of its file,
+// which hold its entries or its delta, and neither a map nor a delta
+// before one is asked for. A build that runs none of a task instance's
+// jobs asks for neither.
 class KeptMap final : public engine::LazyMap<std::string, std::string> {
 public:
-    KeptMap(const ident::Digest& d, MapStorage whole) : engine::LazyMap<std::string, std::string>(std::move(whole)), digest_(d) {}
+    // A map kept whole: its entries are bytes from at (Whole).
+    KeptMap(const ident::Digest& d, std::string bytes, std::size_t at) : digest_(d), bytes_(std::move(bytes)), at_(at) {}
     // Storage that the session holds as a map, as the base of others.
     KeptMap(const ident::Digest& d, std::shared_ptr<const MapStorage> held) : digest_(d), held_(std::move(held)) {}
-    KeptMap(const ident::Digest& d, std::shared_ptr<const KeptMap> base, MapDelta delta)
-        : digest_(d), base_(std::move(base)), delta_(std::move(delta)) {}
+    // What a delta gives of a base: the delta is bytes from at (Delta).
+    KeptMap(const ident::Digest& d, std::shared_ptr<const KeptMap> base, std::string bytes, std::size_t at)
+        : digest_(d), base_(std::move(base)), bytes_(std::move(bytes)), at_(at) {}
+    // Whether bytes from at are a map's entries, or a delta, and nothing
+    // after them: what reading them later finds, told without making
+    // either.
+    static bool Whole(std::string_view bytes, std::size_t at);
+    static bool Delta(std::string_view bytes, std::size_t at);
 
     const std::array<unsigned char, 32>* Digest() const override { return &digest_; }
     bool MayHaveGroup(const std::string& group) const override;
@@ -114,7 +124,15 @@ private:
     ident::Digest digest_;
     std::shared_ptr<const KeptMap> base_;
     std::shared_ptr<const MapStorage> held_;
-    MapDelta delta_;
+    // Its file's bytes, until its entries (one kept whole) or its delta are
+    // made of them; under bytesMu_.
+    mutable gopp::sync::Mutex bytesMu_;
+    mutable std::string bytes_;
+    std::size_t at_ = 0;
+    // The delta of one with a base, made when first asked for.
+    const MapDelta& delta() const;
+    mutable std::atomic<bool> deltaMade_{false};
+    mutable MapDelta delta_;
     // The hashes of its keys' groups, the text of each before its first
     // newline, sorted: those of its base and of what it adds, so one that
     // it removed may be among them. Made when first asked for.

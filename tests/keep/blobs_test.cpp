@@ -398,7 +398,8 @@ TEST(ENGINE020, Blobs_AKeptMapSaysWhetherItHasAKeyWithoutBeingMade) {
         }
         for (const auto& key : keys) EXPECT_EQ(kept.contains(key), made.contains(key)) << k << " " << key;
         // The first maps are kept whole (the second shares less than half
-        // of its entries with the first), and are maps from the start.
+        // of its entries with the first): one of those is made to say
+        // whether it has a key that nothing above it adds or removes.
         if (k >= 5) {
             ASSERT_NE(kept.Kept(), nullptr);
             EXPECT_FALSE(kept.Kept()->Made()) << k;
@@ -413,6 +414,109 @@ TEST(ENGINE020, Blobs_AKeptMapSaysWhetherItHasAKeyWithoutBeingMade) {
     EXPECT_TRUE(top.contains("lib3\ninclude/h0.h"));
     EXPECT_FALSE(top.Kept()->Made());
     EXPECT_EQ(top.Map(), *maps[11]);
+    (void)gopp::os::RemoveAll(cache);
+}
+
+// A map kept whole is its file's bytes until it is read, as one kept as
+// what it adds to a base is: a build that runs none of a task instance's
+// jobs reads no map of where its dependencies' files are staged.
+TEST(ENGINE020, Blobs_AMapKeptWholeIsntMadeUntilItIsRead) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    keep::MapStorage m;
+    for (int f = 0; f < 60; ++f) m["lib" + std::to_string(f % 3) + "\ninclude/h" + std::to_string(f) + ".h"] = "linux/lib" + std::to_string(f % 3);
+    auto map = std::make_shared<const keep::MapStorage>(m);
+    ident::Digest digest{};
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        auto d = blobs.Keep(map, {});
+        ASSERT_TRUE(d);
+        digest = *d;
+    }
+    using Staged = engine::SharedMap<std::string, std::string>;
+    keep::BlobStore blobs(&store, nullptr);
+    Staged kept = blobs.LazyMap(digest);
+    ASSERT_TRUE(kept.HasStorage());
+    ASSERT_NE(kept.Kept(), nullptr);
+    EXPECT_FALSE(kept.Kept()->Made());
+    ASSERT_NE(kept.Kept()->Digest(), nullptr);
+    EXPECT_EQ(*kept.Kept()->Digest(), digest);
+    EXPECT_EQ(keep::DigestOf(kept), keep::DigestOf(Staged::Sharing(map)));
+    // Whether it has files of a producer is told of its bytes.
+    EXPECT_TRUE(kept.MayHaveGroup("lib0"));
+    EXPECT_TRUE(kept.MayHaveGroup("lib2"));
+    EXPECT_FALSE(kept.MayHaveGroup("lib3"));
+    EXPECT_FALSE(kept.MayHaveGroup("lib"));
+    EXPECT_FALSE(kept.Kept()->Made());
+    // Read, it is the map; whether it has a key is asked of the map.
+    EXPECT_TRUE(kept.contains("lib1\ninclude/h1.h"));
+    EXPECT_FALSE(kept.contains("lib1\ninclude/h2.h"));
+    EXPECT_TRUE(kept.Kept()->Made());
+    EXPECT_EQ(kept.Map(), m);
+    EXPECT_TRUE(kept.MayHaveGroup("lib0"));
+    EXPECT_EQ(blobs.Map(digest), kept.Share());
+    // One that is made first says the same of its producers.
+    keep::BlobStore other(&store, nullptr);
+    Staged read = other.LazyMap(digest);
+    EXPECT_EQ(read.size(), 60u);
+    EXPECT_TRUE(read.Kept()->MayHaveGroup("lib2"));
+    EXPECT_FALSE(read.Kept()->MayHaveGroup("lib3"));
+    (void)gopp::os::RemoveAll(cache);
+}
+
+// A map's file that the store reads (its bytes are those written) and
+// that isn't a map's is found so when it is read, not when the map is
+// made: the map is read as nothing, and the file dropped, so that the
+// evaluation that refers to it is ignored and kept again (ENGINE-020
+// rule 6).
+TEST(ENGINE020, Blobs_AMapsFileThatIsntAMapsIsReadAsNothing) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    keep::MapStorage m;
+    for (int f = 0; f < 40; ++f) m["lib\nh" + std::to_string(f) + ".h"] = "linux/lib";
+    keep::Writer whole;
+    whole.Byte(0);
+    keep::Put(whole, m);
+    using Staged = engine::SharedMap<std::string, std::string>;
+    auto read = [&](const std::string& name, const std::string& bytes) {
+        const ident::Digest d = ident::HashBytes(name);
+        store.WriteBlob(d, bytes);
+        EXPECT_TRUE(store.HasBlob(d)) << name;
+        keep::BlobStore blobs(&store, nullptr);
+        const bool has = blobs.LazyMap(d).HasStorage();
+        EXPECT_EQ(store.HasBlob(d), has) << name;
+        return has;
+    };
+    EXPECT_TRUE(read("whole", whole.out));
+    EXPECT_FALSE(read("cut", whole.out.substr(0, whole.out.size() - 3)));
+    EXPECT_FALSE(read("more", whole.out + "x"));
+    EXPECT_FALSE(read("kind", std::string(1, '\x07') + whole.out.substr(1)));
+    EXPECT_FALSE(read("empty", ""));
+    // What it adds to a base: the keys it removes, then its entries.
+    const ident::Digest base = ident::HashBytes("whole");
+    store.WriteBlob(base, whole.out);
+    keep::MapDelta delta;
+    delta.removed = {"lib\nh0.h"};
+    delta.added = {{"lib\nh40.h", "linux/lib"}};
+    keep::Writer adds;
+    adds.Byte(1);
+    keep::Put(adds, base);
+    keep::Put(adds, delta);
+    {
+        const ident::Digest d = ident::HashBytes("adds");
+        store.WriteBlob(d, adds.out);
+        keep::BlobStore blobs(&store, nullptr);
+        Staged kept = blobs.LazyMap(d);
+        ASSERT_TRUE(kept.HasStorage());
+        EXPECT_FALSE(kept.Kept()->Made());
+        EXPECT_EQ(kept.size(), 40u);
+        EXPECT_FALSE(kept.contains("lib\nh0.h"));
+        EXPECT_TRUE(kept.contains("lib\nh40.h"));
+    }
+    EXPECT_FALSE(read("adds cut", adds.out.substr(0, adds.out.size() - 3)));
+    EXPECT_FALSE(read("adds more", adds.out + "x"));
+    // The base of one that isn't a map's stays: it is one.
+    EXPECT_TRUE(store.HasBlob(base));
     (void)gopp::os::RemoveAll(cache);
 }
 
