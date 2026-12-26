@@ -21,37 +21,120 @@ struct IsList : std::is_same<T, ListStorage> {};
 
 }  // namespace
 
-std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base, bool always) {
-    // Where each value of the base is: its first place, as a list of files
-    // holds each once.
-    std::unordered_map<dsl::Value, std::size_t, dsl::ValueHash> where;
-    where.reserve(base.size());
-    for (std::size_t k = 0; k < base.size(); ++k) where.emplace(base[k], k);
-    ListDelta d;
-    std::size_t fromBase = 0;
-    for (const auto& v : list) {
-        auto it = where.find(v);
-        if (it == where.end() || !dsl::Identical(base[it->second], v)) {
-            if (d.parts.empty() || d.parts.back().run) d.parts.emplace_back();
-            d.parts.back().values.push_back(v);
-            continue;
+namespace {
+
+// A list's values, in order, in runs: those of a list in runs, which
+// isn't made for them, or the one run that a vector is.
+struct Seq {
+    const ListStorage* made = nullptr;
+    const dsl::LazyVector<dsl::Value>* runs = nullptr;  // if it is a list in runs
+
+    std::size_t size() const { return runs ? runs->Count() : made->size(); }
+    template <class F>
+    void Runs(F&& fn) const {
+        if (!runs) {
+            if (!made->empty()) fn(std::span<const dsl::Value>(*made));
+            return;
         }
-        const std::size_t at = it->second;
+        for (const auto& p : runs->Pieces()) {
+            if (!p.own.empty()) fn(p.own);
+        }
+    }
+    // As Put writes a vector of them: their count, then each.
+    void Put(Writer& w) const {
+        w.Uint(size());
+        Runs([&](std::span<const dsl::Value> run) {
+            for (const auto& v : run) keep::Put(w, v);
+        });
+    }
+};
+
+std::optional<ListDelta> deltaOf(const Seq& list, const Seq& base, bool always) {
+    // Where the base holds each of its runs, by the run's address: a value
+    // that the list has from the very place the base has it from, as the
+    // lists of a task and of one that requires it have their headers, is
+    // found there without a look at it.
+    struct Place {
+        const dsl::Value* first = nullptr;
+        std::size_t count = 0, at = 0;
+    };
+    std::vector<Place> places;
+    std::size_t n = 0;
+    base.Runs([&](std::span<const dsl::Value> run) {
+        places.push_back(Place{run.data(), run.size(), n});
+        n += run.size();
+    });
+    const std::less<const dsl::Value*> before;
+    std::sort(places.begin(), places.end(), [&](const Place& a, const Place& b) { return before(a.first, b.first); });
+    // Where each value of the base is, for the others: its first place, as
+    // a list of files holds each once. Made when one is looked for.
+    struct Hash {
+        std::size_t operator()(const dsl::Value* v) const { return dsl::ValueHash{}(*v); }
+    };
+    struct Equal {
+        bool operator()(const dsl::Value* a, const dsl::Value* b) const { return *a == *b; }
+    };
+    std::unordered_map<const dsl::Value*, std::size_t, Hash, Equal> where;
+    bool whereMade = false;
+    auto placeOf = [&](const dsl::Value& v) -> std::optional<std::size_t> {
+        if (!whereMade) {
+            where.reserve(n);
+            std::size_t k = 0;
+            base.Runs([&](std::span<const dsl::Value> run) {
+                for (const auto& b : run) where.emplace(&b, k++);
+            });
+            whereMade = true;
+        }
+        auto it = where.find(&v);
+        if (it == where.end() || !dsl::Identical(*it->first, v)) return std::nullopt;
+        return it->second;
+    };
+    ListDelta d;
+    std::size_t fromBase = 0, size = 0;
+    auto run = [&](std::size_t at, std::size_t count) {
         if (!d.parts.empty() && d.parts.back().run && d.parts.back().start + d.parts.back().count == at) {
-            ++d.parts.back().count;
+            d.parts.back().count += count;
         } else {
             ListDelta::Part part;
             part.run = true;
             part.start = at;
-            part.count = 1;
+            part.count = count;
             d.parts.push_back(std::move(part));
         }
-        ++fromBase;
-    }
+        fromBase += count;
+    };
+    list.Runs([&](std::span<const dsl::Value> values) {
+        size += values.size();
+        for (std::size_t i = 0; i < values.size();) {
+            const dsl::Value* v = &values[i];
+            auto it = std::upper_bound(places.begin(), places.end(), v, [&](const dsl::Value* x, const Place& p) { return before(x, p.first); });
+            if (it != places.begin() && before(v, std::prev(it)->first + std::prev(it)->count)) {
+                const Place& p = *std::prev(it);
+                const std::size_t off = static_cast<std::size_t>(v - p.first);
+                const std::size_t count = std::min(p.count - off, values.size() - i);
+                run(p.at + off, count);
+                i += count;
+                continue;
+            }
+            if (auto at = placeOf(*v)) {
+                run(*at, 1);
+            } else {
+                if (d.parts.empty() || d.parts.back().run) d.parts.emplace_back();
+                d.parts.back().values.push_back(*v);
+            }
+            ++i;
+        }
+    });
     // Not worth it for a list that holds little of the base, or holds it
     // in pieces.
-    if (!always && (fromBase * 2 < list.size() || d.parts.size() * 4 > list.size())) return std::nullopt;
+    if (!always && (fromBase * 2 < size || d.parts.size() * 4 > size)) return std::nullopt;
     return d;
+}
+
+}  // namespace
+
+std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base, bool always) {
+    return deltaOf(Seq{&list}, Seq{&base}, always);
 }
 
 std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base) {
@@ -496,11 +579,111 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
     return digest;
 }
 
+const dsl::LazyVector<dsl::Value>* BlobStore::runsOf(const ListStorage* storage) const {
+    auto it = runLists_.find(storage);
+    return it == runLists_.end() ? nullptr : it->second;
+}
+
+// As keep, of a list that may be in runs and not made: it and the bases
+// are read by their runs.
+std::optional<ident::Digest> BlobStore::keepList(const std::shared_ptr<const ListStorage>& s, const dsl::LazyVector<dsl::Value>* runs,
+                                                 const std::vector<std::shared_ptr<const ListStorage>>& bases) {
+    if (!s) return std::nullopt;
+    const Seq list{s.get(), runs};
+    if (list.size() < Least) return std::nullopt;
+    Known<ListStorage>& k = lists_;
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = k.digest.find(s.get()); it != k.digest.end()) return it->second.first;
+        // Known as what it is from here on: its storage is held below, or
+        // by the caller until then.
+        if (runs) runLists_.emplace(s.get(), runs);
+    }
+    std::unique_lock big(bigMu_, std::defer_lock);
+    if (list.size() >= Big) big.lock();
+    ident::Digest digest;
+    {
+        Writer w;
+        w.digests = true;
+        w.memo = memo_;
+        list.Put(w);
+        digest = ident::HashBytes(w.out);
+    }
+    bool kept;
+    {
+        std::lock_guard lock(mu_);
+        kept = k.storage.contains(digest);
+    }
+    if (!kept && !store_->TouchBlob(digest)) {
+        // What it may add to: as keep chooses them.
+        struct From {
+            std::shared_ptr<const ListStorage> held;
+            Seq list;
+            ident::Digest digest;
+        };
+        std::vector<From> from;
+        {
+            std::lock_guard lock(mu_);
+            auto seqOf = [&](const std::shared_ptr<const ListStorage>& b) { return Seq{b.get(), runsOf(b.get())}; };
+            std::shared_ptr<const ListStorage> nearest, biggest;
+            std::size_t nearestAway = 0, biggestSize = 0;
+            auto away = [&](std::size_t size) { return size > list.size() ? size - list.size() : list.size() - size; };
+            for (const auto& b : bases) {
+                if (!b || b == s || !k.digest.contains(b.get())) continue;
+                const std::size_t size = seqOf(b).size();
+                if (size * 2 < list.size()) continue;
+                if (!nearest || away(size) <= nearestAway) {
+                    nearest = b;
+                    nearestAway = away(size);
+                }
+                if (!biggest || size > biggestSize) {
+                    biggest = b;
+                    biggestSize = size;
+                }
+            }
+            for (const auto& b : {nearest, biggest, k.biggest}) {
+                if (!b || b == s || seqOf(b).size() * 2 < list.size()) continue;
+                if (std::any_of(from.begin(), from.end(), [&](const auto& f) { return f.held == b; })) continue;
+                from.push_back(From{b, seqOf(b), k.digest.at(b.get()).first});
+            }
+        }
+        std::string bytes;
+        {
+            Writer w;
+            w.Byte(0);
+            list.Put(w);
+            bytes = std::move(w.out);
+        }
+        const std::size_t whole = bytes.size();
+        for (const auto& f : from) {
+            auto delta = deltaOf(list, f.list, /*always=*/false);
+            if (!delta) continue;
+            Writer w;
+            w.Byte(1);
+            Put(w, f.digest);
+            Put(w, *delta);
+            if (w.out.size() < bytes.size()) bytes = std::move(w.out);
+            if (bytes.size() * 8 < whole) break;  // good enough
+        }
+        store_->WriteBlob(digest, bytes);
+    }
+    std::lock_guard lock(mu_);
+    k.digest.emplace(s.get(), std::pair{digest, s});
+    auto [it, added] = k.storage.emplace(digest, s);  // holds it: no other storage gets its address
+    if (added && (!k.biggest || list.size() > Seq{k.biggest.get(), runsOf(k.biggest.get())}.size())) k.biggest = s;
+    return digest;
+}
+
 // Follows the bases down to storage that is known, or kept whole, then
 // makes each one above it: not by calling itself, as a chain of bases is
 // as long as the chain of task instances that require each other.
 std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases) {
-    return keep<ListStorage>(list, bases);
+    return keepList(list, nullptr, bases);
+}
+std::optional<ident::Digest> BlobStore::Keep(const dsl::CowVector<dsl::Value>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases) {
+    const auto* lazy = list.Pieces();
+    if (lazy && lazy->InRuns()) return keepList(list.Hold(), lazy, bases);
+    return keepList(list.Share(), nullptr, bases);
 }
 std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases) {
     return keep<MapStorage>(map, bases);
@@ -535,16 +718,23 @@ std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
     ident::Digest d = want;
     for (;;) {
         std::shared_ptr<const ListStorage> held;
+        const dsl::LazyVector<dsl::Value>* heldRuns = nullptr;
         {
             std::lock_guard lock(mu_);
             if (auto it = nodes_.find(d); it != nodes_.end()) {
                 base = it->second;
                 break;
             }
-            // Kept by this session, as a vector.
-            if (auto it = k.storage.find(d); it != k.storage.end()) held = it->second;
+            // Kept by this session, as a vector, or as a list in runs.
+            if (auto it = k.storage.find(d); it != k.storage.end()) {
+                held = it->second;
+                heldRuns = runsOf(held.get());
+            }
         }
         if (held) {
+            // A list in runs is a vector from here on: a kept list's base
+            // is read as one.
+            if (heldRuns) heldRuns->Make();
             base = add(std::make_shared<KeptList>(d, std::move(held)));
             break;
         }
@@ -606,7 +796,12 @@ std::optional<std::string> BlobStore::Near(const std::shared_ptr<const ListStora
     // Of the bases that are kept apart, the last few of about its size:
     // the list of the job before it, or of the first of its task instance.
     constexpr std::size_t tries = 4;
-    std::vector<std::pair<std::shared_ptr<const ListStorage>, ident::Digest>> from;
+    struct From {
+        std::shared_ptr<const ListStorage> held;
+        Seq list;
+        ident::Digest digest;
+    };
+    std::vector<From> from;
     {
         std::lock_guard lock(mu_);
         // Kept apart itself, as the base of others: by its hash then.
@@ -614,13 +809,18 @@ std::optional<std::string> BlobStore::Near(const std::shared_ptr<const ListStora
         for (std::size_t i = bases.size(); i-- > 0 && from.size() < tries;) {
             const auto& b = bases[i];
             if (!b || b == s) continue;
-            const std::size_t away = b->size() > s->size() ? b->size() - s->size() : s->size() - b->size();
+            // Only one that is kept apart is read: as the vector it is, or
+            // by its runs.
+            auto it = lists_.digest.find(b.get());
+            if (it == lists_.digest.end()) continue;
+            const Seq base{b.get(), runsOf(b.get())};
+            const std::size_t away = base.size() > s->size() ? base.size() - s->size() : s->size() - base.size();
             if (away > NearValues) continue;
-            if (auto it = lists_.digest.find(b.get()); it != lists_.digest.end()) from.emplace_back(b, it->second.first);
+            from.push_back(From{b, base, it->second.first});
         }
     }
-    for (const auto& [base, baseDigest] : from) {
-        auto delta = DeltaOf(*s, *base, /*always=*/true);
+    for (const auto& [held, base, baseDigest] : from) {
+        auto delta = deltaOf(Seq{s.get()}, base, /*always=*/true);
         if (!delta) continue;
         std::size_t own = 0;
         for (const auto& part : delta->parts) own += part.values.size();

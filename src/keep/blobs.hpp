@@ -209,6 +209,11 @@ public:
     // read before, in this session); nothing for storage below Least.
     std::optional<ident::Digest> Keep(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases);
     std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases);
+    // The same of a list whose storage may be lazy. One in runs
+    // (dsl::LazyVector::InRuns) is kept as its runs give it and stays
+    // unmade: its storage is then known as that, and may be one of bases
+    // unmade (dsl::CowVector::Hold). Any other lazy list is made.
+    std::optional<ident::Digest> Keep(const dsl::CowVector<dsl::Value>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases);
     std::shared_ptr<const ListStorage> List(const ident::Digest& d);
     std::shared_ptr<const MapStorage> Map(const ident::Digest& d);
     // The list as it is kept, which is made into a vector when it is first
@@ -237,6 +242,10 @@ private:
     Known<T>& known();
     template <class T>
     std::optional<ident::Digest> keep(const std::shared_ptr<const T>& s, const std::vector<std::shared_ptr<const T>>& bases);
+    std::optional<ident::Digest> keepList(const std::shared_ptr<const ListStorage>& s, const dsl::LazyVector<dsl::Value>* runs,
+                                          const std::vector<std::shared_ptr<const ListStorage>>& bases);
+    // The list in runs that storage is, if it was kept as one. With mu_.
+    const dsl::LazyVector<dsl::Value>* runsOf(const ListStorage* storage) const;
     std::shared_ptr<const KeptList> loadList(const ident::Digest& want);
     std::shared_ptr<const KeptMap> loadMap(const ident::Digest& want);
 
@@ -246,6 +255,9 @@ private:
     gopp::sync::Mutex bigMu_;  // held while one of Big is kept; before mu_
     Known<ListStorage> lists_;
     Known<MapStorage> maps_;
+    // The storage of lists_ that is a list in runs, which may not be made:
+    // read by its runs, and made before it is anything's vector.
+    std::map<const ListStorage*, const dsl::LazyVector<dsl::Value>*> runLists_;
     // The lists read, or held and the base of one read, as they are kept.
     std::map<ident::Digest, std::shared_ptr<const KeptList>> nodes_;
     std::map<ident::Digest, std::shared_ptr<const KeptMap>> mapNodes_;
@@ -268,6 +280,14 @@ public:
     std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map) override {
         auto d = store_->Keep(map, maps);
         if (d) maps.push_back(map);
+        return d;
+    }
+    std::optional<ident::Digest> Keep(const dsl::CowVector<dsl::Value>& list) override {
+        auto d = store_->Keep(list, lists);
+        if (!d) return d;
+        // As the store keeps it: a list in runs stays unmade.
+        const auto* lazy = list.Pieces();
+        lists.push_back(lazy && lazy->InRuns() ? list.Hold() : list.Share());
         return d;
     }
     std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list) override { return store_->Near(list, lists); }

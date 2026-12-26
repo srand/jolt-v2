@@ -134,9 +134,9 @@ TEST(DSL009, KeepLastOfIsAppendKeepLastOfEachInTurn) {
     EXPECT_EQ(dsl::KeepLastOf({&one, &two}).Get(), paths({"b", "c", "a"}));
 }
 
-// A long result isn't made until its values are read: it knows where each
-// is in the lists it was merged of, which it holds, so that it can be
-// copied or compared from there without a vector of its own.
+// A long result isn't made until it is read as a vector: it is runs of the
+// values of the lists it was merged of, which it holds, so that it can be
+// read from there without a vector of its own.
 TEST(DSL009, ALongKeepLastOfIsntMadeUntilItIsRead) {
     auto path = [](int k) { return Value::Path("lib/h" + std::to_string(k) + ".h"); };
     std::vector<Value> first, second;
@@ -154,23 +154,26 @@ TEST(DSL009, ALongKeepLastOfIsntMadeUntilItIsRead) {
         merged = dsl::KeepLastOf({&a, &b});
     }
     ASSERT_NE(merged.Pieces(), nullptr);
+    EXPECT_TRUE(merged.Pieces()->InRuns());
     EXPECT_FALSE(merged.Pieces()->Made());
     EXPECT_EQ(merged.size(), 200u);
+    // Two runs, of the lists' values where the lists hold them, which it
+    // keeps: the first 50 of one and all of the other.
+    auto runs = merged.Pieces()->Pieces();
+    ASSERT_EQ(runs.size(), 2u);
+    EXPECT_EQ(runs[0].base, nullptr);
+    EXPECT_EQ(runs[0].own.data(), held);
+    EXPECT_EQ(runs[0].own.size(), 50u);
+    EXPECT_EQ(runs[1].own.size(), 150u);
+    std::vector<Value> read;
+    dsl::ForEachRun(merged, [&](std::span<const Value> run) { read.insert(read.end(), run.begin(), run.end()); });
+    EXPECT_EQ(read, expected);
+    EXPECT_TRUE(dsl::IdenticalLists({&merged}, dsl::CowVector<Value>(expected)));
     EXPECT_FALSE(merged.Pieces()->Made());
-    // Its values where the lists hold them, which it keeps.
-    const auto* items = merged.Pieces()->Sources();
-    ASSERT_NE(items, nullptr);
-    ASSERT_EQ(items->size(), 200u);
-    EXPECT_EQ(items->front(), held);
-    for (std::size_t k = 0; k < items->size(); ++k) EXPECT_EQ(*(*items)[k], expected[k]) << k;
-    EXPECT_FALSE(merged.Pieces()->Made());
-    // Read, it is the vector.
+    // Read as a vector, it is one, and its runs stay.
     EXPECT_EQ(merged.Get(), expected);
     EXPECT_TRUE(merged.Pieces()->Made());
-    ASSERT_EQ(merged.Pieces()->Pieces().size(), 1u);
-    EXPECT_EQ(merged.Pieces()->Pieces()[0].base, nullptr);
-    EXPECT_EQ(merged.Pieces()->Pieces()[0].own.size(), 200u);
-    EXPECT_EQ(merged.Pieces()->Sources()->size(), 200u);
+    EXPECT_EQ(merged.Pieces()->Pieces().size(), 2u);
     // A copy that is changed has a vector of its own.
     dsl::CowVector<Value> changed = merged;
     changed.push_back(path(999));
@@ -185,6 +188,83 @@ TEST(DSL009, ALongKeepLastOfIsntMadeUntilItIsRead) {
     dsl::CowVector<Value> few = dsl::KeepLastOf({&c, &d});
     EXPECT_EQ(few.Pieces(), nullptr);
     EXPECT_EQ(few.Get(), (std::vector<Value>{path(1), path(2), path(3)}));
+}
+
+// Lists in runs that are merged again, as the headers of a task's
+// dependencies are at every task above them, aren't made for it, and the
+// result is runs of the values that the first lists hold: a list is as big
+// as its runs are many, however many values it has.
+TEST(DSL009, ListsInRunsAreMergedWithoutBeingMade) {
+    auto headers = [](const std::string& of) {
+        std::vector<Value> out;
+        for (int k = 0; k < 40; ++k) out.push_back(Value::Path(of + "/h" + std::to_string(k) + ".h"));
+        return dsl::CowVector<Value>(std::move(out));
+    };
+    const dsl::CowVector<Value> a = headers("a"), b = headers("b"), c = headers("c"), d = headers("d");
+    // b and c each require a; d requires both.
+    const dsl::CowVector<Value> ab = dsl::KeepLastOf({&a, &b}), ac = dsl::KeepLastOf({&a, &c});
+    ASSERT_NE(ab.Pieces(), nullptr);
+    ASSERT_NE(ac.Pieces(), nullptr);
+    const dsl::CowVector<Value> all = dsl::KeepLastOf({&ab, &ac, &d});
+    ASSERT_NE(all.Pieces(), nullptr);
+    EXPECT_FALSE(ab.Pieces()->Made());
+    EXPECT_FALSE(ac.Pieces()->Made());
+    EXPECT_FALSE(all.Pieces()->Made());
+    // b's, then a's and c's as the second list has them, then d's: a's of
+    // the first list are held again later.
+    auto runs = all.Pieces()->Pieces();
+    ASSERT_EQ(runs.size(), 4u);
+    EXPECT_EQ(runs[0].own.data(), b.Get().data());
+    EXPECT_EQ(runs[1].own.data(), a.Get().data());
+    EXPECT_EQ(runs[2].own.data(), c.Get().data());
+    EXPECT_EQ(runs[3].own.data(), d.Get().data());
+    for (const auto& r : runs) EXPECT_EQ(r.own.size(), 40u);
+    std::vector<Value> expected;
+    for (const auto* l : {&b, &a, &c, &d}) expected.insert(expected.end(), l->begin(), l->end());
+    EXPECT_EQ(all.size(), expected.size());
+    EXPECT_TRUE(dsl::IdenticalLists({&b, &ac, &d}, all));
+    EXPECT_FALSE(dsl::IdenticalLists({&ab, &ac, &d}, all));
+    EXPECT_FALSE(dsl::IdenticalLists({&a, &b, &c, &d}, all));
+    // One list that holds no value twice is itself, in runs or not.
+    EXPECT_TRUE(dsl::KeepLastOf({&all}).SharesWith(all));
+    dsl::CowVector<Value> same = all;
+    dsl::KeepLast(same);
+    EXPECT_TRUE(same.SharesWith(all));
+    // Appended to, it stays in runs.
+    dsl::CowVector<Value> more = ab;
+    dsl::AppendKeepLast(more, ac);
+    ASSERT_NE(more.Pieces(), nullptr);
+    EXPECT_FALSE(more.Pieces()->Made());
+    EXPECT_EQ(more.Pieces()->Pieces().size(), 3u);
+    EXPECT_FALSE(ab.Pieces()->Made());
+    EXPECT_FALSE(all.Pieces()->Made());
+    EXPECT_EQ(all.Get(), expected);
+
+    // Lists one after another, every value of them.
+    const dsl::CowVector<Value> joined = dsl::JoinLater({d, ab, dsl::CowVector<Value>(), ac});
+    ASSERT_NE(joined.Pieces(), nullptr);
+    EXPECT_TRUE(joined.Pieces()->InRuns());
+    EXPECT_EQ(joined.size(), 200u);
+    EXPECT_EQ(joined.Pieces()->Pieces().size(), 5u);
+    EXPECT_FALSE(joined.Pieces()->Made());
+    EXPECT_TRUE(dsl::IdenticalLists({&d, &a, &b, &a, &c}, joined));
+    EXPECT_TRUE(dsl::JoinLater({dsl::CowVector<Value>(), a}).SharesWith(a));
+    EXPECT_TRUE(dsl::JoinLater({}).empty());
+    const dsl::CowVector<Value> few = dsl::JoinLater({dsl::CowVector<Value>{Value::Path("x")}, dsl::CowVector<Value>{Value::Path("y")}});
+    EXPECT_EQ(few.Pieces(), nullptr);
+    EXPECT_EQ(few.Get(), (std::vector<Value>{Value::Path("x"), Value::Path("y")}));
+
+    // a + b of a list in runs, as a rule may write of its dependencies'
+    // headers, is in runs too, and the same storage when asked again.
+    dsl::JoinedLists sums;
+    const dsl::CowVector<Value> sum = sums.Of(d, ab);
+    ASSERT_NE(sum.Pieces(), nullptr);
+    EXPECT_FALSE(sum.Pieces()->Made());
+    EXPECT_FALSE(ab.Pieces()->Made());
+    EXPECT_EQ(sum.size(), 120u);
+    EXPECT_TRUE(dsl::IdenticalLists({&d, &a, &b}, sum));
+    EXPECT_TRUE(sums.Of(d, ab).SharesWith(sum));
+    EXPECT_EQ(sums.Of(c, d).Pieces(), nullptr);
 }
 
 // Joining the same two lists again gives the list made the first time, which

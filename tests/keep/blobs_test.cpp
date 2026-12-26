@@ -137,6 +137,109 @@ TEST(ENGINE020, Blobs_ListsOfTaskInstancesAboveEachOtherAreKeptAsWhatEachAdds) {
     (void)gopp::os::RemoveAll(cache);
 }
 
+// A list in runs of other lists' values (dsl::KeepLastOf, dsl::JoinLater),
+// as the headers of a task's dependencies are while they are evaluated, is
+// kept as its runs give it: its hash and what it adds to a base are those
+// of a vector of its values, and it is never made into one. What it has
+// from where its base has it is found by where that is, without a look at
+// the values.
+TEST(ENGINE020, Blobs_AListInRunsIsKeptWithoutBeingMade) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    auto flat = [](const dsl::CowVector<Value>& list) {
+        keep::ListStorage out;
+        dsl::ForEachRun(list, [&](std::span<const Value> run) { out.insert(out.end(), run.begin(), run.end()); });
+        return out;
+    };
+    // Forty libraries, each with 50 headers of its own and those of the one below it.
+    std::vector<dsl::CowVector<Value>> lists;
+    std::vector<ident::Digest> digests;
+    std::size_t whole = 0, kept = 0;
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        for (int k = 0; k < 40; ++k) {
+            dsl::CowVector<Value> own(headers("lib" + std::to_string(k), 50));
+            dsl::CowVector<Value> list = k > 0 ? dsl::JoinLater({own, lists.back()}) : own;
+            std::vector<std::shared_ptr<const keep::ListStorage>> bases;
+            if (k > 0) bases.push_back(lists.back().Hold());
+            auto d = blobs.Keep(list, bases);
+            ASSERT_TRUE(d);
+            const keep::ListStorage values = flat(list);
+            ASSERT_EQ(values.size(), 50u * (k + 1));
+            EXPECT_EQ(*d, keep::DigestOf(values));
+            // Kept once: again gives the same hash, and so does a vector of them.
+            EXPECT_EQ(blobs.Keep(list, {}), d);
+            EXPECT_EQ(blobs.Keep(std::make_shared<const keep::ListStorage>(values), {}), d);
+            whole += keep::Encode(values).size();
+            kept += fileSize(store.BlobFile(*d));
+            lists.push_back(list);
+            digests.push_back(*d);
+        }
+        for (std::size_t k = 1; k < lists.size(); ++k) {
+            ASSERT_NE(lists[k].Pieces(), nullptr);
+            EXPECT_FALSE(lists[k].Pieces()->Made()) << k;
+            EXPECT_EQ(lists[k].Pieces()->Pieces().size(), k + 1);
+        }
+        // A record holds its hash, and a digest counts it as a vector of
+        // its values is counted.
+        keep::RecordBlobs record(&blobs);
+        keep::Writer w;
+        w.blobs = &record;
+        keep::Put(w, lists.back());
+        EXPECT_EQ(w.out.size(), 1 + digests.back().size());
+        EXPECT_EQ(keep::DigestBytes(lists.back()), keep::DigestBytes(dsl::CowVector<Value>(flat(lists.back()))));
+        EXPECT_FALSE(lists.back().Pieces()->Made());
+        keep::Reader reader(w.out);
+        reader.blobs = &record;
+        dsl::CowVector<Value> back;
+        keep::Get(reader, back);
+        ASSERT_TRUE(reader.ok);
+        // Read in the session that kept it, it is that list, made.
+        EXPECT_TRUE(same(back.Get(), flat(lists.back())));
+        EXPECT_TRUE(lists.back().Pieces()->Made());
+        EXPECT_FALSE(lists[20].Pieces()->Made());
+    }
+    EXPECT_LT(kept * 10, whole);
+    // Another session reads any of them.
+    keep::BlobStore blobs(&store, nullptr);
+    auto top = blobs.List(digests.back());
+    ASSERT_TRUE(top);
+    EXPECT_TRUE(same(*top, flat(lists.back())));
+    auto mid = blobs.List(digests[20]);
+    ASSERT_TRUE(mid);
+    EXPECT_TRUE(same(*mid, flat(lists[20])));
+}
+
+// What a list is of a base is found by where the two hold their values
+// first: a list whose values are the base's own, in other places, is
+// found by the values.
+TEST(ENGINE020, Blobs_ADeltaOfListsInRunsIsThatOfTheirValues) {
+    dsl::CowVector<Value> a(headers("a", 40)), b(headers("b", 40)), c(headers("c", 40));
+    const dsl::CowVector<Value> base = dsl::JoinLater({a, b});
+    const dsl::CowVector<Value> list = dsl::JoinLater({c, b, a});
+    keep::ListStorage baseValues, listValues;
+    dsl::ForEachRun(base, [&](std::span<const Value> run) { baseValues.insert(baseValues.end(), run.begin(), run.end()); });
+    dsl::ForEachRun(list, [&](std::span<const Value> run) { listValues.insert(listValues.end(), run.begin(), run.end()); });
+    auto delta = keep::DeltaOf(listValues, baseValues);
+    ASSERT_TRUE(delta);
+    ASSERT_EQ(delta->parts.size(), 3u);
+    EXPECT_FALSE(delta->parts[0].run);
+    EXPECT_EQ(delta->parts[0].values.size(), 40u);
+    EXPECT_TRUE(delta->parts[1].run);
+    EXPECT_EQ(delta->parts[1].start, 40u);
+    EXPECT_EQ(delta->parts[1].count, 40u);
+    EXPECT_EQ(delta->parts[2].start, 0u);
+    auto applied = keep::Apply(*delta, baseValues);
+    ASSERT_TRUE(applied);
+    EXPECT_TRUE(same(*applied, listValues));
+    // A list held in the base's own vector: its runs, without a look.
+    const keep::ListStorage& all = baseValues;
+    auto self = keep::DeltaOf(all, all);
+    ASSERT_TRUE(self);
+    ASSERT_EQ(self->parts.size(), 1u);
+    EXPECT_EQ(self->parts[0].count, 80u);
+}
+
 // A list read from what is kept stays what it adds to its base, until it
 // is read as a vector: a build that changes nothing reads the big lists of
 // its task instances by their pieces or not at all.

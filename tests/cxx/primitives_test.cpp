@@ -172,6 +172,47 @@ TEST(IDENT002, CompilesShareTheCandidateHeaders) {
     EXPECT_FALSE(ctx.candidate_headers.Contains(Value::Generated("x#1", "lib/h500.h")));
 }
 
+// A list in runs of other lists' values, as the headers of a task with
+// many dependencies are, is the candidate headers' list as it is: it isn't
+// made for it, nor for a compile's inputs, which it is the tail of.
+TEST(IDENT002, AListInRunsStaysInRuns) {
+    auto headers = [](const std::string& of) {
+        std::vector<Value> out;
+        for (int k = 0; k < 40; ++k) out.push_back(Value::Path(of + "/h" + std::to_string(k) + ".h"));
+        return dsl::CowVector<Value>(std::move(out));
+    };
+    const dsl::CowVector<Value> a = headers("a"), b = headers("b");
+    const dsl::CowVector<Value> listed = dsl::JoinLater({a, b});
+    ASSERT_NE(listed.Pieces(), nullptr);
+    cxx::CandidateHeaders candidates(listed);
+    EXPECT_TRUE(candidates.List().SharesWith(listed));
+    EXPECT_EQ(candidates.size(), 80u);
+    EXPECT_TRUE(candidates.Contains(Value::Path("a/h0.h")));
+    EXPECT_TRUE(candidates.Contains(Value::Path("b/h39.h")));
+    EXPECT_FALSE(candidates.Contains(Value::Path("b/h40.h")));
+    EXPECT_FALSE(candidates.Contains(Value::Generated("gen#0", "a/h0.h")));
+    auto ctx = context();
+    ctx.candidate_headers = candidates;
+    auto c = translate("cxx.compile", {{"source", Value::Path("lib/a.cpp")}}, ctx);
+    EXPECT_TRUE(c.inputs.Tail().SharesWith(listed));
+    EXPECT_EQ(c.inputs.size(), 81u);
+    EXPECT_FALSE(listed.Pieces()->Made());
+    // A source that is a candidate header too is once in its inputs, first.
+    auto h = translate("cxx.compile", {{"source", Value::Path("a/h3.h")}, {"language", Value::String("c++")}}, ctx);
+    EXPECT_EQ(h.inputs.size(), 80u);
+    EXPECT_EQ(h.inputs[0], Value::Path("a/h3.h"));
+    EXPECT_EQ(h.inputs[4], Value::Path("a/h4.h"));
+    EXPECT_FALSE(listed.Pieces()->Made());
+
+    // One that lists a header again is copied without the repeats.
+    const dsl::CowVector<Value> twice = dsl::JoinLater({a, b, a});
+    cxx::CandidateHeaders copied(twice);
+    EXPECT_EQ(copied.size(), 80u);
+    EXPECT_FALSE(copied.List().SharesWith(twice));
+    EXPECT_EQ(copied.Values(), listed.Get());
+    EXPECT_TRUE(copied.Contains(Value::Path("a/h7.h")));
+}
+
 // A list that others hold too, as the headers of a task's dependencies
 // are, is the candidate headers' list itself when it lists no header
 // twice: a task without headers of its own copies none. One that lists a

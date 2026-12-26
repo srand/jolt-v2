@@ -8759,7 +8759,7 @@ private:
             // which the task's compiles share: the list itself, not a copy.
             ctx.candidate_headers =
                 scan.inputs.Head().size() == 1 && !scan.inputs.Tail().empty()
-                    ? cxx::CandidateHeaders(scan.inputs.Shared())
+                    ? cxx::CandidateHeaders(scan.inputs.Tail())
                     : cxx::CandidateHeaders(std::vector<dsl::Value>(scan.inputs.begin() + (scan.inputs.empty() ? 0 : 1), scan.inputs.end()));
             for (const auto& a : scan.run) {
                 for (const auto& seg : a.segments) {
@@ -10361,19 +10361,6 @@ private:
         if ((which == Which::transitive || which == Which::transitiveButArchive) && !transitive(art)) return false;
         if (which == Which::transitiveButArchive && art == "archive") return false;
         return which != Which::other || !transitive(art);
-    }
-    // Whether the list's values are those from at on, in order. A list that
-    // isn't made yet and knows where its values are isn't made for it.
-    static bool sameValues(const dsl::CowVector<dsl::Value>& list, std::vector<dsl::Value>::const_iterator at) {
-        if (const auto* lazy = list.Pieces(); lazy && !lazy->Made()) {
-            if (const auto* items = lazy->Sources()) {
-                for (const dsl::Value* v : *items) {
-                    if (!dsl::Identical(*v, *at++)) return false;
-                }
-                return true;
-            }
-        }
-        return std::equal(list.begin(), list.end(), at, dsl::Identical);
     }
     static void mergeField(dsl::ArtifactFields& to, const std::string& f, const dsl::Value& v) {
         auto it = to.find(f);
@@ -13192,10 +13179,8 @@ private:
                     if (c.size() != mine->items.size() + passed.size()) continue;
                     // The candidates list no header twice: one that begins
                     // with its own and goes on with those passed up is what
-                    // merging them gives.
-                    const auto& all = c.Get();
-                    if (!std::equal(mine->items.begin(), mine->items.end(), all.begin(), dsl::Identical)) continue;
-                    if (!sameValues(passed, all.begin() + static_cast<std::ptrdiff_t>(mine->items.size()))) continue;
+                    // merging them gives. Lists in runs aren't made for it.
+                    if (!dsl::IdenticalLists({&mine->items, &passed}, c)) continue;
                     mine->items = c;
                     ph->second.erase(pf);
                     sharedFiles = true;
@@ -13208,7 +13193,7 @@ private:
             if (auto f = h->second.find("files"); f != h->second.end() && f->second.kind == dsl::Value::Kind::list) {
                 auto& items = f->second.items;
                 for (const auto& c : te.candidate_lists) {
-                    if (c.size() == items.size() && std::equal(c.begin(), c.end(), items.begin(), dsl::Identical)) {
+                    if (dsl::IdenticalLists({&items}, c)) {
                         items = c;
                         break;
                     }
@@ -13410,7 +13395,11 @@ private:
                     blobs.maps.push_back(dep->passed_origins.Share());
                     for (const auto& [art, fields] : dep->visible) {
                         for (const auto& [f, v] : fields) {
-                            if (v.kind == dsl::Value::Kind::list && v.items.size() >= keep::BlobStore::Least) blobs.lists.push_back(v.items.Share());
+                            if (v.kind != dsl::Value::Kind::list || v.items.size() < keep::BlobStore::Least) continue;
+                            // A list in runs stays that: the store reads
+                            // the one it kept by its runs.
+                            const auto* lazy = v.items.Pieces();
+                            blobs.lists.push_back(lazy && lazy->InRuns() ? v.items.Hold() : v.items.Share());
                         }
                     }
                 }

@@ -88,19 +88,26 @@ using FieldValues = std::map<std::string, dsl::Value>;
 // those of the headers artifacts of its dependencies, each once, in the
 // order first listed. Every compile of the task shares the one list: its
 // inputs are its source followed by it (InputsOf), not a copy of it.
+//
+// The list may be one in runs of other lists' values (dsl::KeepLastOf),
+// as that of a task with many dependencies is: it stays that, and the
+// headers are then held once, by the tasks they are of, however many task
+// instances have them as candidates.
 class CandidateHeaders {
 public:
     CandidateHeaders() = default;
     // The headers as listed; a header listed again is dropped.
-    CandidateHeaders(std::vector<dsl::Value> headers) : CandidateHeaders(std::make_shared<const std::vector<dsl::Value>>(std::move(headers))) {}
-    // The same, of a list that others hold too: it is the list of Values()
-    // itself, not a copy, unless it lists a header again.
-    explicit CandidateHeaders(std::shared_ptr<const std::vector<dsl::Value>> headers);
+    CandidateHeaders(std::vector<dsl::Value> headers) : CandidateHeaders(dsl::CowVector<dsl::Value>(std::move(headers))) {}
+    // The same, of a list that others hold too: it is the list of List()
+    // itself, not a copy and not made, unless it lists a header again.
+    explicit CandidateHeaders(dsl::CowVector<dsl::Value> headers);
+    explicit CandidateHeaders(std::shared_ptr<const std::vector<dsl::Value>> headers) : CandidateHeaders(dsl::CowVector<dsl::Value>(std::move(headers))) {}
     CandidateHeaders(std::initializer_list<dsl::Value> headers) : CandidateHeaders(std::vector<dsl::Value>(headers)) {}
 
-    std::size_t size() const { return data_ ? data_->list->size() : 0; }
+    std::size_t size() const { return data_ ? data_->list.size() : 0; }
     bool empty() const { return size() == 0; }
-    // Each header once, in the order first listed.
+    // Each header once, in the order first listed: a list in runs is made
+    // for it.
     const std::vector<dsl::Value>& Values() const;
     bool Contains(const dsl::Value& v) const;
     // The inputs of a compile of source: source, then every candidate
@@ -108,15 +115,18 @@ public:
     // compile's own candidates (its candidates field, CXX-004), those that
     // are neither source nor a candidate header, once each, after source.
     dsl::ValueList InputsOf(const dsl::Value& source, const std::vector<dsl::Value>& own = {}) const;
-    // The list of Values(), to share read-only, as a list value's items
-    // can (dsl::CowVector).
+    // The list, to share read-only, as a list value's items can
+    // (dsl::CowVector): not made if it is in runs.
+    const dsl::CowVector<dsl::Value>& List() const;
+    // The same as a vector, which a list in runs is made for.
     std::shared_ptr<const std::vector<dsl::Value>> Shared() const;
 
 private:
     struct Data {
-        std::shared_ptr<const std::vector<dsl::Value>> list;
-        // (hash, index into list) of each header, sorted, to find one.
-        std::vector<std::pair<std::size_t, std::size_t>> index;
+        dsl::CowVector<dsl::Value> list;
+        // The upper half of each header's hash, sorted: a header whose
+        // isn't among them isn't in the list.
+        std::vector<std::uint32_t> hashes;
     };
     std::shared_ptr<const Data> data_;
 };

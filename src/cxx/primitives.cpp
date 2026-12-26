@@ -59,26 +59,51 @@ using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
 
-CandidateHeaders::CandidateHeaders(std::shared_ptr<const std::vector<Value>> listed) {
-    if (!listed || listed->empty()) return;
-    const std::vector<Value>& headers = *listed;
+namespace {
+
+// The upper half of a value's hash, which a sorted list of hashes keeps
+// the order of.
+std::uint32_t upperHalf(std::size_t h) { return static_cast<std::uint32_t>(static_cast<std::uint64_t>(h) >> 32); }
+
+}  // namespace
+
+CandidateHeaders::CandidateHeaders(dsl::CowVector<Value> listed) {
+    if (listed.empty()) return;
     auto d = std::make_shared<Data>();
-    std::vector<std::pair<std::size_t, std::size_t>> byHash;  // (hash, index into headers)
-    byHash.reserve(headers.size());
-    for (std::size_t k = 0; k < headers.size(); ++k) byHash.emplace_back(dsl::ValueHash{}(headers[k]), k);
-    std::sort(byHash.begin(), byHash.end());
+    // Every header's hash, read where the list holds the header: a list
+    // in runs isn't made for it.
+    std::vector<std::size_t> hashes;
+    hashes.reserve(listed.size());
+    dsl::ForEachRun(listed, [&](std::span<const Value> run) {
+        for (const Value& h : run) hashes.push_back(dsl::ValueHash{}(h));
+    });
+    std::vector<std::size_t> sorted = hashes;
+    std::sort(sorted.begin(), sorted.end());
+    if (std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end()) {
+        // No two headers with one hash, so none listed again, which is the
+        // usual case: the list as it is, and no value is copied.
+        d->hashes.reserve(sorted.size());
+        for (std::size_t h : sorted) d->hashes.push_back(upperHalf(h));
+        d->list = std::move(listed);
+        data_ = std::move(d);
+        return;
+    }
     // A header listed again: among those of one hash, one equal to a header
     // listed before it.
-    std::vector<bool> repeated;
+    const std::vector<Value>& headers = listed.Get();
+    std::vector<std::pair<std::size_t, std::size_t>> byHash;  // (hash, index into headers)
+    byHash.reserve(headers.size());
+    for (std::size_t k = 0; k < headers.size(); ++k) byHash.emplace_back(hashes[k], k);
+    std::sort(byHash.begin(), byHash.end());
+    std::vector<bool> repeated(headers.size(), false);
     std::size_t repeats = 0;
     for (std::size_t a = 0; a < byHash.size();) {
         std::size_t b = a + 1;
         while (b < byHash.size() && byHash[b].first == byHash[a].first) ++b;
         for (std::size_t i = a + 1; i < b; ++i) {
             for (std::size_t j = a; j < i; ++j) {
-                if (!repeated.empty() && repeated[byHash[j].second]) continue;
+                if (repeated[byHash[j].second]) continue;
                 if (!(headers[byHash[j].second] == headers[byHash[i].second])) continue;
-                if (repeated.empty()) repeated.resize(headers.size(), false);
                 repeated[byHash[i].second] = true;
                 ++repeats;
                 break;
@@ -86,46 +111,46 @@ CandidateHeaders::CandidateHeaders(std::shared_ptr<const std::vector<Value>> lis
         }
         a = b;
     }
+    d->hashes.reserve(headers.size() - repeats);
+    for (const auto& [h, k] : byHash) {
+        if (!repeated[k]) d->hashes.push_back(upperHalf(h));
+    }
     if (repeats == 0) {
-        // The list as it is, which is the usual case: no value is copied,
-        // and the hashes are in the index's order already.
         d->list = std::move(listed);
-        d->index = std::move(byHash);
         data_ = std::move(d);
         return;
     }
     std::vector<Value> list;
     list.reserve(headers.size() - repeats);
-    std::vector<std::size_t> at(headers.size());  // each kept header's index in the list
     for (std::size_t k = 0; k < headers.size(); ++k) {
-        if (repeated[k]) continue;
-        at[k] = list.size();
-        list.push_back(headers[k]);
+        if (!repeated[k]) list.push_back(headers[k]);
     }
-    d->index.reserve(list.size());
-    for (const auto& [h, k] : byHash) {
-        if (!repeated[k]) d->index.emplace_back(h, at[k]);
-    }
-    std::sort(d->index.begin(), d->index.end());
-    d->list = std::make_shared<const std::vector<Value>>(std::move(list));
+    d->list = dsl::CowVector<Value>(std::move(list));
     data_ = std::move(d);
 }
 
 const std::vector<Value>& CandidateHeaders::Values() const {
     static const std::vector<Value> none;
-    return data_ ? *data_->list : none;
+    return data_ ? data_->list.Get() : none;
 }
 
-std::shared_ptr<const std::vector<Value>> CandidateHeaders::Shared() const { return data_ ? data_->list : nullptr; }
+const dsl::CowVector<Value>& CandidateHeaders::List() const {
+    static const dsl::CowVector<Value> none;
+    return data_ ? data_->list : none;
+}
+
+std::shared_ptr<const std::vector<Value>> CandidateHeaders::Shared() const { return data_ ? data_->list.Share() : nullptr; }
 
 bool CandidateHeaders::Contains(const Value& v) const {
     if (!data_) return false;
-    std::size_t h = dsl::ValueHash{}(v);
-    auto it = std::lower_bound(data_->index.begin(), data_->index.end(), std::pair<std::size_t, std::size_t>{h, 0});
-    for (; it != data_->index.end() && it->first == h; ++it) {
-        if ((*data_->list)[it->second] == v) return true;
-    }
-    return false;
+    // Not among the hashes: not in the list, which is the answer for a
+    // source that is no header. One that is among them is looked for.
+    if (!std::binary_search(data_->hashes.begin(), data_->hashes.end(), upperHalf(dsl::ValueHash{}(v)))) return false;
+    bool found = false;
+    dsl::ForEachRun(data_->list, [&](std::span<const Value> run) {
+        if (!found) found = std::find(run.begin(), run.end(), v) != run.end();
+    });
+    return found;
 }
 
 dsl::ValueList CandidateHeaders::InputsOf(const Value& source, const std::vector<Value>& own) const {
@@ -138,19 +163,14 @@ dsl::ValueList CandidateHeaders::InputsOf(const Value& source, const std::vector
     }
     if (!data_) return dsl::ValueList(std::move(head));
     if (!Contains(source)) return dsl::ValueList(std::move(head), data_->list);
-    if (head.size() > 1) {
-        // A source that is a candidate header too: once, first.
-        for (const auto& h : *data_->list) {
+    // A source that is a candidate header too: once, first.
+    head.reserve(head.size() + data_->list.size());
+    dsl::ForEachRun(data_->list, [&](std::span<const Value> run) {
+        for (const auto& h : run) {
             if (!(h == source)) head.push_back(h);
         }
-        return head;
-    }
-    // A source that is a candidate header too: once, first.
-    std::vector<Value> inputs{source};
-    for (const auto& h : *data_->list) {
-        if (!(h == source)) inputs.push_back(h);
-    }
-    return inputs;
+    });
+    return head;
 }
 
 namespace {

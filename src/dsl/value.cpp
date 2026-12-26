@@ -347,9 +347,16 @@ CowVector<Value> JoinedLists::Of(const CowVector<Value>& a, const CowVector<Valu
         joined.Append(b);  // shares the storage of the one that isn't empty
         return joined;
     }
-    const std::pair<const void*, const void*> key{a.Share().get(), b.Share().get()};
+    // By the storage's address, which a list in runs has without being
+    // made: it stays in runs, and so does the two joined (JoinLater).
+    const std::pair<const void*, const void*> key{a.Id(), b.Id()};
     if (auto it = made_.find(key); it != made_.end()) return it->second.joined;
-    joined.Append(b);
+    const auto inRuns = [](const CowVector<Value>& list) {
+        const auto* lazy = list.Pieces();
+        return lazy && lazy->InRuns() && !lazy->Made();
+    };
+    if (inRuns(a) || inRuns(b)) joined = JoinLater({a, b});
+    else joined.Append(b);
     // Not without end: an evaluation that joins lists it makes anew each
     // time finds none of them again.
     if (made_.size() < 256) made_.emplace(key, Made{a, b, joined});
@@ -420,39 +427,34 @@ std::size_t lastOfEach(const std::vector<Value>& values, std::vector<bool>& keep
     return kept;
 }
 
-// The values KeepLastOf keeps of some lists, in order, each where its list
-// holds it: the vector is made of them when something reads it. It holds
-// the lists, whose storage doesn't change while another holds it.
-class KeptLast final : public LazyVector<Value> {
+// A list that is runs of other lists' values, in order: what KeepLastOf
+// keeps of some lists, or the lists one after another. It holds the lists,
+// whose storage doesn't change while another holds it, and is made into a
+// vector only when something reads it as one.
+class RunList final : public LazyVector<Value> {
 public:
-    KeptLast(std::vector<CowVector<Value>> lists, std::vector<const Value*> items)
-        : LazyVector<Value>(items.size()), lists_(std::move(lists)), items_(std::move(items)) {}
+    RunList(std::vector<CowVector<Value>> lists, std::vector<Piece> runs, std::size_t count)
+        : LazyVector<Value>(count), lists_(std::move(lists)), runs_(std::move(runs)) {}
 
-    // Made, it is one piece of its own.
-    std::span<const Piece> Pieces() const override {
-        Make();
-        std::lock_guard lock(pieceMu_);
-        if (!pieceMade_) {
-            piece_.own = std::span<const Value>(static_cast<const std::vector<Value>&>(*this));
-            pieceMade_ = true;
-        }
-        return {&piece_, 1};
-    }
-    const std::vector<const Value*>* Sources() const override { return &items_; }
+    std::span<const Piece> Pieces() const override { return runs_; }
+    bool InRuns() const override { return true; }
 
 protected:
     void Fill(std::vector<Value>& into) const override {
-        into.reserve(items_.size());
-        for (const Value* v : items_) into.push_back(*v);
+        into.reserve(Count());
+        for (const Piece& p : runs_) into.insert(into.end(), p.own.begin(), p.own.end());
     }
 
 private:
     const std::vector<CowVector<Value>> lists_;
-    const std::vector<const Value*> items_;
-    mutable gopp::sync::Mutex pieceMu_;
-    mutable bool pieceMade_ = false;
-    mutable Piece piece_;
+    const std::vector<Piece> runs_;
 };
+
+// Whether the list is in runs and not made: read by its runs then.
+bool inRuns(const CowVector<Value>& list) {
+    const auto* lazy = list.Pieces();
+    return lazy && lazy->InRuns() && !lazy->Made();
+}
 
 }  // namespace
 
@@ -469,6 +471,10 @@ void KeepLast(std::vector<Value>& values) {
 }
 
 void KeepLast(CowVector<Value>& values) {
+    if (inRuns(values)) {
+        values = KeepLastOf({&values});
+        return;
+    }
     std::vector<bool> keep;
     std::size_t kept = lastOfEach(values.Get(), keep);
     if (kept == values.size()) return;  // shared or not, unchanged
@@ -481,38 +487,114 @@ void KeepLast(CowVector<Value>& values) {
 }
 
 CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists) {
-    if (lists.size() == 1) {
-        CowVector<Value> one = *lists.front();
-        KeepLast(one);
-        return one;
-    }
     std::size_t n = 0;
     for (const auto* l : lists) n += l->size();
     if (n == 0) return {};
     // The last of each, from the end: the values stay where the lists hold
-    // them until the kept ones are copied, in order.
+    // them, and what is kept of a list is runs of them.
+    using Run = LazyVector<Value>::Piece;
     ValueSet seen(n);
-    std::vector<const Value*> kept;
-    kept.reserve(n);
+    std::vector<Run> kept;                // the last first
+    std::vector<CowVector<Value>> held;   // the lists it keeps a value of
+    std::vector<std::span<const Value>> runs;
+    std::size_t count = 0;
     for (auto l = lists.rbegin(); l != lists.rend(); ++l) {
-        const auto& items = (*l)->Get();
-        for (std::size_t k = items.size(); k-- > 0;) {
-            if (seen.Insert(items[k])) kept.push_back(&items[k]);
+        if ((*l)->empty()) continue;
+        runs.clear();
+        ForEachRun(**l, [&](std::span<const Value> r) { runs.push_back(r); });
+        const std::size_t before = count;
+        for (auto r = runs.rbegin(); r != runs.rend(); ++r) {
+            // Whether the run kept last begins with the value after this
+            // one: runs are joined within a run of the list only, as two
+            // of them needn't be of one vector.
+            bool open = false;
+            for (std::size_t k = r->size(); k-- > 0;) {
+                const Value& v = (*r)[k];
+                if (!seen.Insert(v)) {
+                    open = false;
+                    continue;
+                }
+                if (open) kept.back().own = std::span<const Value>(&v, kept.back().own.size() + 1);
+                else kept.push_back(Run{nullptr, 0, 0, std::span<const Value>(&v, 1)});
+                open = true;
+                ++count;
+            }
         }
+        if (count != before) held.push_back(**l);
     }
+    // One list, all of it: itself, shared.
+    if (held.size() == 1 && count == held.front().size()) return held.front();
     std::reverse(kept.begin(), kept.end());
-    if (kept.size() >= KeepLastLater) {
-        std::vector<CowVector<Value>> held;
-        held.reserve(lists.size());
-        for (const auto* l : lists) {
-            if (!l->empty()) held.push_back(*l);
-        }
-        return CowVector<Value>::Lazy(std::make_shared<const KeptLast>(std::move(held), std::move(kept)));
+    if (count >= KeepLastLater) {
+        std::reverse(held.begin(), held.end());
+        return CowVector<Value>::Lazy(std::make_shared<const RunList>(std::move(held), std::move(kept), count));
     }
     std::vector<Value> out;
-    out.reserve(kept.size());
-    for (const Value* v : kept) out.push_back(*v);
+    out.reserve(count);
+    for (const Run& r : kept) out.insert(out.end(), r.own.begin(), r.own.end());
     return CowVector<Value>(std::move(out));
+}
+
+CowVector<Value> JoinLater(const std::vector<CowVector<Value>>& lists) {
+    using Run = LazyVector<Value>::Piece;
+    std::vector<Run> runs;
+    std::vector<CowVector<Value>> held;
+    std::size_t count = 0;
+    for (const auto& l : lists) {
+        if (l.empty()) continue;
+        held.push_back(l);
+        count += l.size();
+    }
+    if (held.empty()) return {};
+    if (held.size() == 1) return held.front();
+    if (count < KeepLastLater) {
+        std::vector<Value> out;
+        out.reserve(count);
+        for (const auto& l : held) {
+            ForEachRun(l, [&](std::span<const Value> r) { out.insert(out.end(), r.begin(), r.end()); });
+        }
+        return CowVector<Value>(std::move(out));
+    }
+    for (const auto& l : held) {
+        ForEachRun(l, [&](std::span<const Value> r) {
+            if (!r.empty()) runs.push_back(Run{nullptr, 0, 0, r});
+        });
+    }
+    return CowVector<Value>::Lazy(std::make_shared<const RunList>(std::move(held), std::move(runs), count));
+}
+
+bool IdenticalLists(const std::vector<const CowVector<Value>*>& a, const CowVector<Value>& b) {
+    std::size_t n = 0;
+    for (const auto* l : a) n += l->size();
+    if (n != b.size()) return false;
+    std::vector<std::span<const Value>> as, bs;
+    for (const auto* l : a) {
+        ForEachRun(*l, [&](std::span<const Value> r) { as.push_back(r); });
+    }
+    ForEachRun(b, [&](std::span<const Value> r) { bs.push_back(r); });
+    std::size_t i = 0, j = 0, ai = 0, bj = 0;  // the run of each, and where in it
+    while (i < as.size() && j < bs.size()) {
+        if (ai == as[i].size()) {
+            ++i;
+            ai = 0;
+            continue;
+        }
+        if (bj == bs[j].size()) {
+            ++j;
+            bj = 0;
+            continue;
+        }
+        const std::size_t left = std::min(as[i].size() - ai, bs[j].size() - bj);
+        // The same values of one vector: identical without a look.
+        if (&as[i][ai] != &bs[j][bj]) {
+            for (std::size_t k = 0; k < left; ++k) {
+                if (!Identical(as[i][ai + k], bs[j][bj + k])) return false;
+            }
+        }
+        ai += left;
+        bj += left;
+    }
+    return true;
 }
 
 // KeepLast(a ++ b) = (KeepLast(a) without the values of b) ++ KeepLast(b):
@@ -523,6 +605,11 @@ void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more) {
         // KeepLast(more), which shares more when it has no duplicates.
         values = more;
         KeepLast(values);
+        return;
+    }
+    // Lists in runs stay that: neither is made, nor is the result.
+    if (inRuns(values) || inRuns(more)) {
+        values = KeepLastOf({&values, &more});
         return;
     }
     // The values of more: the last of each kept.

@@ -74,6 +74,10 @@ public:
     // storage that isn't kept apart, which the record then holds itself.
     virtual std::optional<ident::Digest> Keep(const std::shared_ptr<const ListStorage>& list) = 0;
     virtual std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map) = 0;
+    // The same of a list whose storage may be lazy: one in runs
+    // (dsl::LazyVector::InRuns) is kept as it is read from its runs, where
+    // the store can, and not made for it.
+    virtual std::optional<ident::Digest> Keep(const dsl::CowVector<dsl::Value>& list) { return Keep(list.Share()); }
     // The storage kept under a hash; null if it can't be read.
     virtual std::shared_ptr<const ListStorage> List(const ident::Digest& d) = 0;
     virtual std::shared_ptr<const MapStorage> Map(const ident::Digest& d) = 0;
@@ -526,6 +530,36 @@ struct Codec<dsl::CowVector<T>> {
                 w.Byte(w.digests ? 1 : 3);
                 w.out.append(reinterpret_cast<const char*>(lazy->Digest()->data()), lazy->Digest()->size());
                 return;
+            }
+            // A list in runs of other lists' values, not made: its hash is
+            // of its values as its runs give them, the bytes that a vector
+            // of them has, and it is kept from its runs. Not one of a
+            // member beside another, which is small and kept as that.
+            if (const auto* lazy = v.Pieces(); lazy && lazy->InRuns() && !lazy->Made() && !w.beside && (w.digests || w.blobs)) {
+                if (w.digests) {
+                    const auto p = v.Hold();
+                    std::optional<ident::Digest> d;
+                    if (w.memo) d = w.memo->Find(p.get(), &TypeTag<ListStorage>::tag);
+                    if (!d) {
+                        Writer sub;
+                        sub.digests = true;
+                        sub.memo = w.memo;
+                        sub.Uint(lazy->Count());
+                        for (const auto& piece : lazy->Pieces()) {
+                            for (const auto& e : piece.own) keep::Put(sub, e);
+                        }
+                        d = ident::HashBytes(sub.out);
+                        if (w.memo) w.memo->Add(p, &TypeTag<ListStorage>::tag, *d);
+                    }
+                    w.Byte(1);
+                    w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
+                    return;
+                }
+                if (auto d = w.blobs->Keep(v)) {
+                    w.Byte(3);
+                    w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
+                    return;
+                }
             }
         }
         auto p = v.Share();

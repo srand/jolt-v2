@@ -726,12 +726,15 @@ public:
                 if (item.kind != Value::Kind::path || !item.place) return false;
             }
             return true;
-        case K::list:
+        case K::list: {
             if (v.kind != Value::Kind::list) return false;
-            for (const auto& item : v.items) {
-                if (!Conforms(item, *t.elem)) return false;
-            }
-            return true;
+            // A list in runs isn't made for it.
+            bool all = true;
+            ForEachRun(v.items, [&](std::span<const Value> run) {
+                for (const auto& item : run) all = all && Conforms(item, *t.elem);
+            });
+            return all;
+        }
         case K::map:
             if (v.kind != Value::Kind::map) return false;
             for (const auto& en : v.entries) {

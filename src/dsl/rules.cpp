@@ -5145,17 +5145,6 @@ private:
         ctx.workspace_dir = ctx_.workspace_dir;  // CXX-010
         auto addHeaders = [](std::vector<Value>& to, const Value* v) {
             if (!v || v->kind != Value::Kind::list) return;
-            // A list that isn't made yet and knows where its values are, as
-            // the one merged of many dependencies' headers: copied from
-            // there, without a vector of its own in between.
-            if (const auto* lazy = v->items.Pieces(); lazy && !lazy->Made()) {
-                if (const auto* items = lazy->Sources()) {
-                    for (const Value* h : *items) {
-                        if (h->kind == Value::Kind::path) to.push_back(*h);
-                    }
-                    return;
-                }
-            }
             for (const auto& h : v->items) {
                 if (h.kind == Value::Kind::path) to.push_back(h);
             }
@@ -5168,32 +5157,35 @@ private:
         std::vector<Value> ownHeaders;
         addHeaders(ownHeaders, scope.Find("headers"));
         if (!candidates_ || candidates_->first != ownHeaders) {
-            std::vector<const Value*> lists;  // the dependencies' headers
-            std::size_t count = ownHeaders.size();
+            // Its own, then the dependencies': theirs are lists of paths,
+            // which the list of candidates holds as they are, neither
+            // copied nor, if they are in runs, made (dsl::JoinLater). A task
+            // without headers of its own, as a program or a test usually
+            // is, has the list its dependencies gave it.
+            const auto paths = [](const CowVector<Value>& items) {
+                bool all = true;
+                ForEachRun(items, [&](std::span<const Value> run) {
+                    for (const Value& h : run) all = all && h.kind == Value::Kind::path;
+                });
+                return all;
+            };
+            std::vector<CowVector<Value>> lists;
+            if (!ownHeaders.empty()) lists.emplace_back(ownHeaders);
             for (const auto& [art, fieldsOf] : deps_.entries) {
                 if (art != "headers") continue;
                 for (const auto& [name, v] : fieldsOf.entries) {
                     if (name != "files" || v.kind != Value::Kind::list || v.items.empty()) continue;
-                    lists.push_back(&v);
-                    count += v.items.size();
+                    if (paths(v.items)) {
+                        lists.push_back(v.items);
+                        continue;
+                    }
+                    std::vector<Value> only;
+                    addHeaders(only, &v);
+                    lists.emplace_back(std::move(only));
                 }
             }
-            const auto paths = [](const Value& v) {
-                return std::all_of(v.items.begin(), v.items.end(), [](const Value& h) { return h.kind == Value::Kind::path; });
-            };
-            if (ownHeaders.empty() && lists.size() == 1 && paths(*lists.front())) {
-                // A task without headers of its own, as a program or a test
-                // usually is: its candidates are the list its dependencies
-                // gave it, which it shares rather than copies.
-                candidates_.emplace(std::move(ownHeaders), cxx::CandidateHeaders(lists.front()->items.Share()));
-            } else {
-                std::vector<Value> all;
-                all.reserve(count);
-                all.insert(all.end(), ownHeaders.begin(), ownHeaders.end());
-                for (const Value* v : lists) addHeaders(all, v);
-                candidates_.emplace(std::move(ownHeaders), cxx::CandidateHeaders(std::move(all)));
-            }
-            if (auto list = candidates_->second.Shared()) out_.candidate_lists.emplace_back(std::move(list));
+            candidates_.emplace(std::move(ownHeaders), cxx::CandidateHeaders(JoinLater(lists)));
+            if (!candidates_->second.empty()) out_.candidate_lists.push_back(candidates_->second.List());
         }
         ctx.candidate_headers = candidates_->second;
         ctx.object_language = [this](const Value& o) -> std::optional<std::string> {

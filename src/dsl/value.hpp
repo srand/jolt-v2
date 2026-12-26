@@ -129,11 +129,13 @@ public:
         made_.store(true, std::memory_order_release);
     }
     virtual std::span<const Piece> Pieces() const = 0;
-    // The items it is made of, in order, each where another list holds
-    // it, if that is how it knows them: who copies or compares them once
-    // needn't make the list for it. Null for a list that knows them in no
-    // such way. They are valid as long as the list is, made or not.
-    virtual const std::vector<const T*>* Sources() const { return nullptr; }
+    // Whether its pieces are all runs of items that other lists hold,
+    // known without making it: who reads it by Pieces() then reads every
+    // item of it where those lists have it, and the list stays what it is.
+    // False for a list with pieces of other lazy lists, or whose pieces
+    // are its own vector's. The runs are valid as long as the list is,
+    // made or not.
+    virtual bool InRuns() const { return false; }
     // The hash that its content is kept under, if it is kept (ENGINE-020):
     // who needs that hash needn't make the list for it.
     virtual const std::array<unsigned char, 32>* Digest() const { return nullptr; }
@@ -372,6 +374,9 @@ public:
         if (this->lazy_) [[unlikely]] lazy()->Make();
         return p_;
     }
+    // The storage as it is, lazy storage not made: for who holds it, or
+    // knows it by its address, and reads it by Pieces() if it isn't made.
+    std::shared_ptr<const vector_type> Hold() const { return p_; }
     // The lazy storage it shares, made or not; null if its storage isn't
     // lazy. What identifies the storage without making it is Id().
     const LazyVector<T>* Pieces() const { return this->lazy_ ? lazy() : nullptr; }
@@ -546,14 +551,35 @@ void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more);
 // KeepLast of the lists one after the other: the same as appending each in
 // turn with AppendKeepLast, but linear in their lengths together, however
 // many there are. One list without duplicates is shared, not copied.
-// A long result isn't made until something reads its values: it holds the
-// lists and where each kept value is in them (LazyVector::Sources), so that
-// a list which is only copied into another, as the headers of a task's
-// dependencies are into its candidate headers, is never a vector of its
-// own.
+// A long result isn't made until something reads it as a vector: it holds
+// the lists and is the runs of their values that it keeps
+// (LazyVector::InRuns), and a list in runs that it is given isn't made
+// either. The headers of a task's dependencies are such lists: each of
+// them, and each list made of them further up, is then as big as the
+// number of runs it has, a few for each task below it, and not as the
+// number of headers, which every task instance would hold a copy of.
 CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists);
 // The least number of values of a result that isn't made at once.
 inline constexpr std::size_t KeepLastLater = 64;
+// The lists one after another, every value of them: as KeepLastOf, a
+// result of KeepLastLater values or more holds the lists and isn't made
+// until it is read as a vector. One list is itself.
+CowVector<Value> JoinLater(const std::vector<CowVector<Value>>& lists);
+// Calls fn(std::span<const Value>) with the list's values, in order, in
+// runs: those of a list in runs (LazyVector::InRuns), which isn't made
+// for it, and any other list as one run.
+template <class F>
+void ForEachRun(const CowVector<Value>& list, F&& fn) {
+    if (const auto* lazy = list.Pieces(); lazy && lazy->InRuns()) {
+        for (const auto& p : lazy->Pieces()) fn(p.own);
+        return;
+    }
+    if (!list.empty()) fn(std::span<const Value>(list.Get()));
+}
+// Whether a's values are those of b, in order, each identical (Identical):
+// lists in runs aren't made for it, and values that the two have in the
+// same place in memory aren't compared.
+bool IdenticalLists(const std::vector<const CowVector<Value>*>& a, const CowVector<Value>& b);
 
 // Whether the two have the same place in an artifact, or neither has one
 // (DSL-037).
