@@ -42,7 +42,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Rule params that requests can set directly, and rethinking components and classes as namespaces (DSL-010), are separate requirements. Jolt's own jolt.verify (rules/jolt.rules) can move to this rule once it is built. The language server (IDE-001) and the DSL documentation follow. Amended 2026-12-17 (user-approved, DSL-034): rule 9, the toolchain artifact of a program built with a toolchain from a task. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S10 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
+    "notes": "Rule params that requests can set directly, and rethinking components and classes as namespaces (DSL-010), are separate requirements. Jolt's own jolt.verify (rules/jolt.rules) can move to this rule once it is built. The language server (IDE-001) and the DSL documentation follow. Amended 2026-12-17 (user-approved, DSL-034): rule 9, the toolchain artifact of a program built with a toolchain from a task. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S10 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }

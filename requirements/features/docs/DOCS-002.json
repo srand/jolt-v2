@@ -38,7 +38,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Needs DSL-008 rule 3 (family doxygen). The acceptance tests run doxygen (and dot for the graph test), which shell.nix must provide and jolt.verify must grant with use host.doxygen and use host.dot. WARN_AS_ERROR = FAIL_ON_WARNINGS needs doxygen 1.9.0 or later; an older doxygen fails the job with doxygen's own error about the value. User's decisions 2026-12-15: doxygen as a granted host program on a Doxyfile param, overrides, warnings_as_errors as WARN_AS_ERROR, html and optional xml artifacts, no timestamps. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S08 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
+    "notes": "Needs DSL-008 rule 3 (family doxygen). The acceptance tests run doxygen (and dot for the graph test), which shell.nix must provide and jolt.verify must grant with use host.doxygen and use host.dot. WARN_AS_ERROR = FAIL_ON_WARNINGS needs doxygen 1.9.0 or later; an older doxygen fails the job with doxygen's own error about the value. User's decisions 2026-12-15: doxygen as a granted host program on a Doxyfile param, overrides, warnings_as_errors as WARN_AS_ERROR, html and optional xml artifacts, no timestamps. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S08 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }

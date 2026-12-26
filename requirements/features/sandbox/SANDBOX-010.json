@@ -41,7 +41,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Tests of i386 programs need an i386 program (the test program can build one with gcc -m32 where the toolchain has 32-bit support, or carry a tiny static one); tests of emulation register nothing themselves and skip with a message on machines without a matching binfmt_misc registration. Amended 2026-12-25 (user-approved, SANDBOX-011): a violation is reported in a build that audits, so scenarios S02 and S03 run jolt build --audit. Rule 5 and S06 amended 2026-12-26 (SANDBOX-011, awaiting approval): the error that names the emulator comes from the same watching of a job's system calls as sandbox violations do, which only a build that audits does, so it is an audit's; before, every build gave it."
+    "notes": "Tests of i386 programs need an i386 program (the test program can build one with gcc -m32 where the toolchain has 32-bit support, or carry a tiny static one); tests of emulation register nothing themselves and skip with a message on machines without a matching binfmt_misc registration. Amended 2026-12-25 (user-approved, SANDBOX-011): a violation is reported in a build that audits, so scenarios S02 and S03 run jolt build --audit. Rule 5 and S06 amended 2026-12-26 (user-approved, SANDBOX-011): the error that names the emulator comes from the same watching of a job's system calls as sandbox violations do, which only a build that audits does, so it is an audit's; before, every build gave it."
   },
   "open_questions": []
 }

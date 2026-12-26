@@ -39,7 +39,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Needs DSL-008 rule 3 (family mkdocs). The acceptance tests install mkdocs and the packages it requires from wheels served by the test program's package index, pinned in a test packages file (PYTHON-001), as PYTHON-002's tests do for pytest; shell.nix must provide those wheels (like JOLT_TEST_PYTHON_PYTEST). A build date other than 1970-01-01, for example from the commit's date, would be a later requirement. User's decisions 2026-12-15: MkDocs through the python toolchain with pinned packages, --strict, an html artifact, deterministic output. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S06 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
+    "notes": "Needs DSL-008 rule 3 (family mkdocs). The acceptance tests install mkdocs and the packages it requires from wheels served by the test program's package index, pinned in a test packages file (PYTHON-001), as PYTHON-002's tests do for pytest; shell.nix must provide those wheels (like JOLT_TEST_PYTHON_PYTEST). A build date other than 1970-01-01, for example from the commit's date, would be a later requirement. User's decisions 2026-12-15: MkDocs through the python toolchain with pinned packages, --strict, an html artifact, deterministic output. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S06 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }

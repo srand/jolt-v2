@@ -46,7 +46,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Tests install pytest from wheels served by the test program's package index (PYTHON-001). Deferred to a later requirement (decided 2026-12-10): with parallel = true, giving sources as candidates and letting each pytest.test job write a depfile of the source files of the modules it imported (IDENT-002), so that editing one module runs only the test files that import it; until then every job's inputs are all of sources and data (rule 2). Amended 2026-12-26 (SANDBOX-011 rule 8, awaiting approval): the sandbox's error is given in a build that audits, so S07 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
+    "notes": "Tests install pytest from wheels served by the test program's package index (PYTHON-001). Deferred to a later requirement (decided 2026-12-10): with parallel = true, giving sources as candidates and letting each pytest.test job write a depfile of the source files of the modules it imported (IDENT-002), so that editing one module runs only the test files that import it; until then every job's inputs are all of sources and data (rule 2). Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S07 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
   },
   "open_questions": []
 }
