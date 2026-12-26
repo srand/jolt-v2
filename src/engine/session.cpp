@@ -1370,7 +1370,7 @@ private:
         dsl::TaskDef def;
         dsl::BoundParams params;
         const dsl::Config* cfg = nullptr;
-        std::shared_ptr<std::vector<dsl::DeclaredJob>> jobs;
+        std::shared_ptr<const std::vector<dsl::DeclaredJob>> jobs;
         std::vector<std::string> env;
         std::set<std::string> reads;
         SharedMap<std::string, std::string> staged;
@@ -1501,7 +1501,7 @@ private:
     // (ENGINE-004).
     struct Declared {
         RunRequest req;
-        std::shared_ptr<dsl::DeclaredJob> job;
+        std::shared_ptr<const dsl::DeclaredJob> job;
         std::set<std::string> producers;  // the jobs whose outputs it reads, by id
         std::string instance;
         std::size_t index = 0;            // among its instance's jobs
@@ -7100,7 +7100,7 @@ private:
             if (auto it = versions_.find(id); it != versions_.end()) return it->second;
         }
         RunRequest req;
-        std::shared_ptr<dsl::DeclaredJob> job;
+        std::shared_ptr<const dsl::DeclaredJob> job;
         std::set<std::string> producers;
         {
             std::lock_guard lock(mu_);
@@ -7690,7 +7690,7 @@ private:
     // cache lost its artifact since its record was matched.
     void deferJobs(const std::string& name, std::shared_ptr<DeferredJobs> later, const InstanceFingerprints& kept) {
         const dsl::TaskDef& def = later->def;
-        std::vector<dsl::DeclaredJob>& jobs = *later->jobs;
+        const std::vector<dsl::DeclaredJob>& jobs = *later->jobs;
         {
             std::lock_guard lock(*fpsMu_);
             for (const auto& j : kept.jobs) (*fps_)[j.id] = j.fingerprint;
@@ -7710,7 +7710,7 @@ private:
             d.req.task_dir = taskDir;
             d.req.workspace = workspace;
             d.req.config = later->cfg;
-            d.job = std::shared_ptr<dsl::DeclaredJob>(later->jobs, &jobs[k]);
+            d.job = std::shared_ptr<const dsl::DeclaredJob>(later->jobs, &jobs[k]);  // an alias: it holds the vector
             d.instance = name;
             d.index = k;
             made.push_back(nodes.extract(nodes.insert_or_assign(job.id, std::move(d)).first));
@@ -7922,7 +7922,7 @@ private:
     // cmake.edge jobs its cmake.import job creates (CMAKE-002).
     JobError createJobs(const std::string& id) {
         RunRequest req;
-        std::shared_ptr<dsl::DeclaredJob> job;
+        std::shared_ptr<const dsl::DeclaredJob> job;
         {
             std::lock_guard lock(mu_);
             const Declared& d = declared_.at(id);
@@ -8130,7 +8130,7 @@ private:
 
     // A job without the paths that stand for the outputs of jobs a for each
     // didn't create, in its inputs, fields, arguments and ${tmp} files.
-    static std::shared_ptr<dsl::DeclaredJob> withoutCreatedOutputs(const std::shared_ptr<dsl::DeclaredJob>& job) {
+    static std::shared_ptr<const dsl::DeclaredJob> withoutCreatedOutputs(const std::shared_ptr<const dsl::DeclaredJob>& job) {
         auto isArg = [](const dsl::Value& a) {
             return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::path &&
                    dsl::IsCreatedOutputs(dsl::Value::Generated(a.segments[0].producer, a.segments[0].text));
@@ -8676,7 +8676,7 @@ private:
         struct Own {
             std::string id;
             RunRequest req;
-            std::shared_ptr<dsl::DeclaredJob> job;
+            std::shared_ptr<const dsl::DeclaredJob> job;
             ident::Digest fp{};
         };
         std::vector<Own> own;
@@ -8983,7 +8983,7 @@ private:
                     if (!check || !recipeChecksRun_) return unlessCheck(id, std::string(NotRun));
                 }
                 RunRequest req;
-                std::shared_ptr<dsl::DeclaredJob> job;
+                std::shared_ptr<const dsl::DeclaredJob> job;
                 std::set<std::string> producers;
                 bool local;
                 std::vector<SessionPart> sessionParts;
@@ -9421,7 +9421,7 @@ private:
             // Its request only now that its fingerprint can be computed, as
             // it is with the jobs it reads.
             RunRequest req;
-            std::shared_ptr<dsl::DeclaredJob> job;
+            std::shared_ptr<const dsl::DeclaredJob> job;
             {
                 std::lock_guard lock(mu_);
                 const Declared& d = declared_.at(id);
@@ -12516,7 +12516,7 @@ private:
         const dsl::TaskEvaluation& te = *ev.evaluation;
         std::vector<std::pair<std::string, dsl::Value>> instReads;
         for (const auto& r : ev.reads) instReads.emplace_back(r, cfg.attrs.at(r));
-        auto jobs = te.jobs;
+        dsl::CowVector<dsl::DeclaredJob> jobs(te.jobs);
         auto env = te.env;
         auto headerSources = te.header_sources;
         auto exports = te.exports;
@@ -12540,7 +12540,7 @@ private:
         auto& inst = instances_.at(name);
         inst.reads.swap(instReads);
         inst.checks.swap(checksRead);
-        inst.info.jobs.swap(jobs);
+        std::swap(inst.info.jobs, jobs);
         inst.info.env.swap(env);
         inst.info.header_sources.swap(headerSources);
         inst.exports.swap(exports);
@@ -13571,7 +13571,14 @@ private:
             later->def = def;
             later->params = params;
             later->cfg = &cfg;
-            later->jobs = std::make_shared<std::vector<dsl::DeclaredJob>>(std::move(te.jobs));
+            // The jobs its record holds (recordEvaluated), which this
+            // shares: the evaluation's own go with it.
+            {
+                std::lock_guard lock(mu_);
+                const auto& recorded = instances_.at(name).info.jobs;
+                if (!te.jobs.empty() && recorded.size() == te.jobs.size()) later->jobs = recorded.Share();
+            }
+            if (!later->jobs) later->jobs = std::make_shared<const std::vector<dsl::DeclaredJob>>(std::move(te.jobs));
             te.jobs.clear();
             later->env = te.env;
             later->reads = std::move(reads);
@@ -13825,7 +13832,7 @@ private:
         }
         build_.Add(JobSpec{"compdb", d.req.name, std::move(deps), [this, id, creq = std::shared_ptr<const CompdbRequest>(std::move(creq))](JobContext&) -> JobError {
             RunRequest req;
-            std::shared_ptr<dsl::DeclaredJob> job;
+            std::shared_ptr<const dsl::DeclaredJob> job;
             std::set<std::string> producers;
             {
                 std::lock_guard lock(mu_);

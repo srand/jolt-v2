@@ -363,7 +363,11 @@ struct InstanceInfo {
     std::string task;
     std::string config;
     std::vector<std::string> deps;   // names of the task instances it requires, in order
-    std::vector<dsl::DeclaredJob> jobs;  // the jobs its rules declare (DSL-008), then those they created (ADR-0004)
+    // The jobs its rules declare (DSL-008), then those they created
+    // (ADR-0004). Shared, until one is added, with what holds the jobs of
+    // a task instance whose declarations are left for later (IDENT-005):
+    // one copy of them, not two.
+    dsl::CowVector<dsl::DeclaredJob> jobs;
     std::vector<std::string> env;        // environment variables passed into its jobs (DSL-003)
     std::vector<dsl::Value> header_sources;  // of its C/C++ rules, which jolt generate compdb indexes (CXX-012 rule 4)
     std::vector<std::string> fingerprints;  // of its jobs, in the order of jobs, once they ran or hit
