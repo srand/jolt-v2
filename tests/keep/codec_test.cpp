@@ -142,6 +142,55 @@ TEST(ENGINE020, Codec_APathIsAByteAndItsText) {
     EXPECT_EQ(keep::Encode(Value::String("-O2")).size(), 2 + 3u);
 }
 
+// A value whose parts are bytes alone, as a file of a list is, is passed
+// without being made, to where reading it ends; any other isn't passed.
+TEST(ENGINE020, Codec_AValueWhosePartsAreBytesIsPassedWithoutBeingMade) {
+    auto passed = [](const Value& v) {
+        const std::string bytes = keep::Encode(v);
+        keep::Reader r(bytes);
+        const bool ok = keep::Codec<Value>::Skip(r);
+        if (ok) {
+            EXPECT_EQ(r.at, bytes.size()) << bytes;
+        }
+        // Cut short anywhere, it isn't.
+        for (std::size_t n = 0; ok && n < bytes.size(); ++n) {
+            keep::Reader cut(std::string_view(bytes).substr(0, n));
+            EXPECT_FALSE(keep::Codec<Value>::Skip(cut)) << n;
+        }
+        return ok;
+    };
+    Value generated = Value::Path("gen/a.pb.h");
+    generated.producer = "lib:protoc#1";
+    EXPECT_TRUE(passed(Value::Path("include/lib.h")));
+    EXPECT_TRUE(passed(generated));
+    EXPECT_TRUE(passed(Value::String("-O2")));
+    EXPECT_TRUE(passed(Value::Int(-7)));
+    EXPECT_TRUE(passed(Value::Size(4096)));
+    EXPECT_TRUE(passed(Value::Bool(true)));
+    // Segments (those of "" among them: it has none), items, entries, a
+    // place, a part its kind doesn't use.
+    EXPECT_FALSE(passed(Value::String("")));
+    Value placeholder = Value::String("x");
+    placeholder.segments = {dsl::Segment(dsl::Segment::Kind::text, "-o"), dsl::Segment(dsl::Segment::Kind::placeholder, "out")};
+    EXPECT_FALSE(passed(placeholder));
+    Value list;
+    list.kind = Value::Kind::list;
+    list.items = {Value::Path("a.h")};
+    EXPECT_FALSE(passed(list));
+    Value placed = Value::Path("a.out");
+    placed.place = std::make_shared<const dsl::Placement>(dsl::Placement{dsl::Placement::Kind::as, "bin/a", 2, true});
+    EXPECT_FALSE(passed(placed));
+    Value odd = Value::Path("a.h");
+    odd.i = 3;
+    EXPECT_FALSE(passed(odd));
+    EXPECT_FALSE(passed(sample()));
+    // Bytes that are no value.
+    for (const std::string& bytes : {std::string("\x0f"), std::string("\x45x", 2), std::string("\x01\x02", 2)}) {
+        keep::Reader r(bytes);
+        EXPECT_FALSE(keep::Codec<Value>::Skip(r)) << bytes;
+    }
+}
+
 TEST(ENGINE020, Codec_SharedStorageIsWrittenOnceAndSharedAgain) {
     std::vector<Value> headers;
     for (int k = 0; k < 100; ++k) headers.push_back(Value::Path("include/h" + std::to_string(k) + ".h"));

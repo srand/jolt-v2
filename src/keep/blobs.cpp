@@ -70,20 +70,105 @@ std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base) {
 KeptList::KeptList(const ident::Digest& d, ListStorage whole) : dsl::LazyVector<dsl::Value>(std::move(whole)), digest_(d) {
     const ListStorage& items = *this;
     pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(items)});
+    piecesMade_.store(true, std::memory_order_release);
 }
+
+KeptList::KeptList(const ident::Digest& d, std::string bytes, std::size_t at, std::size_t count)
+    : dsl::LazyVector<dsl::Value>(count), digest_(d), bytes_(std::move(bytes)), at_(at) {}
 
 KeptList::KeptList(const ident::Digest& d, std::shared_ptr<const ListStorage> held)
     : dsl::LazyVector<dsl::Value>(held->size()), digest_(d), held_(std::move(held)) {
     pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(*held_)});
+    piecesMade_.store(true, std::memory_order_release);
 }
 
 KeptList::KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count)
     : dsl::LazyVector<dsl::Value>(count), digest_(d), base_(std::move(base)), delta_(std::move(delta)) {
+    deltaMade_.store(true, std::memory_order_release);
+    deltaPieces();
+    piecesMade_.store(true, std::memory_order_release);
+}
+
+KeptList::KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, std::string bytes, std::size_t at, std::size_t count)
+    : dsl::LazyVector<dsl::Value>(count), digest_(d), base_(std::move(base)), bytes_(std::move(bytes)), at_(at) {}
+
+void KeptList::deltaPieces() const {
     pieces_.reserve(delta_.parts.size());
     for (const auto& part : delta_.parts) {
         if (part.run) pieces_.push_back(Piece{base_.get(), part.start, part.count, {}});
         else pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(part.values)});
     }
+}
+
+void KeptList::makePieces() const {
+    std::lock_guard lock(piecesMu_);
+    if (piecesMade_.load(std::memory_order_relaxed)) return;
+    if (base_) {
+        (void)delta();
+        deltaPieces();
+    } else {
+        // Kept whole: its values are its vector's.
+        Make();
+        const ListStorage& items = *this;
+        pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(items)});
+    }
+    piecesMade_.store(true, std::memory_order_release);
+}
+
+const ListDelta& KeptList::delta() const {
+    if (deltaMade_.load(std::memory_order_acquire)) return delta_;
+    std::lock_guard lock(bytesMu_);
+    if (deltaMade_.load(std::memory_order_relaxed)) return delta_;
+    Reader r(bytes_);
+    r.at = at_;
+    Get(r, delta_);  // whole: Delta
+    std::string().swap(bytes_);
+    deltaMade_.store(true, std::memory_order_release);
+    return delta_;
+}
+
+std::optional<std::size_t> KeptList::Whole(std::string_view bytes, std::size_t at) {
+    if (at > bytes.size()) return std::nullopt;
+    Reader r(bytes);
+    r.at = at;
+    const std::size_t n = r.Count();
+    for (std::size_t k = 0; k < n; ++k) {
+        if (!r.ok || !Codec<dsl::Value>::Skip(r)) return std::nullopt;
+    }
+    if (!r.ok || r.at != bytes.size()) return std::nullopt;
+    return n;
+}
+
+// As Put writes a ListDelta: its parts, each whether it is a run, the
+// run's start and count, and its values.
+std::optional<std::vector<KeptList::Shape>> KeptList::Delta(std::string_view bytes, std::size_t at) {
+    if (at > bytes.size()) return std::nullopt;
+    Reader r(bytes);
+    r.at = at;
+    const std::size_t parts = r.Count();
+    std::vector<Shape> out;
+    out.reserve(parts);
+    for (std::size_t p = 0; p < parts; ++p) {
+        const std::uint8_t run = r.Byte();
+        const std::uint64_t start = r.Uint(), count = r.Uint();
+        const std::size_t values = r.Count();
+        if (!r.ok || run > 1) return std::nullopt;
+        for (std::size_t k = 0; k < values; ++k) {
+            if (!Codec<dsl::Value>::Skip(r)) return std::nullopt;
+        }
+        out.push_back(run ? Shape{true, start, count} : Shape{false, 0, values});
+    }
+    if (!r.ok || r.at != bytes.size()) return std::nullopt;
+    return out;
+}
+
+std::optional<std::size_t> KeptList::Sized(const std::vector<Shape>& d, std::size_t n) {
+    std::size_t count = 0;
+    for (const auto& part : d) {
+        if (part.run && (part.start > n || part.count > n - part.start)) return std::nullopt;
+        count += part.count;
+    }
+    return count;
 }
 
 KeptList::KeptList(std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count)
@@ -122,6 +207,15 @@ void KeptList::Fill(ListStorage& into) const {
         into = *held_;
         return;
     }
+    if (!base_) {
+        // Kept whole, as its bytes: they go once the vector holds them.
+        std::lock_guard lock(bytesMu_);
+        Reader r(bytes_);
+        r.at = at_;
+        Get(r, into);  // whole: Whole
+        std::string().swap(bytes_);
+        return;
+    }
     // The bases below it first, the deepest first: each then finds its
     // own made, and none calls further down than that.
     std::vector<const KeptList*> below;
@@ -129,7 +223,7 @@ void KeptList::Fill(ListStorage& into) const {
     for (std::size_t i = below.size(); i-- > 0;) below[i]->Make();
     const ListStorage& base = base_->Items();
     into.reserve(Count());
-    for (const auto& part : delta_.parts) {
+    for (const auto& part : delta().parts) {
         if (!part.run) into.insert(into.end(), part.values.begin(), part.values.end());
         else into.insert(into.end(), base.begin() + part.start, base.begin() + part.start + part.count);  // in the base: Sized
     }
@@ -429,7 +523,14 @@ std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
         }
         return it->second;
     };
-    std::vector<std::pair<ident::Digest, ListDelta>> above;  // want first
+    struct Above {
+        ident::Digest digest;
+        ListDelta delta;  // made, if it isn't told of its bytes
+        std::optional<std::vector<KeptList::Shape>> shape;
+        std::string bytes;  // its file's
+        std::size_t at = 0;  // where its delta is in them
+    };
+    std::vector<Above> above;  // want first
     std::shared_ptr<const KeptList> base;
     ident::Digest d = want;
     for (;;) {
@@ -452,17 +553,28 @@ std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
         if (auto bytes = above.size() < longest ? store_->ReadBlob(d) : std::nullopt) {
             Reader r(*bytes);
             const std::uint8_t kind = r.Byte();
+            // A list whose values are told without being made, as a
+            // list of files is, stays its bytes; any other is made here.
             if (kind == 0) {
-                ListStorage whole;
-                Get(r, whole);
-                if (r.ok && r.at == bytes->size() && !whole.empty()) base = add(std::make_shared<KeptList>(d, std::move(whole)));
+                if (auto count = r.ok ? KeptList::Whole(*bytes, r.at) : std::nullopt) {
+                    if (*count > 0) base = add(std::make_shared<KeptList>(d, std::move(*bytes), r.at, *count));
+                } else {
+                    ListStorage whole;
+                    Get(r, whole);
+                    if (r.ok && r.at == bytes->size() && !whole.empty()) base = add(std::make_shared<KeptList>(d, std::move(whole)));
+                }
             } else if (kind == 1) {
-                ListDelta delta;
                 Get(r, next);
-                Get(r, delta);
-                if (r.ok && r.at == bytes->size()) {
-                    above.emplace_back(d, std::move(delta));
+                if (auto shape = r.ok ? KeptList::Delta(*bytes, r.at) : std::nullopt) {
+                    above.push_back(Above{d, {}, std::move(shape), std::move(*bytes), r.at});
                     read = true;
+                } else {
+                    ListDelta delta;
+                    Get(r, delta);
+                    if (r.ok && r.at == bytes->size()) {
+                        above.push_back(Above{d, std::move(delta), std::nullopt, {}, 0});
+                        read = true;
+                    }
                 }
             }
         }
@@ -471,18 +583,20 @@ std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
             // One that can't be read is in the way of keeping it again, and
             // so are those made of it.
             if (store_->HasBlob(d)) store_->DropBlob(d);
-            for (const auto& [ad, delta] : above) store_->DropBlob(ad);
+            for (const auto& a : above) store_->DropBlob(a.digest);
             return nullptr;
         }
         d = next;
     }
     for (std::size_t i = above.size(); i-- > 0;) {
-        auto count = KeptList::Sized(above[i].second, base->Count());
+        Above& a = above[i];
+        auto count = a.shape ? KeptList::Sized(*a.shape, base->Count()) : KeptList::Sized(a.delta, base->Count());
         if (!count || *count == 0) {
-            for (std::size_t j = 0; j <= i; ++j) store_->DropBlob(above[j].first);
+            for (std::size_t j = 0; j <= i; ++j) store_->DropBlob(above[j].digest);
             return nullptr;
         }
-        base = add(std::make_shared<KeptList>(above[i].first, base, std::move(above[i].second), *count));
+        base = add(a.shape ? std::make_shared<KeptList>(a.digest, base, std::move(a.bytes), a.at, *count)
+                           : std::make_shared<KeptList>(a.digest, base, std::move(a.delta), *count));
     }
     return base;
 }

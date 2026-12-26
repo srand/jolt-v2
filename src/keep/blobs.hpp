@@ -41,15 +41,23 @@ std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base);
 // stays that until it is read as a vector (dsl::LazyVector), and who reads
 // it by its pieces, each a run of the base or values of its own, never
 // makes it. A chain of them is as long as the chain of task instances that
-// require each other.
+// require each other. One whose values are told without being made (a
+// list of files) is its file's bytes until its pieces or its vector are
+// asked for: a build that runs none of a task instance's jobs asks for
+// neither.
 class KeptList final : public dsl::LazyVector<dsl::Value> {
 public:
     // A list kept whole.
     KeptList(const ident::Digest& d, ListStorage whole);
+    // The same, as its file's bytes: its count values are bytes from at
+    // (Whole).
+    KeptList(const ident::Digest& d, std::string bytes, std::size_t at, std::size_t count);
     // Storage that the session holds as a vector, as the base of others.
     KeptList(const ident::Digest& d, std::shared_ptr<const ListStorage> held);
     // What a delta gives of a base: count values (Sized).
     KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count);
+    // The same, the delta its file's bytes from at (Delta).
+    KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, std::string bytes, std::size_t at, std::size_t count);
     // The same of a list that isn't kept apart (BlobStore::Near): it has
     // no hash.
     KeptList(std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count);
@@ -57,8 +65,24 @@ public:
     // values that the base hasn't.
     static std::optional<std::size_t> Sized(const ListDelta& d, std::size_t n);
 
+    // What bytes from at are, told without making a value: the count of a
+    // list's values; or a delta's parts, each a run of the base or a
+    // count of values of its own. Nothing if they aren't that and nothing
+    // more, or hold a value that isn't told so (Codec<dsl::Value>::Skip):
+    // making them tells which.
+    static std::optional<std::size_t> Whole(std::string_view bytes, std::size_t at);
+    struct Shape {
+        bool run = false;
+        std::size_t start = 0, count = 0;  // a run of the base; or count values of its own
+    };
+    static std::optional<std::vector<Shape>> Delta(std::string_view bytes, std::size_t at);
+    static std::optional<std::size_t> Sized(const std::vector<Shape>& d, std::size_t n);
+
     const std::array<unsigned char, 32>* Digest() const override { return apart_ ? &digest_ : nullptr; }
-    std::span<const Piece> Pieces() const override { return pieces_; }
+    std::span<const Piece> Pieces() const override {
+        if (!piecesMade_.load(std::memory_order_acquire)) makePieces();
+        return pieces_;
+    }
     // The values, made if they aren't.
     const ListStorage& Items() const;
     // The vector that holds them, made: the storage it was made around, or
@@ -74,8 +98,22 @@ private:
     bool apart_ = true;  // kept apart, under digest_
     std::shared_ptr<const KeptList> base_;
     std::shared_ptr<const ListStorage> held_;
-    ListDelta delta_;
-    std::vector<Piece> pieces_;
+    // Its file's bytes, until its values (one kept whole) or its delta are
+    // made of them; under bytesMu_.
+    mutable gopp::sync::Mutex bytesMu_;
+    mutable std::string bytes_;
+    std::size_t at_ = 0;
+    // The delta of one with a base, made when first asked for.
+    const ListDelta& delta() const;
+    mutable std::atomic<bool> deltaMade_{false};
+    mutable ListDelta delta_;
+    // Its pieces, made when first asked for: of one kept whole, its
+    // vector, which is made for them.
+    void makePieces() const;
+    void deltaPieces() const;
+    mutable std::atomic<bool> piecesMade_{false};
+    mutable gopp::sync::Mutex piecesMu_;
+    mutable std::vector<Piece> pieces_;
 };
 
 // What a map is of a base: the base's keys it doesn't have, and the

@@ -610,6 +610,11 @@ template <>
 struct Codec<dsl::Value> {
     static void Put(Writer& w, const dsl::Value& v);
     static void Get(Reader& r, dsl::Value& v);
+    // Passes a written value without making it, if it is one whose parts
+    // are bytes alone: a path, a string without placeholders, a number and
+    // the like, as the files of a list are. False for any other, and for
+    // bytes that aren't a value: Get tells which.
+    static bool Skip(Reader& r);
 };
 
 template <class T>

@@ -281,6 +281,146 @@ TEST(ENGINE020, Blobs_TheValuesOfAKeptListThatArentPlainPathsAreFoundWithoutMaki
     (void)gopp::os::RemoveAll(cache);
 }
 
+// A list of files is its file's bytes until its pieces or its vector are
+// asked for, whole or as what it adds to a base; a list with a value that
+// isn't told without being made (a command's argument with a placeholder)
+// is read as it was, and both read back what was kept.
+TEST(ENGINE020, Blobs_AKeptListIsReadBackWhateverItsValuesAre) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    Value generated = Value::Path("gen/a.pb.h");
+    generated.producer = "lib:protoc#1";
+    Value placeholder = Value::String("x");
+    placeholder.segments = {dsl::Segment(dsl::Segment::Kind::text, "-o"), dsl::Segment(dsl::Segment::Kind::placeholder, "out")};
+    Value nested;
+    nested.kind = Value::Kind::list;
+    nested.items = {Value::Path("n.h"), Value::String("s")};
+    for (bool files : {true, false}) {
+        keep::ListStorage below = headers("b", 60);
+        below[7] = generated;
+        below[8] = Value::String("-DX");
+        below[9] = Value::Int(3);
+        if (!files) below[20] = placeholder;
+        keep::ListStorage above = headers("a", 40);
+        above.insert(above.end(), below.begin(), below.end());
+        if (!files) above[3] = nested;
+        ident::Digest belowDigest{}, aboveDigest{};
+        {
+            keep::BlobStore blobs(&store, nullptr);
+            auto b = std::make_shared<const keep::ListStorage>(below);
+            belowDigest = *blobs.Keep(b, {});
+            aboveDigest = *blobs.Keep(std::make_shared<const keep::ListStorage>(above), {b});
+        }
+        {
+            keep::BlobStore blobs(&store, nullptr);
+            dsl::CowVector<Value> list = blobs.Lazy(aboveDigest);
+            ASSERT_EQ(list.size(), 100u) << files;
+            ASSERT_NE(list.Pieces(), nullptr);
+            EXPECT_FALSE(list.Pieces()->Made());
+            EXPECT_EQ(*list.Pieces()->Digest(), aboveDigest);
+            EXPECT_EQ(keep::DigestOf(list), keep::DigestOf(dsl::CowVector<Value>(std::make_shared<const keep::ListStorage>(above))));
+            // Its pieces: its own 40, then the list below, which isn't made
+            // for them: kept whole, a list of files is its bytes, and any
+            // other a vector from the start.
+            auto pieces = list.Pieces()->Pieces();
+            ASSERT_EQ(pieces.size(), 2u) << files;
+            ASSERT_EQ(pieces[0].own.size(), 40u);
+            EXPECT_TRUE(dsl::Identical(pieces[0].own[3], above[3]));
+            ASSERT_NE(pieces[1].base, nullptr);
+            EXPECT_EQ(pieces[1].count, 60u);
+            EXPECT_EQ(pieces[1].base->Made(), !files);
+            EXPECT_FALSE(list.Pieces()->Made());
+            // The pieces of a list kept whole are its vector's values.
+            auto whole = pieces[1].base->Pieces();
+            EXPECT_TRUE(pieces[1].base->Made());
+            ASSERT_EQ(whole.size(), 1u);
+            ASSERT_EQ(whole[0].own.size(), 60u);
+            EXPECT_TRUE(dsl::Identical(whole[0].own[7], generated));
+            EXPECT_TRUE(same(list.Get(), above)) << files;
+            EXPECT_TRUE(same(blobs.Lazy(belowDigest).Get(), below)) << files;
+        }
+        {
+            // Read as a vector first, and by its pieces after.
+            keep::BlobStore blobs(&store, nullptr);
+            dsl::CowVector<Value> list = blobs.Lazy(aboveDigest);
+            EXPECT_TRUE(same(list.Get(), above)) << files;
+            auto pieces = list.Pieces()->Pieces();
+            ASSERT_EQ(pieces.size(), 2u);
+            EXPECT_TRUE(dsl::Identical(pieces[0].own[39], above[39]));
+            EXPECT_EQ(blobs.List(belowDigest)->size(), 60u);
+        }
+    }
+    (void)gopp::os::RemoveAll(cache);
+}
+
+// A list's file that the store reads (its bytes are those written) and
+// that isn't a list's is found so when it is read, whatever its values
+// are: the list is read as nothing, and the file dropped (ENGINE-020
+// rule 6).
+TEST(ENGINE020, Blobs_AListsFileThatIsntAListsIsReadAsNothing) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    Value placeholder = Value::String("x");
+    placeholder.segments = {dsl::Segment(dsl::Segment::Kind::text, "-o"), dsl::Segment(dsl::Segment::Kind::placeholder, "out")};
+    auto read = [&](const std::string& name, const std::string& bytes) {
+        const ident::Digest d = ident::HashBytes(name);
+        store.WriteBlob(d, bytes);
+        EXPECT_TRUE(store.HasBlob(d)) << name;
+        keep::BlobStore blobs(&store, nullptr);
+        const bool has = !blobs.Lazy(d).empty();
+        EXPECT_EQ(store.HasBlob(d), has) << name;
+        return has;
+    };
+    for (bool files : {true, false}) {
+        const std::string tag = files ? "files " : "args ";
+        keep::ListStorage l = headers("lib", 40);
+        if (!files) l[4] = placeholder;
+        keep::Writer whole;
+        whole.Byte(0);
+        keep::Put(whole, l);
+        EXPECT_TRUE(read(tag + "whole", whole.out));
+        EXPECT_FALSE(read(tag + "cut", whole.out.substr(0, whole.out.size() - 3)));
+        EXPECT_FALSE(read(tag + "more", whole.out + "x"));
+        EXPECT_FALSE(read(tag + "kind", std::string(1, '\x07') + whole.out.substr(1)));
+        keep::Writer none;
+        none.Byte(0);
+        keep::Put(none, keep::ListStorage{});
+        EXPECT_FALSE(read(tag + "none", none.out));
+        // What it adds to a base: values of its own, and a run of the base.
+        const ident::Digest base = ident::HashBytes(tag + "whole");
+        store.WriteBlob(base, whole.out);
+        auto adds = [&](std::size_t start, std::size_t count) {
+            keep::ListDelta delta;
+            delta.parts.emplace_back();
+            delta.parts.back().values = {Value::Path("own.h"), files ? Value::Path("own2.h") : placeholder};
+            delta.parts.emplace_back();
+            delta.parts.back().run = true;
+            delta.parts.back().start = start;
+            delta.parts.back().count = count;
+            keep::Writer w;
+            w.Byte(1);
+            keep::Put(w, base);
+            keep::Put(w, delta);
+            return w.out;
+        };
+        {
+            const ident::Digest d = ident::HashBytes(tag + "adds");
+            store.WriteBlob(d, adds(10, 30));
+            keep::BlobStore blobs(&store, nullptr);
+            dsl::CowVector<Value> kept = blobs.Lazy(d);
+            ASSERT_EQ(kept.size(), 32u) << tag;
+            EXPECT_EQ(kept.Get()[0].text, "own.h");
+            EXPECT_TRUE(dsl::Identical(kept.Get()[2], l[10]));
+            EXPECT_TRUE(dsl::Identical(kept.Get()[31], l[39]));
+        }
+        EXPECT_FALSE(read(tag + "adds beyond", adds(10, 31)));
+        EXPECT_FALSE(read(tag + "adds cut", adds(10, 30).substr(0, adds(10, 30).size() - 1)));
+        EXPECT_FALSE(read(tag + "adds more", adds(10, 30) + "x"));
+        EXPECT_TRUE(store.HasBlob(base));
+    }
+    (void)gopp::os::RemoveAll(cache);
+}
+
 // A map read from what is kept isn't made until it is read: a build that
 // runs no job of a task instance never reads where its dependencies'
 // files are staged.

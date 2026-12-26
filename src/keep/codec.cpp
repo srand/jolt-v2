@@ -138,6 +138,25 @@ void Codec<dsl::Value>::Get(Reader& r, dsl::Value& v) {
     }
 }
 
+// As Get reads it.
+bool Codec<dsl::Value>::Skip(Reader& r) {
+    using K = dsl::Value::Kind;
+    const std::uint8_t head = r.Byte();
+    if (!r.ok || (head & kindMask) > static_cast<std::uint8_t>(K::task)) return false;
+    const K kind = static_cast<K>(head & kindMask);
+    const bool plain = head & plainText;
+    if (plain && kind != K::string) return false;
+    // Segments, items, entries, a place and the parts a kind doesn't use
+    // are made of more than bytes.
+    if ((kind == K::string && !plain) || kind == K::list || kind == K::map || (head & (hasPlace | hasMore))) return false;
+    if (plain) (void)r.Bytes();
+    if (kind == K::integer || kind == K::size || kind == K::duration) (void)r.Int();
+    if (kind == K::boolean && r.Byte() > 1) return false;
+    if (usesText(kind)) (void)r.Bytes();
+    if (head & hasProducer) (void)r.Bytes();
+    return r.ok;
+}
+
 void Codec<dsl::ValueList>::Put(Writer& w, const dsl::ValueList& v) {
     w.Uint(v.Head().size());
     for (const auto& e : v.Head()) keep::Put(w, e);
