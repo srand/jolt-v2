@@ -92,10 +92,13 @@ class CandidateHeaders {
 public:
     CandidateHeaders() = default;
     // The headers as listed; a header listed again is dropped.
-    CandidateHeaders(std::vector<dsl::Value> headers);
+    CandidateHeaders(std::vector<dsl::Value> headers) : CandidateHeaders(std::make_shared<const std::vector<dsl::Value>>(std::move(headers))) {}
+    // The same, of a list that others hold too: it is the list of Values()
+    // itself, not a copy, unless it lists a header again.
+    explicit CandidateHeaders(std::shared_ptr<const std::vector<dsl::Value>> headers);
     CandidateHeaders(std::initializer_list<dsl::Value> headers) : CandidateHeaders(std::vector<dsl::Value>(headers)) {}
 
-    std::size_t size() const { return data_ ? data_->list.size() : 0; }
+    std::size_t size() const { return data_ ? data_->list->size() : 0; }
     bool empty() const { return size() == 0; }
     // Each header once, in the order first listed.
     const std::vector<dsl::Value>& Values() const;
@@ -111,7 +114,7 @@ public:
 
 private:
     struct Data {
-        std::vector<dsl::Value> list;
+        std::shared_ptr<const std::vector<dsl::Value>> list;
         // (hash, index into list) of each header, sorted, to find one.
         std::vector<std::pair<std::size_t, std::size_t>> index;
     };

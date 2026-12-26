@@ -129,6 +129,11 @@ public:
         made_.store(true, std::memory_order_release);
     }
     virtual std::span<const Piece> Pieces() const = 0;
+    // The items it is made of, in order, each where another list holds
+    // it, if that is how it knows them: who copies or compares them once
+    // needn't make the list for it. Null for a list that knows them in no
+    // such way. They are valid as long as the list is, made or not.
+    virtual const std::vector<const T*>* Sources() const { return nullptr; }
     // The hash that its content is kept under, if it is kept (ENGINE-020):
     // who needs that hash needn't make the list for it.
     virtual const std::array<unsigned char, 32>* Digest() const { return nullptr; }
@@ -541,7 +546,14 @@ void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more);
 // KeepLast of the lists one after the other: the same as appending each in
 // turn with AppendKeepLast, but linear in their lengths together, however
 // many there are. One list without duplicates is shared, not copied.
+// A long result isn't made until something reads its values: it holds the
+// lists and where each kept value is in them (LazyVector::Sources), so that
+// a list which is only copied into another, as the headers of a task's
+// dependencies are into its candidate headers, is never a vector of its
+// own.
 CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists);
+// The least number of values of a result that isn't made at once.
+inline constexpr std::size_t KeepLastLater = 64;
 
 // Whether the two have the same place in an artifact, or neither has one
 // (DSL-037).

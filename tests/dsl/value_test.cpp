@@ -134,6 +134,59 @@ TEST(DSL009, KeepLastOfIsAppendKeepLastOfEachInTurn) {
     EXPECT_EQ(dsl::KeepLastOf({&one, &two}).Get(), paths({"b", "c", "a"}));
 }
 
+// A long result isn't made until its values are read: it knows where each
+// is in the lists it was merged of, which it holds, so that it can be
+// copied or compared from there without a vector of its own.
+TEST(DSL009, ALongKeepLastOfIsntMadeUntilItIsRead) {
+    auto path = [](int k) { return Value::Path("lib/h" + std::to_string(k) + ".h"); };
+    std::vector<Value> first, second;
+    for (int k = 0; k < 100; ++k) first.push_back(path(k));
+    for (int k = 50; k < 200; ++k) second.push_back(path(k));
+    std::vector<Value> expected;  // the last of each: 0 to 49 of the first, then the second
+    for (int k = 0; k < 50; ++k) expected.push_back(path(k));
+    for (int k = 50; k < 200; ++k) expected.push_back(path(k));
+
+    dsl::CowVector<Value> merged;
+    const Value* held = nullptr;
+    {
+        dsl::CowVector<Value> a(first), b(second);
+        held = &a.Get()[0];
+        merged = dsl::KeepLastOf({&a, &b});
+    }
+    ASSERT_NE(merged.Pieces(), nullptr);
+    EXPECT_FALSE(merged.Pieces()->Made());
+    EXPECT_EQ(merged.size(), 200u);
+    EXPECT_FALSE(merged.Pieces()->Made());
+    // Its values where the lists hold them, which it keeps.
+    const auto* items = merged.Pieces()->Sources();
+    ASSERT_NE(items, nullptr);
+    ASSERT_EQ(items->size(), 200u);
+    EXPECT_EQ(items->front(), held);
+    for (std::size_t k = 0; k < items->size(); ++k) EXPECT_EQ(*(*items)[k], expected[k]) << k;
+    EXPECT_FALSE(merged.Pieces()->Made());
+    // Read, it is the vector.
+    EXPECT_EQ(merged.Get(), expected);
+    EXPECT_TRUE(merged.Pieces()->Made());
+    ASSERT_EQ(merged.Pieces()->Pieces().size(), 1u);
+    EXPECT_EQ(merged.Pieces()->Pieces()[0].base, nullptr);
+    EXPECT_EQ(merged.Pieces()->Pieces()[0].own.size(), 200u);
+    EXPECT_EQ(merged.Pieces()->Sources()->size(), 200u);
+    // A copy that is changed has a vector of its own.
+    dsl::CowVector<Value> changed = merged;
+    changed.push_back(path(999));
+    EXPECT_EQ(changed.size(), 201u);
+    EXPECT_EQ(merged.size(), 200u);
+    dsl::AppendKeepLast(changed, merged);
+    EXPECT_EQ(changed.size(), 201u);
+    EXPECT_EQ(changed.Get().front(), path(999));
+
+    // A short one is made at once.
+    dsl::CowVector<Value> c(std::vector<Value>{path(1), path(2)}), d(std::vector<Value>{path(2), path(3)});
+    dsl::CowVector<Value> few = dsl::KeepLastOf({&c, &d});
+    EXPECT_EQ(few.Pieces(), nullptr);
+    EXPECT_EQ(few.Get(), (std::vector<Value>{path(1), path(2), path(3)}));
+}
+
 // Joining the same two lists again gives the list made the first time, which
 // stays what it was when it or one of the two is changed afterwards; a join
 // with an empty list is the other list (DSL-009).

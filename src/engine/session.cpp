@@ -8755,8 +8755,12 @@ private:
             ctx.task_name = o.req.task;
             ctx.task_dir = o.req.task_dir;
             ctx.config_name = o.req.config->name;
+            // The scan's inputs are its source and the candidate headers,
+            // which the task's compiles share: the list itself, not a copy.
             ctx.candidate_headers =
-                cxx::CandidateHeaders(std::vector<dsl::Value>(scan.inputs.begin() + (scan.inputs.empty() ? 0 : 1), scan.inputs.end()));
+                scan.inputs.Head().size() == 1 && !scan.inputs.Tail().empty()
+                    ? cxx::CandidateHeaders(scan.inputs.Shared())
+                    : cxx::CandidateHeaders(std::vector<dsl::Value>(scan.inputs.begin() + (scan.inputs.empty() ? 0 : 1), scan.inputs.end()));
             for (const auto& a : scan.run) {
                 for (const auto& seg : a.segments) {
                     if (seg.kind == dsl::Segment::Kind::placeholder && seg.text == "toolchain.sysroot") ctx.sysroot = true;
@@ -10357,6 +10361,19 @@ private:
         if ((which == Which::transitive || which == Which::transitiveButArchive) && !transitive(art)) return false;
         if (which == Which::transitiveButArchive && art == "archive") return false;
         return which != Which::other || !transitive(art);
+    }
+    // Whether the list's values are those from at on, in order. A list that
+    // isn't made yet and knows where its values are isn't made for it.
+    static bool sameValues(const dsl::CowVector<dsl::Value>& list, std::vector<dsl::Value>::const_iterator at) {
+        if (const auto* lazy = list.Pieces(); lazy && !lazy->Made()) {
+            if (const auto* items = lazy->Sources()) {
+                for (const dsl::Value* v : *items) {
+                    if (!dsl::Identical(*v, *at++)) return false;
+                }
+                return true;
+            }
+        }
+        return std::equal(list.begin(), list.end(), at, dsl::Identical);
     }
     static void mergeField(dsl::ArtifactFields& to, const std::string& f, const dsl::Value& v) {
         auto it = to.find(f);
@@ -13158,12 +13175,36 @@ private:
         // A shared library's archives are linked into it, not passed
         // further up through it (CXX-002).
         if (te.exports.contains("shared")) passedUp.erase("archive");
-        merge(visible, passedUp, Which::transitive);
         // Its headers files, its own and those it passes up, are usually its
         // compiles' candidate headers (IDENT-002): its own and those of every
         // dependency, when none is private. Then the two share one list
-        // instead of each holding a copy.
-        if (auto h = visible.find("headers"); h != visible.end()) {
+        // instead of each holding a copy, and the list of those it passes up
+        // is neither merged into another nor, if it isn't made yet, made.
+        bool sharedFiles = false;
+        dsl::Value* mine = nullptr;  // its own headers files
+        if (auto vh = visible.find("headers"); vh != visible.end()) {
+            if (auto f = vh->second.find("files"); f != vh->second.end() && f->second.kind == dsl::Value::Kind::list) mine = &f->second;
+        }
+        if (auto ph = passedUp.find("headers"); mine && !mine->items.empty() && ph != passedUp.end()) {
+            if (auto pf = ph->second.find("files"); pf != ph->second.end() && pf->second.kind == dsl::Value::Kind::list) {
+                const auto& passed = pf->second.items;
+                for (const auto& c : te.candidate_lists) {
+                    if (c.size() != mine->items.size() + passed.size()) continue;
+                    // The candidates list no header twice: one that begins
+                    // with its own and goes on with those passed up is what
+                    // merging them gives.
+                    const auto& all = c.Get();
+                    if (!std::equal(mine->items.begin(), mine->items.end(), all.begin(), dsl::Identical)) continue;
+                    if (!sameValues(passed, all.begin() + static_cast<std::ptrdiff_t>(mine->items.size()))) continue;
+                    mine->items = c;
+                    ph->second.erase(pf);
+                    sharedFiles = true;
+                    break;
+                }
+            }
+        }
+        merge(visible, passedUp, Which::transitive);
+        if (auto h = visible.find("headers"); !sharedFiles && h != visible.end()) {
             if (auto f = h->second.find("files"); f != h->second.end() && f->second.kind == dsl::Value::Kind::list) {
                 auto& items = f->second.items;
                 for (const auto& c : te.candidate_lists) {

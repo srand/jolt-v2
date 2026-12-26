@@ -172,6 +172,37 @@ TEST(IDENT002, CompilesShareTheCandidateHeaders) {
     EXPECT_FALSE(ctx.candidate_headers.Contains(Value::Generated("x#1", "lib/h500.h")));
 }
 
+// A list that others hold too, as the headers of a task's dependencies
+// are, is the candidate headers' list itself when it lists no header
+// twice: a task without headers of its own copies none. One that lists a
+// header again is copied without the repeats.
+TEST(IDENT002, AListWithoutRepeatsIsSharedNotCopied) {
+    auto listed = std::make_shared<const std::vector<Value>>(
+        std::vector<Value>{Value::Path("lib/b.h"), Value::Path("lib/a.h"), Value::Generated("gen/x#0", "lib/b.h")});
+    cxx::CandidateHeaders shared(listed);
+    EXPECT_EQ(shared.Shared(), listed);
+    EXPECT_EQ(&shared.Values(), listed.get());
+    EXPECT_EQ(shared.size(), 3u);
+    EXPECT_TRUE(shared.Contains(Value::Path("lib/a.h")));
+    EXPECT_TRUE(shared.Contains(Value::Generated("gen/x#0", "lib/b.h")));
+    EXPECT_FALSE(shared.Contains(Value::Path("lib/c.h")));
+    auto ctx = context();
+    ctx.candidate_headers = shared;
+    auto c = translate("cxx.compile", {{"source", Value::Path("lib/a.cpp")}}, ctx);
+    EXPECT_EQ(c.inputs.Shared(), listed);
+
+    auto twice = std::make_shared<const std::vector<Value>>(
+        std::vector<Value>{Value::Path("lib/b.h"), Value::Path("lib/a.h"), Value::Path("lib/b.h"), Value::Path("lib/c.h"), Value::Path("lib/b.h")});
+    cxx::CandidateHeaders copied(twice);
+    EXPECT_NE(copied.Shared(), twice);
+    EXPECT_EQ(copied.Values(), (std::vector<Value>{Value::Path("lib/b.h"), Value::Path("lib/a.h"), Value::Path("lib/c.h")}));
+    for (const char* h : {"lib/a.h", "lib/b.h", "lib/c.h"}) EXPECT_TRUE(copied.Contains(Value::Path(h))) << h;
+    EXPECT_EQ(twice->size(), 5u);
+
+    EXPECT_TRUE(cxx::CandidateHeaders(std::shared_ptr<const std::vector<Value>>()).empty());
+    EXPECT_TRUE(cxx::CandidateHeaders(std::make_shared<const std::vector<Value>>()).empty());
+}
+
 TEST(CXX004, S06_ArchivesAreBuiltInDeterministicMode) {
     auto c = translate("cxx.archive", {{"objects", Value::List({Value::Generated("lib/c#0", "a.o")})}, {"output", Value::String("liblib.a")}});
     EXPECT_EQ(args(c), "${toolchain.ar} rcsD ${out}/liblib.a <a.o>");

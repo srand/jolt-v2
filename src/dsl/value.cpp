@@ -420,6 +420,40 @@ std::size_t lastOfEach(const std::vector<Value>& values, std::vector<bool>& keep
     return kept;
 }
 
+// The values KeepLastOf keeps of some lists, in order, each where its list
+// holds it: the vector is made of them when something reads it. It holds
+// the lists, whose storage doesn't change while another holds it.
+class KeptLast final : public LazyVector<Value> {
+public:
+    KeptLast(std::vector<CowVector<Value>> lists, std::vector<const Value*> items)
+        : LazyVector<Value>(items.size()), lists_(std::move(lists)), items_(std::move(items)) {}
+
+    // Made, it is one piece of its own.
+    std::span<const Piece> Pieces() const override {
+        Make();
+        std::lock_guard lock(pieceMu_);
+        if (!pieceMade_) {
+            piece_.own = std::span<const Value>(static_cast<const std::vector<Value>&>(*this));
+            pieceMade_ = true;
+        }
+        return {&piece_, 1};
+    }
+    const std::vector<const Value*>* Sources() const override { return &items_; }
+
+protected:
+    void Fill(std::vector<Value>& into) const override {
+        into.reserve(items_.size());
+        for (const Value* v : items_) into.push_back(*v);
+    }
+
+private:
+    const std::vector<CowVector<Value>> lists_;
+    const std::vector<const Value*> items_;
+    mutable gopp::sync::Mutex pieceMu_;
+    mutable bool pieceMade_ = false;
+    mutable Piece piece_;
+};
+
 }  // namespace
 
 void KeepLast(std::vector<Value>& values) {
@@ -466,9 +500,18 @@ CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists) {
             if (seen.Insert(items[k])) kept.push_back(&items[k]);
         }
     }
+    std::reverse(kept.begin(), kept.end());
+    if (kept.size() >= KeepLastLater) {
+        std::vector<CowVector<Value>> held;
+        held.reserve(lists.size());
+        for (const auto* l : lists) {
+            if (!l->empty()) held.push_back(*l);
+        }
+        return CowVector<Value>::Lazy(std::make_shared<const KeptLast>(std::move(held), std::move(kept)));
+    }
     std::vector<Value> out;
     out.reserve(kept.size());
-    for (auto v = kept.rbegin(); v != kept.rend(); ++v) out.push_back(**v);
+    for (const Value* v : kept) out.push_back(*v);
     return CowVector<Value>(std::move(out));
 }
 
