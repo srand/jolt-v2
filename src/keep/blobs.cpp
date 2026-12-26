@@ -67,27 +67,38 @@ std::optional<ListDelta> deltaOf(const Seq& list, const Seq& base, bool always) 
     const std::less<const dsl::Value*> before;
     std::sort(places.begin(), places.end(), [&](const Place& a, const Place& b) { return before(a.first, b.first); });
     // Where each value of the base is, for the others: its first place, as
-    // a list of files holds each once. Made when one is looked for.
-    struct Hash {
-        std::size_t operator()(const dsl::Value* v) const { return dsl::ValueHash{}(*v); }
+    // a list of files holds each once. Made when one is looked for: the
+    // values by their hashes, then by their places, in one block.
+    struct Where {
+        std::size_t hash = 0;
+        const dsl::Value* value = nullptr;
+        std::size_t at = 0;
     };
-    struct Equal {
-        bool operator()(const dsl::Value* a, const dsl::Value* b) const { return *a == *b; }
-    };
-    std::unordered_map<const dsl::Value*, std::size_t, Hash, Equal> where;
+    std::vector<Where> where;
     bool whereMade = false;
     auto placeOf = [&](const dsl::Value& v) -> std::optional<std::size_t> {
         if (!whereMade) {
             where.reserve(n);
             std::size_t k = 0;
             base.Runs([&](std::span<const dsl::Value> run) {
-                for (const auto& b : run) where.emplace(&b, k++);
+                for (const auto& b : run) {
+                    where.push_back(Where{dsl::ValueHash{}(b), &b, k});
+                    ++k;
+                }
             });
+            std::sort(where.begin(), where.end(), [](const Where& a, const Where& b) { return a.hash != b.hash ? a.hash < b.hash : a.at < b.at; });
             whereMade = true;
         }
-        auto it = where.find(&v);
-        if (it == where.end() || !dsl::Identical(*it->first, v)) return std::nullopt;
-        return it->second;
+        const std::size_t hash = dsl::ValueHash{}(v);
+        auto it = std::lower_bound(where.begin(), where.end(), hash, [](const Where& a, std::size_t h) { return a.hash < h; });
+        // The first of the base's values that equals it, which is it only
+        // if identical too.
+        for (; it != where.end() && it->hash == hash; ++it) {
+            if (!(*it->value == v)) continue;
+            if (!dsl::Identical(*it->value, v)) return std::nullopt;
+            return it->at;
+        }
+        return std::nullopt;
     };
     ListDelta d;
     std::size_t fromBase = 0, size = 0;
@@ -103,7 +114,11 @@ std::optional<ListDelta> deltaOf(const Seq& list, const Seq& base, bool always) 
         }
         fromBase += count;
     };
+    const std::size_t total = list.size();
+    std::size_t others = 0;  // the values that aren't the base's
+    bool little = false;     // the list holds too little of the base
     list.Runs([&](std::span<const dsl::Value> values) {
+        if (little) return;
         size += values.size();
         for (std::size_t i = 0; i < values.size();) {
             const dsl::Value* v = &values[i];
@@ -119,12 +134,19 @@ std::optional<ListDelta> deltaOf(const Seq& list, const Seq& base, bool always) 
             if (auto at = placeOf(*v)) {
                 run(*at, 1);
             } else {
+                // Not worth it once more than half of the list isn't the
+                // base's: no copies of the rest for a delta that isn't used.
+                if (!always && ++others * 2 > total) {
+                    little = true;
+                    return;
+                }
                 if (d.parts.empty() || d.parts.back().run) d.parts.emplace_back();
                 d.parts.back().values.push_back(*v);
             }
             ++i;
         }
     });
+    if (little) return std::nullopt;
     // Not worth it for a list that holds little of the base, or holds it
     // in pieces.
     if (!always && (fromBase * 2 < size || d.parts.size() * 4 > size)) return std::nullopt;
@@ -549,6 +571,9 @@ std::optional<MapDelta> deltaOf(Entries map, std::size_t count, Entries base) {
             a = map.Next();
             b = base.Next();
         }
+        // Not worth it once more than half of the map isn't the base's:
+        // no copies of the rest for a delta that isn't used.
+        if (d.added.size() * 2 > count) return std::nullopt;
     }
     if (same * 2 < count) return std::nullopt;
     return d;
