@@ -1,0 +1,19 @@
+# A library with an optional dependency: it compresses with zlib where
+# zlib is installed, and stores the bytes as they are where it isn't.
+task pack {
+  use rule.cxx.library
+
+  # cc.has_library asks whether the linker finds libz. The two checks with
+  # requires compile and link with the system library z (rules/system.rules),
+  # as a task that requires it does: is its header there, and does a
+  # program that calls deflate link?
+  let zlib = cc.has_library("z") && cc.has_header("zlib.h", requires = [syslib.z]) && cc.has_function("deflate", requires = [syslib.z])
+
+  # The answer decides what the task requires and what it compiles.
+  requires     = zlib ? [syslib.z] : []
+  cxx.sources  = ["pack.c"] + (zlib ? ["deflate.c"] : ["store.c"])
+  cxx.headers  = glob("include/**/*.h")
+  cxx.c_std    = "c17"
+  cxx.warnings = all
+  export headers { incpaths = ["include"] }
+}

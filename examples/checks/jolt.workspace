@@ -1,0 +1,13 @@
+workspace {
+  default_config = linux-amd64-gcc
+  # The system libraries that the checks and the tasks name are in rules/.
+  rules = "rules"
+}
+
+# The checks of this workspace ask the toolchain of this configuration:
+# gcc for x86-64 Linux, with the C library it compiles for.
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}

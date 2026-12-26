@@ -1,0 +1,63 @@
+# A C library that adapts to the target. Each value below is a check
+# (DSL-044, CXX-019): a question that a small cached job answers by
+# compiling a few lines with the configuration's C compiler.
+# rule.cxx.config (CXX-020) writes the answers into config.h, which
+# platform.c includes.
+task platform {
+  # A longer check source reads better in a file. It is given as a path:
+  # a string would be the source's text.
+  let tls: path = "checks/tls.c"
+
+  # Compiled as strict C17, the headers of musl and glibc declare some
+  # names only when a feature macro is defined: strlcpy and pipe2, and
+  # with glibc O_CLOEXEC and st_mtim too. A check's compile doesn't get
+  # the task's defines, so the checks that ask about those names and the
+  # library's own compiles are given the same macro.
+  let feature = ["_GNU_SOURCE"]
+
+  cfg = use rule.cxx.config {
+    # true gives "#define NAME", false "#undef NAME": for #ifdef.
+    defines = {
+      # Does the preprocessor find the header?
+      HAVE_SYS_EPOLL_H = cc.has_header("sys/epoll.h"),
+      HAVE_SYS_EVENT_H = cc.has_header("sys/event.h"),
+      # Can the header be compiled? net/if.h needs sys/socket.h first.
+      HAVE_NET_IF_H = cc.check_header("net/if.h", includes = ["sys/socket.h"]),
+      # Can a program written against these headers call the function?
+      HAVE_STRLCPY = cc.has_function("strlcpy", includes = ["string.h"], defines = feature),
+      HAVE_PIPE2 = cc.has_function("pipe2", includes = ["unistd.h"], defines = feature),
+      # Does the C library have it at all, whichever header declares it?
+      HAVE_ARC4RANDOM = cc.has_function("arc4random"),
+    }
+    # true gives "#define NAME 1", false "#define NAME 0": for #if and
+    # for C expressions.
+    defines01 = {
+      # A macro, a function, a variable or an enumerator of a header.
+      HAVE_O_CLOEXEC = cc.has_header_symbol("fcntl.h", "O_CLOEXEC", defines = feature),
+      HAVE_INT128 = cc.has_type("__int128"),
+      HAVE_STRUCT_STAT_ST_MTIM = cc.has_member("struct stat", "st_mtim", includes = ["sys/stat.h"], defines = feature),
+      # A source of our own, from a file.
+      HAVE_THREAD_LOCAL = cc.compiles(tls),
+      WORDS_BIGENDIAN = cc.endian() == "big",
+    }
+    # The values of the target, read from an object file: no program
+    # runs, so they hold when cross-compiling too.
+    values  = {
+      SIZEOF_LONG = "${cc.sizeof("long")}",
+      SIZEOF_WCHAR_T = "${cc.sizeof("wchar_t", includes = ["stddef.h"])}",
+      ALIGNOF_MAX_ALIGN_T = "${cc.alignment("max_align_t", includes = ["stddef.h"])}",
+    }
+    strings = {
+      PLATFORM_BYTE_ORDER = cc.endian(),
+    }
+  }
+  use rule.cxx.library {
+    sources = ["platform.c"]
+    headers = glob("include/**/*.h")
+    defines = feature
+    use cfg
+  }
+  cxx.c_std    = "c17"
+  cxx.warnings = all
+  export headers { incpaths = ["include"] }
+}

@@ -9,6 +9,8 @@ or when one source tree must build for targets that differ. It builds on
 [C and C++](cxx.md) and on
 [Configurations and toolchains](configurations.md).
 
+Example: `examples/checks` in the Jolt repository asks every kind of question on this page, writes the answers into a `config.h`, and builds a library that uses zlib only where the checks find it.
+
 ## What a check is
 
 A **check** is a question that a recipe asks the toolchain while its task

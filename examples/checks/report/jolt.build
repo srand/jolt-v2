@@ -1,0 +1,28 @@
+# A C++ program that prints what the checks found. Its own checks are
+# cxx.<name>(...): they compile as C++.
+task report {
+  use rule.cxx.executable
+
+  let expected: path = "checks/expected.cpp"
+  let atomic: path = "checks/atomic.cpp"
+
+  # std::expected is C++23: the program is compiled as C++23 where the
+  # compiler and its library have it, and as C++20 elsewhere. std gives
+  # the check's language standard; without, it is cxx.std's default.
+  let cxx23 = cxx.compiles(expected, std = "c++23")
+  cxx.std     = cxx23 ? "c++23" : "c++20"
+  cxx.defines = cxx23 ? ["HAVE_STD_EXPECTED=1"] : []
+
+  # A compiler only warns about an option it doesn't know. These checks
+  # make that an error, so that each flag is given only where it is
+  # accepted. The last of each list is one that no compiler knows.
+  cxx.flags   = [for f in ["-fstack-protector-strong", "-fstack-clash-protection", "-fno-such-option"] if cxx.has_argument(f): f]
+  cxx.ldflags = [for f in ["-Wl,--as-needed", "-Wl,--gc-sections", "-Wl,--no-such-option"] if cxx.has_link_argument(f): f]
+
+  # A program with 64-bit atomics links on its own for most targets, and
+  # needs GCC's libatomic for a few. cxx.links tries it without.
+  requires = [platform, pack] + (cxx.links(atomic) ? [] : [syslib.atomic])
+
+  cxx.sources  = ["main.cpp"]
+  cxx.warnings = all
+}

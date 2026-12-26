@@ -1,0 +1,8 @@
+# Libraries installed on the machine (DSL-018). A check names one with
+# requires = [syslib.<name>] to compile and link with it.
+
+# zlib: pack compresses with it where it is installed.
+syslib z { libs = ["z"] }
+
+# GCC's libatomic: report links it where 64-bit atomics aren't built in.
+syslib atomic { libs = ["atomic"] }
