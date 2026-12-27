@@ -136,6 +136,162 @@ TEST_F(CpusTest, ENGINE005_S14_AJobThatHasWaitedTooLongStartsBeforeNewerJobs) {
     EXPECT_TRUE(bigGot) << "the job that needs both CPUs got them within 5 s";
 }
 
+// A job that became ready before it asked for its CPUs, as one that waited
+// for its turn did (JobTurns), has waited since then (rule 18): ready for
+// longer than the starvation time already, it holds back the newer jobs
+// at once.
+TEST_F(CpusTest, ENGINE005_Rule18_AJobReadyTooLongBeforeItAsksStartsBeforeNewerJobs) {
+    CpuSlots slots(dir, 2);
+    std::atomic<bool> stop{false}, bigGot{false};
+    gopp::sync::WaitGroup small;
+    for (int k = 0; k < 2; ++k) {
+        small.Go([&] {
+            while (!stop) {
+                CpuGrant g = slots.Acquire(1, std::chrono::seconds(60));
+                gopp::time::Sleep(std::chrono::milliseconds(30));
+            }
+        });
+    }
+    gopp::time::Sleep(std::chrono::milliseconds(50));
+    gopp::sync::WaitGroup big;
+    big.Go([&] {
+        // Starving after 60 s, of which 61 have passed.
+        CpuGrant g = AcquireCpus(slots, nullptr, 2, std::chrono::seconds(60), nullptr, {}, std::chrono::steady_clock::now() - std::chrono::seconds(61));
+        bigGot = true;
+    });
+    for (int k = 0; k < 100 && !bigGot; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
+    stop = true;
+    big.Wait();
+    small.Wait();
+    EXPECT_TRUE(bigGot) << "the job that needs both CPUs got them within 5 s";
+}
+
+// With -j, the same of the build's CPUs.
+TEST_F(CpusTest, ENGINE005_Rule18_AJobReadyTooLongBeforeItAsksStartsBeforeTheBuildsNewerJobs) {
+    CpuSlots slots(dir, 8);
+    BuildCpus build(2);
+    std::atomic<bool> stop{false}, bigGot{false};
+    gopp::sync::WaitGroup small;
+    for (int k = 0; k < 2; ++k) {
+        small.Go([&] {
+            while (!stop) {
+                CpuGrant g = AcquireCpus(slots, &build, 1);
+                gopp::time::Sleep(std::chrono::milliseconds(30));
+            }
+        });
+    }
+    gopp::time::Sleep(std::chrono::milliseconds(50));
+    gopp::sync::WaitGroup big;
+    big.Go([&] {
+        CpuGrant g = AcquireCpus(slots, &build, 2, std::chrono::seconds(60), nullptr, {}, std::chrono::steady_clock::now() - std::chrono::seconds(61));
+        bigGot = true;
+    });
+    for (int k = 0; k < 100 && !bigGot; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
+    stop = true;
+    big.Wait();
+    small.Wait();
+    EXPECT_TRUE(bigGot) << "the job that needs both of the build's CPUs got them within 5 s";
+}
+
+// The jobs that execute commands take turns before they prepare
+// themselves: as many as the width have one at a time, and the others get
+// theirs in the order they asked, each when one is given up.
+TEST_F(CpusTest, ENGINE005_JobsTakeTurnsInTheOrderTheyAsked) {
+    JobTurns turns(2);
+    auto first = turns.Take();
+    auto second = turns.Take();
+    ASSERT_TRUE(first && second);
+    EXPECT_TRUE(*first);
+    EXPECT_EQ(turns.Held(), 2);
+    gopp::sync::Mutex mu;
+    std::vector<int> order;
+    std::vector<JobTurns::Turn> got(4);
+    gopp::sync::WaitGroup ts;
+    for (int k = 0; k < 4; ++k) {
+        const auto before = std::chrono::steady_clock::now();
+        ts.Go([&, k, before] {
+            auto t = turns.Take();
+            ASSERT_TRUE(t);
+            // Asked when it began to wait, not when it got it.
+            EXPECT_LT(t->Asked() - before, std::chrono::milliseconds(200));
+            std::lock_guard lock(mu);
+            order.push_back(k);
+            got[static_cast<std::size_t>(k)] = std::move(*t);
+        });
+        // Each waits before the next one asks.
+        for (int n = 0; n < 200 && turns.Waiting() != k + 1; ++n) gopp::time::Sleep(std::chrono::milliseconds(5));
+        ASSERT_EQ(turns.Waiting(), k + 1);
+    }
+    gopp::time::Sleep(std::chrono::milliseconds(300));
+    {
+        std::lock_guard lock(mu);
+        EXPECT_TRUE(order.empty()) << "a third job has a turn while two have theirs";
+    }
+    auto until = [&](std::size_t n) {
+        for (int k = 0; k < 400; ++k) {
+            {
+                std::lock_guard lock(mu);
+                if (order.size() >= n) return;
+            }
+            gopp::time::Sleep(std::chrono::milliseconds(5));
+        }
+    };
+    first->Leave();
+    EXPECT_FALSE(*first);
+    until(1);
+    second->Leave();
+    second->Leave();  // given up once
+    until(2);
+    {
+        std::lock_guard lock(mu);
+        EXPECT_EQ(order, (std::vector<int>{0, 1}));
+    }
+    EXPECT_EQ(turns.Held(), 2);
+    EXPECT_EQ(turns.Waiting(), 2);
+    // One that goes away with its turn gives it up.
+    got[0] = JobTurns::Turn();
+    until(3);
+    got[1].Leave();
+    ts.Wait();
+    EXPECT_EQ(order, (std::vector<int>{0, 1, 2, 3}));
+    got.clear();
+    EXPECT_EQ(turns.Held(), 0);
+    EXPECT_EQ(turns.Waiting(), 0);
+}
+
+// A job cancelled while it waits for its turn stops waiting, with none
+// (ENGINE-003 rule 14), and the job behind it gets the next one.
+TEST_F(CpusTest, ENGINE003_Rule14_AJobWaitingForItsTurnStopsWaitingWhenCancelled) {
+    JobTurns turns(1);
+    auto held = turns.Take();
+    ASSERT_TRUE(held);
+    std::atomic<bool> cancelled{false}, gaveUp{false}, laterGot{false};
+    gopp::sync::WaitGroup ts;
+    ts.Go([&] {
+        auto t = turns.Take([&] { return cancelled.load(); });
+        EXPECT_FALSE(t);
+        gaveUp = true;
+    });
+    for (int n = 0; n < 200 && turns.Waiting() != 1; ++n) gopp::time::Sleep(std::chrono::milliseconds(5));
+    ts.Go([&] {
+        auto t = turns.Take([] { return false; });
+        EXPECT_TRUE(t);
+        laterGot = true;
+    });
+    for (int n = 0; n < 200 && turns.Waiting() != 2; ++n) gopp::time::Sleep(std::chrono::milliseconds(5));
+    EXPECT_FALSE(gaveUp);
+    const auto at = std::chrono::steady_clock::now();
+    cancelled = true;
+    for (int k = 0; k < 100 && !gaveUp; ++k) gopp::time::Sleep(std::chrono::milliseconds(10));
+    EXPECT_TRUE(gaveUp) << "the cancelled job still waits after 1 s";
+    EXPECT_LT(std::chrono::steady_clock::now() - at, std::chrono::milliseconds(500));
+    EXPECT_FALSE(laterGot);
+    held->Leave();
+    ts.Wait();
+    EXPECT_TRUE(laterGot);
+    EXPECT_EQ(turns.Held(), 0);
+}
+
 // A job that waits for CPUs that another process holds is cancelled at
 // once by an interrupt (ENGINE-003 rule 14): it stops waiting, with none,
 // and the jobs that wait after it, and the other processes, still get the

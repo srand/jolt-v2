@@ -8432,6 +8432,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && k8s::RunsNoCommand(req.job->kind)) return runK8s(req, root);  // K8S-001, K8S-004 to K8S-006
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
+    // A job that is to execute its commands takes its turn first: thousands
+    // of them are ready at once in a build with little cached, and each
+    // that has worked out its fingerprint and its sandbox holds those, and
+    // the stack that did it, until it has its CPUs. One that is only
+    // looked up, shown, described or listed for jolt compdb waits for no
+    // turn.
+    JobTurns::Turn turn;
+    if (req.job && !req.lookup_only && !req.inspect && !req.describe && !req.compdb && !req.version) {
+        auto got = turns_.Take([&] { return (req.cancel && req.cancel->Stopped()) || (req.abandon && req.abandon()); });
+        if (!got) {
+            // Cancelled while it waited (ENGINE-003 rule 14).
+            RunResult res;
+            res.cancelled = true;
+            return res;
+        }
+        turn = std::move(*got);
+    }
+    return runCommands(req, root, turn);
+}
+
+[[gnu::noinline]] RunResult Executor::runCommands(const RunRequest& req, const std::string& root, JobTurns::Turn& turn) {
     // A zig job with cc in a configuration that names a C/C++ toolchain
     // builds for the abi of that toolchain's target (ZIG-001 rule 5), put
     // in its command before its fingerprint is computed, so that the
@@ -8483,7 +8504,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             RunRequest r = req;
             r.job = &withAbi;
-            return run(r, root);
+            return runCommands(r, root, turn);
         }
     }
     // A test job of rule.cmake.test or rule.meson.test reads the files below
@@ -8518,7 +8539,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         x.fields["jolt_expanded"] = dsl::Value::Bool(true);
         RunRequest r = req;
         r.job = &x;
-        return run(r, root);
+        return runCommands(r, root, turn);
     }
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -10288,6 +10309,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     auto abandoned = [&] { return (req.cancel && req.cancel->Stopped()) || (req.abandon && req.abandon()); };
     std::vector<DeviceLock> held;
     if (req.compdb) devices.clear();  // nothing runs (IDE-002)
+    // It waits for a device without its turn: the jobs behind it needn't
+    // wait for the device too.
+    if (!devices.empty()) turn.Leave();
     for (const auto& d : devices) {
         auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d, abandoned);
         if (auto* e = std::get_if<std::string>(&lock)) {
@@ -10313,14 +10337,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (CMAKE-003 rule 5, MESON-003 rule 5), before it takes CPUs.
     TestLocks testLocks;
     if (testJob && !req.compdb) {
+        turn.Leave();  // nor for a test with its turn
         const std::string marker = " " + job.kind + " ";
         const auto at = req.name.find(marker);
         lockTest(testLocks, at == std::string::npos ? req.name : req.name.substr(0, at), cmake::testrun::ExclusionOf(job));
     }
+    // Ready since it asked for its turn, if it has it still (rule 18).
+    const std::optional<std::chrono::steady_clock::time_point> readySince = turn ? std::optional(turn.Asked()) : std::nullopt;
     // jolt compdb's compiles take none: nothing runs (IDE-002).
     CpuGrant grant = req.compdb ? CpuGrant()
                                 : AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
-                                              jobserver_.get(), abandoned);
+                                              jobserver_.get(), abandoned, readySince);
+    turn.Leave();
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     const auto cpusGranted = std::chrono::steady_clock::now();

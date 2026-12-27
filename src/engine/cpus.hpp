@@ -132,7 +132,8 @@ public:
     // back the build's others until it has its CPUs; several such jobs get
     // them in the order they started to wait, as the machine's limit does.
     // Gives up, with no CPUs, once abandoned says so (ENGINE-003 rule 14).
-    BuildCpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {});
+    BuildCpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {},
+                          std::optional<std::chrono::steady_clock::time_point> since = std::nullopt);
     // Takes one CPU of the build's limit if one is free and no job is held
     // back waiting for its CPUs, without waiting (ENGINE-005 rule 14).
     std::optional<BuildCpuGrant> TryAcquire();
@@ -268,7 +269,10 @@ public:
     // the threshold. Gives up, with no CPUs, once abandoned says so: a job
     // cancelled while it waits, as an interrupt cancels it, ends at once
     // (ENGINE-003 rule 14), checked every 20 ms.
-    CpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {});
+    // since, if set, is when the job became ready, where that was before
+    // it asked: its wait counts from then.
+    CpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {},
+                     std::optional<std::chrono::steady_clock::time_point> since = std::nullopt);
     // Takes one CPU if one is free and no job is held back waiting for its
     // CPUs, without waiting, whatever the available memory: for a thread
     // that hashes files for the workspace index (ENGINE-005 rule 14).
@@ -286,9 +290,66 @@ private:
 // jobserver, if jobserver isn't null, then of the machine's CPU limit
 // (ENGINE-005). It gets at most the smallest of the limits. Once abandoned
 // says so, it stops waiting and gets none (ENGINE-003 rule 14).
+// since, if set, is when the job became ready, where that was before it
+// asked (JobTurns): the 60 s after which it holds back the others (rule
+// 18) count from then, for the build's CPUs with -j and otherwise for the
+// machine's; not with a jobserver, whose slots it waits for first.
 CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus,
                      std::chrono::seconds starvation = std::chrono::seconds(60), Jobserver* jobserver = nullptr,
-                     const std::function<bool()>& abandoned = {});
+                     const std::function<bool()>& abandoned = {},
+                     std::optional<std::chrono::steady_clock::time_point> since = std::nullopt);
+
+// The turns of the jobs that execute commands on this machine, in one
+// process (ENGINE-005): a job takes one when it starts, before it works
+// out its fingerprint and its sandbox, and has it until it has its CPUs.
+// At most width jobs have one at a time, in the order they asked, so that
+// of thousands of ready jobs only those that may get CPUs soon are
+// prepared and wait for them, and the others wait holding next to
+// nothing. The order CPUs are given in is the one the jobs became ready
+// in, as rule 18 gives them once they have waited 60 s.
+class JobTurns {
+public:
+    // width is asked for when the first turn is taken, and is at least 1.
+    explicit JobTurns(std::function<int()> width);
+    explicit JobTurns(int width);
+
+    struct State;
+    class Turn {
+    public:
+        Turn() = default;
+        Turn(std::shared_ptr<State> st, std::chrono::steady_clock::time_point asked) : st_(std::move(st)), asked_(asked) {}
+        Turn(Turn&& o) noexcept : st_(std::move(o.st_)), asked_(o.asked_) { o.st_ = nullptr; }
+        Turn& operator=(Turn&& o) noexcept {
+            if (this != &o) {
+                Leave();
+                st_ = std::move(o.st_);
+                o.st_ = nullptr;
+                asked_ = o.asked_;
+            }
+            return *this;
+        }
+        ~Turn() { Leave(); }
+        // Whether it is had still.
+        explicit operator bool() const { return st_ != nullptr; }
+        // Gives it up: the job that has waited longest for one has it.
+        void Leave();
+        // When its job asked for it.
+        std::chrono::steady_clock::time_point Asked() const { return asked_; }
+
+    private:
+        std::shared_ptr<State> st_;
+        std::chrono::steady_clock::time_point asked_{};
+    };
+    // Waits for a turn. Nothing once abandoned says so, as a job cancelled
+    // while it waits for its CPUs gets none (ENGINE-003 rule 14).
+    std::optional<Turn> Take(const std::function<bool()>& abandoned = {});
+    // The jobs that have a turn and those that wait for one, for tests.
+    int Held() const;
+    int Waiting() const;
+
+private:
+    std::shared_ptr<State> st_;
+};
 
 // Whether available memory is at least the threshold: 10% of total RAM
 // (ENGINE-005).

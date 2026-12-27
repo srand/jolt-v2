@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <deque>
 #include <format>
 #include <map>
 #include <mutex>
@@ -425,9 +426,10 @@ bool EnoughMemory() {
 #endif
 }
 
-BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation, const std::function<bool()>& abandoned) {
+BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation, const std::function<bool()>& abandoned,
+                                 std::optional<std::chrono::steady_clock::time_point> since) {
     n = std::clamp(n, 1, limit_);  // asking for more than -j gets -j
-    auto start = std::chrono::steady_clock::now();
+    auto start = since ? *since : std::chrono::steady_clock::now();
     std::uint64_t me;
     {
         std::lock_guard lock(mu_);
@@ -481,11 +483,12 @@ std::optional<CpuGrant> CpuSlots::TryAcquire() {
     return CpuGrant({st.cpuOf(k)}, state_, {k});
 }
 
-CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation, const std::function<bool()>& abandoned) {
+CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation, const std::function<bool()>& abandoned,
+                           std::optional<std::chrono::steady_clock::time_point> since) {
     auto st = state_;
     detail::CpuSlotsState::Waiter w;
     w.want = want;
-    w.start = std::chrono::steady_clock::now();
+    w.start = since ? *since : std::chrono::steady_clock::now();
     w.starvation = starvation;
     {
         std::lock_guard lock(st->mu);
@@ -867,7 +870,7 @@ void Jobserver::release(JobserverGrant& g) {
 }
 
 CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus, std::chrono::seconds starvation, Jobserver* jobserver,
-                     const std::function<bool()>& abandoned) {
+                     const std::function<bool()>& abandoned, std::optional<std::chrono::steady_clock::time_point> since) {
     int n = static_cast<int>(std::clamp<std::int64_t>(cpus, 1, machine.Limit()));
     if (!build && jobserver) {
         // The jobserver's slots first, then as many of the machine's CPUs:
@@ -879,18 +882,106 @@ CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus, std
         grant.Hold(std::move(slots));
         return grant;
     }
-    if (!build) return machine.Acquire(n, starvation, abandoned);
+    if (!build) return machine.Acquire(n, starvation, abandoned, since);
     // A job that needs more than -j gets -j, and ${cpus} gives it. The
     // build's CPUs are taken first, so that a job waiting for them holds
     // none of the machine's. The machine's 60 s hold-back counts from when
     // it has them: only the machine's CPUs are shared with other builds,
     // and a build's own -j mustn't hold back the others.
     n = std::min(n, build->Limit());
-    BuildCpuGrant mine = build->Acquire(n, starvation, abandoned);
+    BuildCpuGrant mine = build->Acquire(n, starvation, abandoned, since);
     if (abandoned && abandoned()) return CpuGrant();  // mine gives its CPUs back
     CpuGrant grant = machine.Acquire(n, starvation, abandoned);
     grant.Hold(std::move(mine));
     return grant;
+}
+
+// ---- the turns of the jobs that execute commands
+
+struct JobTurns::State {
+    struct Waiter {
+        bool has = false;  // the turn was passed to it
+        gopp::chan<int> wake = gopp::make_chan<int>(1);
+    };
+    mutable gopp::sync::Mutex mu;
+    std::function<int()> widthOf;
+    int width = 0;  // 0 until the first turn is taken
+    int held = 0;
+    std::deque<Waiter*> waiters;  // in the order they asked
+};
+
+JobTurns::JobTurns(std::function<int()> width) : st_(std::make_shared<State>()) { st_->widthOf = std::move(width); }
+JobTurns::JobTurns(int width) : JobTurns([width] { return width; }) {}
+
+void JobTurns::Turn::Leave() {
+    if (!st_) return;
+    auto st = std::move(st_);
+    st_ = nullptr;
+    std::lock_guard lock(st->mu);
+    if (st->waiters.empty()) {
+        --st->held;
+        return;
+    }
+    // It passes to the one that has waited longest.
+    State::Waiter* next = st->waiters.front();
+    st->waiters.pop_front();
+    next->has = true;
+    next->wake.trySend(1);
+}
+
+std::optional<JobTurns::Turn> JobTurns::Take(const std::function<bool()>& abandoned) {
+    auto st = st_;
+    const auto asked = std::chrono::steady_clock::now();
+    State::Waiter w;
+    {
+        std::lock_guard lock(st->mu);
+        if (st->width == 0) st->width = std::max(1, st->widthOf());
+        if (st->held < st->width && st->waiters.empty()) {
+            ++st->held;
+            return Turn(st, asked);
+        }
+        st->waiters.push_back(&w);
+    }
+    // It waits, with thousands like it perhaps: without the memory that
+    // deeper calls touched on its stack, those of the fiber that had the
+    // stack before it, as a job's lookup had.
+    gopp::runtime::ShrinkStack();
+    for (;;) {
+        std::size_t waiting;
+        {
+            std::lock_guard lock(st->mu);
+            if (w.has) return Turn(st, asked);
+            waiting = st->waiters.size();
+        }
+        // Asked outside mu, which the build's own locks mustn't be taken
+        // under; as often as a job that waits for its CPUs asks.
+        if (abandoned && abandoned()) {
+            bool has;
+            {
+                std::lock_guard lock(st->mu);
+                has = w.has;
+                if (!has) std::erase(st->waiters, &w);
+            }
+            if (has) Turn(st, asked).Leave();  // passed to it meanwhile: on to the next
+            return std::nullopt;
+        }
+        if (!abandoned) {
+            w.wake.recv();
+        } else {
+            const auto every = gopp::time::Millisecond * static_cast<std::int64_t>(20 * std::clamp<std::size_t>(waiting / 16, 1, 25));
+            gopp::select(gopp::recv(w.wake, [](int) {}), gopp::recv(gopp::time::After(every), [](gopp::time::Time) {}));
+        }
+    }
+}
+
+int JobTurns::Held() const {
+    std::lock_guard lock(st_->mu);
+    return st_->held;
+}
+
+int JobTurns::Waiting() const {
+    std::lock_guard lock(st_->mu);
+    return static_cast<int>(st_->waiters.size());
 }
 
 }  // namespace jolt::engine

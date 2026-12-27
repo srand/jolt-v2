@@ -36,6 +36,7 @@
 #include <gopp/context.hpp>
 #include <gopp/sync.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -1168,6 +1169,10 @@ private:
     CpuSlots& cpus_;
     std::unique_ptr<BuildCpus> build_cpus_;  // jolt build -j (ENGINE-005)
     std::unique_ptr<Jobserver> jobserver_;   // jolt build --jobserver, or MAKEFLAGS's (ENGINE-005)
+    // The turns of the jobs that execute commands: twice the CPU limit of
+    // them, at least 8, are prepared and wait for their CPUs at a time,
+    // so that a CPU that is given back finds a job that is ready for it.
+    JobTurns turns_{[this] { return std::max(2 * cpus_.Limit(), 8); }};
     // CpusHeldByOthers: counted while a grant of a job that isn't the
     // cluster's is held.
     std::atomic<int> heldByOthers_{0};
@@ -1230,8 +1235,13 @@ private:
     // environment by store path, otherwise by content; nothing if it can't
     // be read.
     std::optional<std::variant<ident::Digest, ident::StorePathFile>> identify(const std::string& file);
-    // Run, with the request's paths relative to root.
+    // Run, with the request's paths relative to root: a job that Jolt
+    // performs itself by its kind's function, any other by runCommands,
+    // which a job that is to execute its commands enters with a turn
+    // (JobTurns), had until it has its CPUs or waits for something else
+    // first, a device or a test of its instance.
     RunResult run(const RunRequest& req, const std::string& root);
+    RunResult runCommands(const RunRequest& req, const std::string& root, JobTurns::Turn& turn);
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
     RunResult runPerlFetch(const RunRequest& req);  // PERL-001 rule 5
