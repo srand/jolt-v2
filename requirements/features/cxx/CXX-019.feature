@@ -81,7 +81,8 @@ Feature: Test the toolchain with the check functions cc.* and cxx.*
       #include <atomic>
       int main() { std::atomic<long long> v{0}; return static_cast<int>(v.load()); }
       """
-    And the check is cxx.links("atomic.cpp")
+    And the task has a local "src" of type path with the value "atomic.cpp"
+    And the check is cxx.links(src)
     When the user runs "jolt inspect probe@linux-amd64-gcc"
     Then "answer" is true
     And for the check cxx.compiles("int main() { return no_such_name; }") "answer" is false
