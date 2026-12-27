@@ -786,9 +786,11 @@ private:
             // A local that requires may read (DSL-029). One whose value is
             // known only when the task's rules run (a result, an artifact of
             // a dependency) isn't one requires can read, and its errors are
-            // reported then.
+            // reported then; a read of it here, by requires, reports why
+            // it has no value (rule 2).
             Scope tried = scope_;
-            if (!DefineLocal(s, tried, ctx_)) scope_ = std::move(tried);
+            if (auto e = DefineLocal(s, tried, ctx_)) scope_.SetFailed(s.name, *e, "for the task's requires, which are found before its rules run");
+            else scope_ = std::move(tried);
         } else if (s.kind == Stmt::Kind::switch_) {
             if (const Body* b = matchingCase(s)) {
                 // A case's lets are visible in it only (DSL-029).

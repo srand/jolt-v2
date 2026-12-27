@@ -157,6 +157,28 @@ TEST_F(LetTest, DSL029_S06_ReadingALocalBeforeItsLetIsAnError) {
     failsNaming(evaluate({"app"}), {"\"v\"", "app/jolt.build:3:", "line 4"});
 }
 
+// A let that can't be evaluated fails with its expression's own error
+// (rule 2), also when what reads the local is requires, which is found
+// before the task's rules run: the read comes after the let, so it isn't a
+// read before its let (rule 4).
+TEST_F(LetTest, DSL029_RequiresReadingALocalWhoseLetFailedReportsTheLetsError) {
+    write("app/jolt.build", "task app {\n  let libs = syslib.nosuchlib.libs\n  requires = [zlib] + libs\n}\n");
+    auto r = evaluate({"app"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("app/jolt.build:2:"), std::string::npos) << e;  // where the let is
+    EXPECT_NE(e.find("nosuchlib"), std::string::npos) << e;
+    EXPECT_NE(e.find("the local \"libs\" is read on app/jolt.build line 3 for the task's requires, which are found before its rules run"), std::string::npos)
+        << e;
+    EXPECT_EQ(e.find("before its let"), std::string::npos) << e;
+}
+
+// A read by requires that does come before the let is that error still.
+TEST_F(LetTest, DSL029_RequiresReadingALocalBeforeItsLetIsAnError) {
+    write("app/jolt.build", "task app {\n  requires = [zlib] + libs\n  let libs = syslib.nosuchlib.libs\n}\n");
+    failsNaming(evaluate({"app"}), {"\"libs\"", "before its let", "app/jolt.build:2:", "line 3"});
+}
+
 TEST_F(LetTest, DSL029_S07_ALocalIsntVisibleOutsideItsBlock) {
     app("  switch config.os {\n    case \"linux\" { let v = \"1\" }\n    default {\n    }\n  }\n  cxx.sources = [\"main.cpp\"]\n  cxx.defines = [\"V=${v}\"]\n");
     failsNaming(evaluate({"app@linux-amd64-gcc"}), {"\"v\"", "app/jolt.build:9:"});

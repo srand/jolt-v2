@@ -34,6 +34,14 @@ const LetSite* Scope::site(const std::string& name, bool bound, Site::Kind kind)
     return nullptr;
 }
 
+const Scope::FailedLet* Scope::Failed(const std::string& name) const {
+    if (Find(name)) return nullptr;
+    for (const Scope* s = this; s; s = s->parent_) {
+        if (auto it = s->failed_.find(name); it != s->failed_.end()) return &it->second;
+    }
+    return nullptr;
+}
+
 std::map<std::string, LetSite> Scope::Locals() const {
     std::map<std::string, LetSite> out;
     for (const Scope* s = this; s; s = s->parent_) {
@@ -796,6 +804,12 @@ private:
     // A local read before its let, in its block or a block nested in it
     // (DSL-029): an error naming the local, the read and the let.
     void readBeforeLet(const std::string& name, Pos pos, const Scope& scope) const {
+        // A local whose let, before the read, couldn't be evaluated: the
+        // let's own error, where the let is (rule 2), not a read before it.
+        if (const Scope::FailedLet* f = scope.Failed(name)) {
+            throw EvalError{f->why.path, f->why.pos,
+                            std::format("{} (the local \"{}\" is read on {} line {} {})", f->why.message, name, ctx_.file, pos.line, f->reader)};
+        }
         if (const LetSite* l = scope.Pending(name)) {
             fail(pos, std::format("the local \"{}\" is read before its let, on {} line {}; a local is visible from the statement after its let", name,
                                   l->file, l->pos.line));

@@ -51,6 +51,7 @@ public:
     void Erase(const std::string& name) {
         vars_.erase(name);
         sites_.erase(name);
+        failed_.erase(name);
     }
     // A local (DSL-029): a name with its value and where its let is.
     void SetLocal(std::string name, Value v, LetSite at) {
@@ -62,6 +63,17 @@ public:
     // A let later in the block, which a read before it names (DSL-029).
     void SetPending(const std::string& name, LetSite at) { sites_[name] = Site{Site::Kind::pending, std::move(at)}; }
     const LetSite* Pending(const std::string& name) const { return Find(name) ? nullptr : site(name, false, Site::Kind::pending); }
+    // A let that couldn't be evaluated where a pass that goes on without
+    // such lets met it, the one that finds a task's requires (DSL-029):
+    // the let's error, which a read of the local there reports, as the
+    // local has no value and its let isn't later; and what the pass reads
+    // it for, which the error says after where the read is.
+    struct FailedLet {
+        Error why;
+        std::string reader;
+    };
+    void SetFailed(const std::string& name, Error why, std::string reader) { failed_[name] = FailedLet{std::move(why), std::move(reader)}; }
+    const FailedLet* Failed(const std::string& name) const;
     // A loop's variable, which a let can't hide (DSL-029).
     void SetLoopVar(std::string name, Value v, LetSite at) {
         sites_[name] = Site{Site::Kind::loop, std::move(at)};
@@ -95,6 +107,7 @@ private:
     std::map<std::string, std::vector<Value>> allowed_;
     std::map<std::string, IntRange> ranges_;
     std::map<std::string, Site> sites_;
+    std::map<std::string, FailedLet> failed_;
 };
 
 // A read of the disk that an evaluation made, with its answer (ENGINE-020
