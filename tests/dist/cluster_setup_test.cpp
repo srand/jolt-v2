@@ -274,7 +274,24 @@ protected:
 
     // Runs jolt cluster init (or serve); true once it is ready, false if
     // it exited first, with its code in exitCode.
+    //
+    // The fixture's ports were free when it picked them, and another
+    // program, a test suite that runs beside this one, may take one before
+    // the servers listen on them. A cluster that jolt cluster init was to
+    // set up anew on those ports, and whose server couldn't listen for
+    // that reason, is set up again on other ports, a few times at most.
     bool start(cli::ClusterOptions o, bool init = true) {
+        const bool anew = init && !exists(o.dir) && o.scheduler_port == schedulerPort && o.cache_port == cachePort;
+        for (int attempt = 0;; ++attempt) {
+            if (startOnce(o, init)) return true;
+            if (!anew || attempt == 3 || log->all().find("address already in use") == std::string::npos) return false;
+            (void)os::RemoveAll(o.dir);
+            o.scheduler_port = schedulerPort = portOf(jolt::testing::FreeAddr());
+            o.cache_port = cachePort = portOf(jolt::testing::FreeAddr());
+        }
+    }
+
+    bool startOnce(cli::ClusterOptions o, bool init) {
         out = std::make_shared<LogLines>();
         log = std::make_shared<LogLines>();
         signals = make_chan<gopp::os::Signal>(4);

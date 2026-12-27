@@ -458,10 +458,23 @@ TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
 TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault) {
     JOLT_SKIP_LINUX_WORKSPACE();
     write("jolt.build", "task default {\n  requires = [missing]\n}\n");
-    // Jobs run in parallel: -v's lines may come in another order.
-    auto lines = [](std::string s) {
+    // Jobs run in parallel: -v's lines may come in another order. And the
+    // request's job, which is done but for its end when the task instance
+    // it asked for fails, ends as succeeded or, if the failure comes
+    // first, as cancelled (ENGINE-003 rule 8): either is the same build.
+    auto either = [](std::string s) {
+        const std::pair<std::string_view, std::string_view> same[] = {
+            {"cancelled request default", "succeeded request default"},
+            {"5 succeeded, 1 failed, 1 cancelled", "6 succeeded, 1 failed, 0 cancelled"},
+        };
+        for (const auto& [from, to] : same) {
+            if (auto at = s.find(from); at != std::string::npos) s.replace(at, from.size(), to);
+        }
+        return s;
+    };
+    auto lines = [&](std::string s) {
         std::vector<std::string> v;
-        std::istringstream in(s);
+        std::istringstream in(either(std::move(s)));
         for (std::string l; std::getline(in, l);) v.push_back(l);
         std::sort(v.begin(), v.end());
         return v;
@@ -471,10 +484,10 @@ TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault
     EXPECT_EQ(run({"build"}), 1);
     EXPECT_EQ(run({"-v"}), 1);
     auto bareOut = lines(out.String().str());
-    std::string bareErr = err.String().str();
+    std::string bareErr = either(err.String().str());
     EXPECT_EQ(run({"build", "-v"}), 1);
     EXPECT_EQ(bareOut, lines(out.String().str()));
-    EXPECT_EQ(bareErr, err.String().str());
+    EXPECT_EQ(bareErr, either(err.String().str()));
     EXPECT_NE(bareErr.find("\"missing\""), std::string::npos) << bareErr;
     EXPECT_FALSE(bareOut.empty()) << "-v made no difference";
 }
