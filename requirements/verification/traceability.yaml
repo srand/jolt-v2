@@ -708,6 +708,8 @@ requirements:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL008
       - kind: unit
+        ref: tests/dsl/shared_run_test.cpp#DSL008
+      - kind: unit
         ref: tests/dsl/format_test.cpp#DSL017.CanonicalParamFromAnAddress
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
