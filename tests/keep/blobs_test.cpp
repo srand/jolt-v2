@@ -1039,3 +1039,64 @@ TEST(ENGINE020, Blobs_AJobsCommandIsHeldAsWhatItIsOfTheOneBeforeIt) {
     EXPECT_FALSE(reader.ok);
     (void)gopp::os::RemoveAll(cache);
 }
+
+// The commands of a task instance's jobs that share what they begin with
+// (lists in runs, DSL-008) are held as those that are vectors are: the
+// same bytes, and none of them is made for it.
+TEST(ENGINE020, Blobs_AJobsCommandInRunsIsHeldAsOneThatIsAVector) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    auto lead = [] {
+        keep::ListStorage run;
+        run.push_back(Value::String("g++"));
+        for (int i = 0; i < 80; ++i) run.push_back(Value::String("-Ilib" + std::to_string(i) + "/include"));
+        run.push_back(Value::String("-c"));
+        return run;
+    };
+    auto own = [](int k) {
+        return keep::ListStorage{Value::Path("src/s" + std::to_string(k) + ".cpp"), Value::String("-o"), Value::String("out/s" + std::to_string(k) + ".o")};
+    };
+    struct Job {
+        [[=keep::beside]] dsl::CowVector<Value> run;
+    };
+    const dsl::CowVector<Value> shared(lead());
+    std::vector<Job> vectors(10), runs(10);
+    for (int k = 0; k < 10; ++k) {
+        keep::ListStorage whole = lead();
+        for (const auto& v : own(k)) whole.push_back(v);
+        vectors[k].run = dsl::CowVector<Value>(whole);
+        // The first as a vector, as an evaluation leaves it.
+        runs[k].run = k == 0 ? dsl::CowVector<Value>(whole) : dsl::JoinLater({shared, dsl::CowVector<Value>(own(k))});
+    }
+    auto written = [&](const std::vector<Job>& of) {
+        keep::BlobStore blobs(&store, nullptr);
+        keep::RecordBlobs record(&blobs);
+        keep::Writer w;
+        w.blobs = &record;
+        keep::Put(w, of);
+        return std::move(w.out);
+    };
+    const std::string bytes = written(runs);
+    for (int k = 1; k < 10; ++k) {
+        ASSERT_NE(runs[k].run.Pieces(), nullptr) << k;
+        EXPECT_FALSE(runs[k].run.Pieces()->Made()) << k;
+    }
+    EXPECT_EQ(bytes, written(vectors));
+    // Their digest is that of the vectors too, and they still aren't made.
+    EXPECT_EQ(keep::DigestBytes(runs), keep::DigestBytes(vectors));
+    for (int k = 1; k < 10; ++k) EXPECT_FALSE(runs[k].run.Pieces()->Made()) << k;
+    // Only the first is kept apart.
+    EXPECT_TRUE(store.HasBlob(keep::DigestOf(*vectors[0].run.Share())));
+    for (int k = 1; k < 10; ++k) EXPECT_FALSE(store.HasBlob(keep::DigestOf(*vectors[k].run.Share()))) << k;
+
+    std::vector<Job> back;
+    keep::BlobStore blobs(&store, nullptr);
+    keep::RecordBlobs record(&blobs);
+    keep::Reader reader(bytes);
+    reader.blobs = &record;
+    keep::Get(reader, back);
+    ASSERT_TRUE(reader.ok);
+    ASSERT_EQ(back.size(), vectors.size());
+    for (int k = 0; k < 10; ++k) EXPECT_EQ(back[k].run, vectors[k].run) << k;
+    (void)gopp::os::RemoveAll(cache);
+}

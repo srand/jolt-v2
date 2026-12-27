@@ -1074,8 +1074,49 @@ private:
     void intern(DeclaredJob& j) {
         if (!j.run.empty()) {
             for (auto& a : j.run.Mut()) interned_.Intern(a);
+            shareRun(j);
         }
         for (auto& [name, v] : j.fields) interned_.Intern(v);
+    }
+    // The arguments that its jobs of a kind begin with, as one list they
+    // share: a task's compiles have the same arguments before those of
+    // their source, an argument for each include directory among them, and
+    // each would hold its own vector of them. What the second job of a
+    // kind begins with as the first does is that list, and a later job
+    // that begins with it is that list and then its own arguments, in runs
+    // (JoinLater): the same arguments in the same order, which who reads
+    // them by their runs doesn't copy. The first job keeps its vector.
+    struct SharedRun {
+        CowVector<Value> first;  // the first job's, until the second is seen
+        CowVector<Value> lead;   // what they begin with
+    };
+    std::map<std::string, SharedRun> sharedRuns_;
+    void shareRun(DeclaredJob& j) {
+        // Fewer aren't kept in runs (KeepLastLater), and aren't worth it.
+        if (j.run.size() < KeepLastLater) return;
+        const std::vector<Value>& run = j.run.Get();
+        SharedRun& s = sharedRuns_[j.kind];
+        if (s.lead.empty()) {
+            if (s.first.empty()) {
+                s.first = j.run;
+                return;
+            }
+            const std::vector<Value>& first = s.first.Get();
+            std::size_t n = 0;
+            while (n < first.size() && n < run.size() && Identical(first[n], run[n])) ++n;
+            if (n < KeepLastLater / 2) {
+                s.first = j.run;  // this one's, for the next
+                return;
+            }
+            s.lead = CowVector<Value>(std::vector<Value>(run.begin(), run.begin() + static_cast<std::ptrdiff_t>(n)));
+            s.first.clear();
+        }
+        const std::vector<Value>& lead = s.lead.Get();
+        if (run.size() < lead.size()) return;
+        for (std::size_t k = 0; k < lead.size(); ++k) {
+            if (!Identical(lead[k], run[k])) return;
+        }
+        j.run = JoinLater({s.lead, CowVector<Value>(std::vector<Value>(run.begin() + static_cast<std::ptrdiff_t>(lead.size()), run.end()))});
     }
     std::string prefix_;
     bool inspect_ = false;  // for jolt inspect: find per_file (ENGINE-009)
@@ -4339,7 +4380,7 @@ private:
         for (const auto& c : j.candidates) {
             if (reads(c)) return true;
         }
-        for (const auto& a : j.run) {
+        for (const auto& a : ValuesView(j.run)) {  // not made for it, if it is in runs
             if (reads(a)) return true;
         }
         for (const auto& [name, lines] : j.files) {

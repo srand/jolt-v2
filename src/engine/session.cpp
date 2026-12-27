@@ -5616,7 +5616,8 @@ private:
         };
         // In its command, or in a file it runs, as rule.autotools's
         // wrappers of autoreconf's programs.
-        return std::any_of(j.run.begin(), j.run.end(), in) ||
+        const dsl::ValuesView run(j.run);  // not made for it, if it is in runs (DSL-008)
+        return std::any_of(run.begin(), run.end(), in) ||
                std::any_of(j.files.begin(), j.files.end(), [&](const auto& f) { return std::any_of(f.second.begin(), f.second.end(), in); });
     }
     static bool usesPerl(const dsl::TaskEvaluation& te) {
@@ -7411,7 +7412,10 @@ private:
             for (const auto& c : job.candidates) {  // IDENT-002
                 if (!c.producer.empty()) d.producers.insert(c.producer);
             }
-            for (const auto& a : job.run) {
+            // Its arguments where their list holds them: those of a
+            // task's compiles are lists in runs that share what they
+            // begin with (DSL-008), not made for this.
+            for (const auto& a : dsl::ValuesView(job.run)) {
                 for (const auto& seg : a.segments) {
                     if (!seg.producer.empty()) d.producers.insert(seg.producer);
                 }
@@ -7791,9 +7795,10 @@ private:
                 if (!v.producer.empty()) out.insert(v.producer);
             }
         }
+        const dsl::ValuesView args(job.run);  // not made for it, if it is in runs (DSL-008)
         auto first = [&](std::size_t k) {
-            if (k >= job.run.size()) return;
-            for (const auto& seg : job.run[k].segments) {
+            if (k >= args.size()) return;
+            for (const auto& seg : args[k].segments) {
                 if (seg.kind == dsl::Segment::Kind::path && !seg.producer.empty()) out.insert(seg.producer);
             }
         };
@@ -7897,7 +7902,7 @@ private:
         for (const auto& c : job.candidates) {  // IDENT-002
             if (!c.producer.empty()) d.producers.insert(c.producer);
         }
-        for (const auto& a : job.run) {
+        for (const auto& a : dsl::ValuesView(job.run)) {
             for (const auto& seg : a.segments) {
                 if (!seg.producer.empty()) d.producers.insert(seg.producer);
             }
@@ -8138,8 +8143,9 @@ private:
             return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::path &&
                    dsl::IsCreatedOutputs(dsl::Value::Generated(a.segments[0].producer, a.segments[0].text));
         };
+        const dsl::ValuesView args(job->run);  // not made for it, if it is in runs (DSL-008)
         bool any = std::any_of(job->inputs.begin(), job->inputs.end(), [](const dsl::Value& v) { return dsl::IsCreatedOutputs(v); }) ||
-                   std::any_of(job->run.begin(), job->run.end(), isArg) ||
+                   std::any_of(args.begin(), args.end(), isArg) ||
                    std::any_of(job->fields.begin(), job->fields.end(), [](const auto& f) { return holdsCreated(f.second); });
         for (const auto& [n, lines] : job->files) any = any || std::any_of(lines.begin(), lines.end(), isArg);
         if (!any) return job;
@@ -9524,7 +9530,7 @@ private:
         };
         job.inputs.ForEachOther([&](const dsl::Value& v) { add(v, add); });  // a plain workspace path has none
         for (const auto& v : job.candidates) add(v, add);
-        for (const auto& v : job.run) add(v, add);
+        for (const auto& v : dsl::ValuesView(job.run)) add(v, add);
         for (const auto& [name, lines] : job.files) {
             for (const auto& v : lines) add(v, add);
         }
@@ -10576,7 +10582,7 @@ private:
         // kept lists, aren't made to find that out.
         if (tools.empty()) return std::nullopt;
         for (const auto& job : te.jobs) {
-            for (const auto& a : job.run) {
+            for (const auto& a : dsl::ValuesView(job.run)) {
                 for (const auto& seg : a.segments) {
                     if (seg.kind != dsl::Segment::Kind::placeholder || !seg.text.starts_with("tool:")) continue;
                     std::string use = seg.text.substr(5);

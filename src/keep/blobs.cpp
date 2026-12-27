@@ -930,8 +930,11 @@ std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
     return base;
 }
 
-std::optional<std::string> BlobStore::Near(const std::shared_ptr<const ListStorage>& s, const std::vector<std::shared_ptr<const ListStorage>>& bases) {
-    if (!s || s->size() < Least || s->size() >= NearUnder) return std::nullopt;
+std::optional<std::string> BlobStore::Near(const std::shared_ptr<const ListStorage>& s, const std::vector<std::shared_ptr<const ListStorage>>& bases,
+                                           const dsl::LazyVector<dsl::Value>* runs) {
+    if (!s) return std::nullopt;
+    const Seq list{s.get(), runs};
+    if (list.size() < Least || list.size() >= NearUnder) return std::nullopt;
     // Of the bases that are kept apart, the last few of about its size:
     // the list of the job before it, or of the first of its task instance.
     constexpr std::size_t tries = 4;
@@ -953,13 +956,13 @@ std::optional<std::string> BlobStore::Near(const std::shared_ptr<const ListStora
             auto it = lists_.digest.find(b.get());
             if (it == lists_.digest.end()) continue;
             const Seq base{b.get(), runsOf(b.get())};
-            const std::size_t away = base.size() > s->size() ? base.size() - s->size() : s->size() - base.size();
+            const std::size_t away = base.size() > list.size() ? base.size() - list.size() : list.size() - base.size();
             if (away > NearValues) continue;
             from.push_back(From{b, base, it->second.first});
         }
     }
     for (const auto& [held, base, baseDigest] : from) {
-        auto delta = deltaOf(Seq{s.get()}, base, /*always=*/true);
+        auto delta = deltaOf(list, base, /*always=*/true);
         if (!delta) continue;
         std::size_t own = 0;
         for (const auto& part : delta->parts) own += part.values.size();

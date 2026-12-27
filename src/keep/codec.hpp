@@ -98,7 +98,7 @@ public:
     // value or two, as the command of a task instance's job differs from
     // that of the job before it: the record holds those bytes then, and
     // the list isn't kept apart itself. Nothing for any other list.
-    virtual std::optional<std::string> Near(const std::shared_ptr<const ListStorage>&) { return std::nullopt; }
+    virtual std::optional<std::string> Near(const std::shared_ptr<const ListStorage>&, const dsl::LazyVector<dsl::Value>* = nullptr) { return std::nullopt; }
     // The list that such bytes give, not made into a vector until it is
     // read as one; empty if it can't be read.
     virtual dsl::CowVector<dsl::Value> LazyNear(std::string_view) { return {}; }
@@ -537,9 +537,20 @@ struct Codec<dsl::CowVector<T>> {
             }
             // A list in runs of other lists' values, not made: its hash is
             // of its values as its runs give them, the bytes that a vector
-            // of them has, and it is kept from its runs. Not one of a
-            // member beside another, which is small and kept as that.
-            if (const auto* lazy = v.Pieces(); lazy && lazy->InRuns() && !lazy->Made() && !w.beside && (w.digests || w.blobs)) {
+            // of them has, and it is kept from its runs. One of a member
+            // beside another, which is small, is kept as what it is of
+            // storage kept apart if it can be (Blobs::Near), as a vector
+            // of them is: a job's arguments, which begin as those of its
+            // task's other jobs do.
+            if (const auto* lazy = v.Pieces(); lazy && lazy->InRuns() && !lazy->Made() && (w.digests || w.blobs)) {
+                const bool beside = std::exchange(w.beside, false);
+                if (!w.digests && beside) {
+                    if (auto bytes = w.blobs->Near(v.Hold(), lazy)) {
+                        w.Byte(4);
+                        w.Bytes(*bytes);
+                        return;
+                    }
+                }
                 if (w.digests) {
                     const auto p = v.Hold();
                     std::optional<ident::Digest> d;
@@ -564,6 +575,7 @@ struct Codec<dsl::CowVector<T>> {
                     w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
                     return;
                 }
+                w.beside = beside;  // as a vector then, below
             }
         }
         auto p = v.Share();

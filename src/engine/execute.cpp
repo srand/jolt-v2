@@ -8468,12 +8468,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         };
         std::shared_ptr<const Root> image;
         bool known = true;
-        if (req.root && std::any_of(req.job->run.begin(), req.job->run.end(), abi)) {
+        const dsl::ValuesView runArgs(req.job->run);  // not made for it, if it is in runs
+        if (req.root && std::any_of(runArgs.begin(), runArgs.end(), abi)) {
             auto r = rootOf(req);
             if (auto* i = std::get_if<std::shared_ptr<const Root>>(&r)) image = *i;
             else known = false;
         }
-        if (known && std::any_of(req.job->run.begin(), req.job->run.end(), abi)) {
+        if (known && std::any_of(runArgs.begin(), runArgs.end(), abi)) {
             std::string env;
             if (image) {
                 auto tc = rootToolchain(*req.config, *image, req.root_toolchain ? &*req.root_toolchain : nullptr);
@@ -8617,7 +8618,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A job that runs the configuration's python toolchain: python.wheels,
     // python.venv, pytest's jobs, and a python job in a configuration that
     // names one (PYTHON-001 rule 9, PYTHON-002 rule 3).
-    const bool pyJob = std::any_of(job.run.begin(), job.run.end(), [](const dsl::Value& a) {
+    // The job's arguments, read where the list holds them: those of a
+    // task's compiles are lists in runs that share what they begin with
+    // (DSL-008), which reading one as a vector would copy for the job.
+    const dsl::ValuesView runArgs(job.run);
+    const bool pyJob = std::any_of(runArgs.begin(), runArgs.end(), [](const dsl::Value& a) {
         return std::any_of(a.segments.begin(), a.segments.end(), [](const dsl::Segment& s) {
             return s.kind == dsl::Segment::Kind::placeholder && s.text == python::InterpreterPlaceholder;
         });
@@ -8630,7 +8635,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return s.kind == dsl::Segment::Kind::placeholder && s.text == perl::InterpreterPlaceholder;
         });
     };
-    const bool plJob = std::any_of(job.run.begin(), job.run.end(), perlIn) || std::any_of(job.files.begin(), job.files.end(), [&](const auto& f) {
+    const bool plJob = std::any_of(runArgs.begin(), runArgs.end(), perlIn) || std::any_of(job.files.begin(), job.files.end(), [&](const auto& f) {
                            return std::any_of(f.second.begin(), f.second.end(), perlIn);
                        });
     // In a configuration with a root, the image the job runs in, whose
@@ -8678,7 +8683,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         rt = std::get<ident::RustToolchain>(r);
-        for (const auto& a : job.run) {
+        for (const auto& a : runArgs) {
             if (a.IsPlainString() && a.Plain().starts_with("--target=")) rustTarget = a.Plain().substr(9);
         }
     }
@@ -9010,7 +9015,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     if (s.kind == dsl::Segment::Kind::placeholder && s.text.starts_with("toolchain.")) uses = true;
                 }
             };
-            for (const auto& a : job.run) placeholders(a);
+            for (const auto& a : runArgs) placeholders(a);
             for (const auto& [name, lines] : job.files) {
                 for (const auto& l : lines) placeholders(l);
             }
@@ -9591,7 +9596,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             else if (req.task_toolchain->kind == "clang") needed = {coverage::ProfdataPlaceholder, coverage::LlvmCovPlaceholder};
             std::string missing;
             for (const auto& n : needed) {
-                bool left = std::any_of(job.run.begin(), job.run.end(), [&](const dsl::Value& a) {
+                bool left = std::any_of(runArgs.begin(), runArgs.end(), [&](const dsl::Value& a) {
                     return std::any_of(a.segments.begin(), a.segments.end(),
                                        [&](const dsl::Segment& seg) { return seg.kind == dsl::Segment::Kind::placeholder && seg.text == n; });
                 });
@@ -9636,7 +9641,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& [p, v] : {std::pair{cxx::ObjcopyPlaceholder, &tt.objcopy}, std::pair{cxx::DsymutilPlaceholder, &tt.dsymutil},
                                    std::pair{cxx::StripPlaceholder, &tt.strip}}) {
             const std::string_view name = p;
-            const bool named = std::any_of(job.run.begin(), job.run.end(), [&](const dsl::Value& a) {
+            const bool named = std::any_of(runArgs.begin(), runArgs.end(), [&](const dsl::Value& a) {
                 return std::any_of(a.segments.begin(), a.segments.end(),
                                    [&](const dsl::Segment& seg) { return seg.kind == dsl::Segment::Kind::placeholder && seg.text == name; });
             });
@@ -9975,7 +9980,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         return arg;
     };
-    for (const auto& a : job.run) inf.run.push_back(toArg(a));
+    for (const auto& a : runArgs) inf.run.push_back(toArg(a));
     // A check's function, language and arguments, which say how its answer
     // is read from what its command gives, with the version of that
     // reading (CXX-019 rule 14).
@@ -11213,7 +11218,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
     }
-    for (const auto& a : job.run) {
+    for (const auto& a : runArgs) {
         for (const auto& seg : a.segments) {
             if (seg.kind != dsl::Segment::Kind::path) continue;
             if (auto e = stageDep(seg.producer, seg.text)) {
@@ -11784,7 +11789,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A link that splits its program's debug information: Jolt's helper
     // runs the toolchain's objcopy (CXX-015).
-    if (job.kind == "cxx.link" && std::any_of(job.run.begin(), job.run.end(), [](const dsl::Value& a) {
+    if (job.kind == "cxx.link" && std::any_of(runArgs.begin(), runArgs.end(), [](const dsl::Value& a) {
             return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::placeholder && a.segments[0].text == cxx::SplitHelperPlaceholder;
         })) {
         auto [self, serr] = os::Readlink("/proc/self/exe");
@@ -11827,7 +11832,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         // A task toolchain's tools, staged with the task's outputs: their
         // shared libraries (DSL-016).
-        for (const auto& a : job.run) {
+        for (const auto& a : runArgs) {
             const std::string head = a.segments.empty() ? std::string() : a.segments.front().text;
             if (a.segments.size() != 2 || a.segments[1].kind != dsl::Segment::Kind::path || a.segments[1].producer.empty()) continue;
             if (head != "--gcov=" && head != "--profdata=" && head != "--cov=") continue;
@@ -11994,7 +11999,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // as the machine's loader resolves them, under the name it resolves to
     // and the file that name links to. Those in the local cache, beside it
     // in its artifact, are read as part of the artifact (SANDBOX-001 rule 19).
-    for (const auto& a : job.run) {
+    for (const auto& a : runArgs) {
         if (image) break;
         for (const auto& seg : a.segments) {
             if (seg.kind != dsl::Segment::Kind::path || seg.producer.empty()) continue;
@@ -12554,8 +12559,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             from += count;
         }
     }
-    for (std::size_t k = 0; k < job.run.size(); ++k) {
-        const auto& a = job.run[k];
+    std::size_t runAt = 0;
+    for (const dsl::Value& a : runArgs) {
+        const std::size_t k = runAt++;
         if (k == moduleAt) addModuleFlags();
         if (stepStarts.contains(k)) stepAt.push_back(spec.argv.size());
         if (auto p = tidyArg(a); p && *p == cxx::TidyHeadersPlaceholder) {
@@ -13116,8 +13122,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // stored with its artifact (SANDBOX-007); an msvc compile's
     // /showIncludes lines, which name the headers it read (IDENT-002 rule 5),
     // not shown, logged or stored (CXX-004 rule 12).
-    const bool msvcCompile = (job.kind == "cxx.compile" || job.kind == "cxx.pch") && !job.run.empty() && job.run[0].segments.size() == 1 &&
-                             job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
+    const bool msvcCompile = (job.kind == "cxx.compile" || job.kind == "cxx.pch") && !runArgs.empty() && runArgs[0].segments.size() == 1 &&
+                             runArgs[0].segments[0].kind == dsl::Segment::Kind::placeholder && runArgs[0].segments[0].text == cxx::MsvcCl;
     // A cxx.tidy job's clang-tidy summary lines, not shown, logged or
     // stored either (CXX-010 rule 6).
     OutputFilter filter(

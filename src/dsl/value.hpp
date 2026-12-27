@@ -576,6 +576,68 @@ void ForEachRun(const CowVector<Value>& list, F&& fn) {
     }
     if (!list.empty()) fn(std::span<const Value>(list.Get()));
 }
+// A list's values, in order, read by its runs (ForEachRun): a list in
+// runs isn't made for it, as it is for the list's own iterators and
+// operator[]. For who reads a list that may be in runs, as a job's
+// arguments are. The list must outlive it, unchanged.
+class ValuesView {
+public:
+    ValuesView() = default;
+    explicit ValuesView(const CowVector<Value>& list) {
+        ForEachRun(list, [&](std::span<const Value> run) {
+            if (run.empty()) return;
+            runs_.push_back(run);
+            size_ += run.size();
+        });
+    }
+    class const_iterator {
+    public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = Value;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const Value*;
+        using reference = const Value&;
+        const_iterator() = default;
+        reference operator*() const { return (*runs_)[run_][at_]; }
+        pointer operator->() const { return &**this; }
+        const_iterator& operator++() {
+            if (++at_ == (*runs_)[run_].size()) {
+                ++run_;
+                at_ = 0;
+            }
+            return *this;
+        }
+        const_iterator operator++(int) {
+            const_iterator was = *this;
+            ++*this;
+            return was;
+        }
+        friend bool operator==(const const_iterator& a, const const_iterator& b) { return a.run_ == b.run_ && a.at_ == b.at_; }
+
+    private:
+        friend class ValuesView;
+        const_iterator(const std::vector<std::span<const Value>>* runs, std::size_t run) : runs_(runs), run_(run) {}
+        const std::vector<std::span<const Value>>* runs_ = nullptr;
+        std::size_t run_ = 0, at_ = 0;
+    };
+    using iterator = const_iterator;
+    std::size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    const_iterator begin() const { return const_iterator(&runs_, 0); }
+    const_iterator end() const { return const_iterator(&runs_, runs_.size()); }
+    // The k'th value: k is less than size().
+    const Value& operator[](std::size_t k) const {
+        for (const auto& run : runs_) {
+            if (k < run.size()) return run[k];
+            k -= run.size();
+        }
+        return runs_.back().back();
+    }
+
+private:
+    std::vector<std::span<const Value>> runs_;
+    std::size_t size_ = 0;
+};
 // Whether a's values are those of b, in order, each identical (Identical):
 // lists in runs aren't made for it, and values that the two have in the
 // same place in memory aren't compared.

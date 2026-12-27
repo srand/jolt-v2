@@ -231,7 +231,10 @@ public:
     // (Blobs::Near), and not kept apart: a file for the command of each
     // job of a task instance is a file to read for each in every build.
     static constexpr std::size_t NearUnder = 1024, NearValues = 8;
-    std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases);
+    // runs is the list's own, if it is in runs and not made: it is read
+    // by those then, and stays unmade.
+    std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases,
+                                    const dsl::LazyVector<dsl::Value>* runs = nullptr);
     dsl::CowVector<dsl::Value> LazyNear(std::string_view bytes);
 
 private:
@@ -309,7 +312,9 @@ public:
         lists.push_back(lazy && lazy->InRuns() ? list.Hold() : list.Share());
         return d;
     }
-    std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list) override { return store_->Near(list, lists); }
+    std::optional<std::string> Near(const std::shared_ptr<const ListStorage>& list, const dsl::LazyVector<dsl::Value>* runs) override {
+        return store_->Near(list, lists, runs);
+    }
     dsl::CowVector<dsl::Value> LazyNear(std::string_view bytes) override { return store_->LazyNear(bytes); }
     std::shared_ptr<const ListStorage> List(const ident::Digest& d) override { return store_->List(d); }
     std::shared_ptr<const MapStorage> Map(const ident::Digest& d) override { return store_->Map(d); }
