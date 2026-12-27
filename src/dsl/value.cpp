@@ -373,7 +373,10 @@ namespace {
 // A set of values, by pointer, whose values compare and hash as the values
 // do (ValueHash, operator==): open addressing over one array, each slot
 // with its value's hash, so that a value is hashed once and nothing is
-// allocated per value. The values must outlive it, unchanged.
+// allocated per value. The values must outlive it, unchanged. It is made
+// for n values, with no array to grow when it gets no more than those,
+// and grows when it gets more: for the values of lists that mostly hold
+// the same ones, n is how many one of them has, not all of them together.
 class ValueSet {
 public:
     explicit ValueSet(std::size_t n) {
@@ -389,6 +392,7 @@ public:
             Slot& s = slots_[k];
             if (!s.v) {
                 s = Slot{h, &v};
+                if (++count_ * 2 > slots_.size()) grow();
                 return true;
             }
             if (s.h == h && *s.v == v) return false;
@@ -408,8 +412,21 @@ private:
         std::size_t h = 0;
         const Value* v = nullptr;
     };
+    // Twice the slots: no more than half of them are ever taken.
+    void grow() {
+        std::vector<Slot> old(slots_.size() * 2);
+        old.swap(slots_);
+        mask_ = slots_.size() - 1;
+        for (const Slot& s : old) {
+            if (!s.v) continue;
+            std::size_t k = s.h & mask_;
+            while (slots_[k].v) k = (k + 1) & mask_;
+            slots_[k] = s;
+        }
+    }
     std::vector<Slot> slots_;
     std::size_t mask_ = 0;
+    std::size_t count_ = 0;
 };
 
 // Which values of the list KeepLast keeps: the last of each, which seen
@@ -493,7 +510,13 @@ CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists) {
     // The last of each, from the end: the values stay where the lists hold
     // them, and what is kept of a list is runs of them.
     using Run = LazyVector<Value>::Piece;
-    ValueSet seen(n);
+    // As many as the longest of them to begin with: lists that are merged
+    // mostly hold the same values (the headers of dependencies that share
+    // theirs), and a set for all of them together is hundreds of
+    // megabytes that are touched and never used.
+    std::size_t longest = 0;
+    for (const auto* l : lists) longest = std::max(longest, l->size());
+    ValueSet seen(longest);
     std::vector<Run> kept;                // the last first
     std::vector<CowVector<Value>> held;   // the lists it keeps a value of
     std::vector<std::span<const Value>> runs;

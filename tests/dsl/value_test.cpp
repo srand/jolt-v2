@@ -134,6 +134,27 @@ TEST(DSL009, KeepLastOfIsAppendKeepLastOfEachInTurn) {
     EXPECT_EQ(dsl::KeepLastOf({&one, &two}).Get(), paths({"b", "c", "a"}));
 }
 
+// Lists that share no value, and many more values together than any one of
+// them has: every value is kept, in order (the set of those seen starts at
+// the longest list's size and grows).
+TEST(DSL009, KeepLastOfListsThatShareNothingKeepsEveryValue) {
+    std::vector<dsl::CowVector<Value>> lists;
+    std::vector<Value> expected;
+    for (int l = 0; l < 50; ++l) {
+        std::vector<Value> list;
+        for (int k = 0; k < 100; ++k) list.push_back(Value::Path("l" + std::to_string(l) + "/h" + std::to_string(k)));
+        expected.insert(expected.end(), list.begin(), list.end());
+        lists.emplace_back(std::move(list));
+    }
+    std::vector<const dsl::CowVector<Value>*> pointers;
+    for (const auto& l : lists) pointers.push_back(&l);
+    EXPECT_EQ(dsl::KeepLastOf(pointers).Get(), expected);
+    // And with every list a second time: the first of each pair is dropped.
+    std::vector<const dsl::CowVector<Value>*> twice = pointers;
+    twice.insert(twice.end(), pointers.begin(), pointers.end());
+    EXPECT_EQ(dsl::KeepLastOf(twice).Get(), expected);
+}
+
 // A long result isn't made until it is read as a vector: it is runs of the
 // values of the lists it was merged of, which it holds, so that it can be
 // read from there without a vector of its own.
