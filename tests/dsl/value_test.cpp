@@ -211,6 +211,41 @@ TEST(DSL009, ALongKeepLastOfIsntMadeUntilItIsRead) {
     EXPECT_EQ(few.Get(), (std::vector<Value>{path(1), path(2), path(3)}));
 }
 
+// A list with a tail in runs is read by its runs, the values before the
+// tail first, without the tail being made; its iterators make it.
+TEST(DSL009, AListWithATailInRunsIsReadByItsRunsWithoutMakingIt) {
+    auto path = [](int k) { return Value::Path("lib/h" + std::to_string(k) + ".h"); };
+    std::vector<Value> first, second;
+    for (int k = 0; k < 100; ++k) first.push_back(path(k));
+    for (int k = 50; k < 200; ++k) second.push_back(path(k));
+    dsl::CowVector<Value> a(first), b(second);
+    dsl::CowVector<Value> merged = dsl::KeepLastOf({&a, &b});
+    ASSERT_NE(merged.Pieces(), nullptr);
+    ASSERT_TRUE(merged.Pieces()->InRuns());
+    const dsl::ValueList list({Value::Path("lib/a.cpp")}, merged);
+    std::vector<std::string> read;
+    std::size_t runs = 0;
+    list.EachRun([&](std::span<const Value> run) {
+        ++runs;
+        for (const auto& v : run) read.push_back(v.text);
+    });
+    std::vector<std::string> expected{"lib/a.cpp"};
+    for (int k = 0; k < 200; ++k) expected.push_back("lib/h" + std::to_string(k) + ".h");
+    EXPECT_EQ(read, expected);
+    EXPECT_EQ(runs, 3u);
+    EXPECT_FALSE(merged.Pieces()->Made());
+    // One without a tail, and an empty one.
+    runs = 0;
+    dsl::ValueList({path(1), path(2)}).EachRun([&](std::span<const Value> run) { runs += run.size(); });
+    EXPECT_EQ(runs, 2u);
+    dsl::ValueList().EachRun([&](std::span<const Value>) { ADD_FAILURE(); });
+    // The iterators read the tail as one vector.
+    std::size_t n = 0;
+    for (const auto& v : list) n += !v.text.empty();
+    EXPECT_EQ(n, 201u);
+    EXPECT_TRUE(merged.Pieces()->Made());
+}
+
 // Lists in runs that are merged again, as the headers of a task's
 // dependencies are at every task above them, aren't made for it, and the
 // result is runs of the values that the first lists hold: a list is as big

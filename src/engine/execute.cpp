@@ -11194,11 +11194,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::link, normal(to), {}, slash(root, text)});
         return std::nullopt;
     };
-    for (const auto& in : job.inputs) {
-        if (auto e = stageDep(in.producer, in.text)) {
-            res.error = *e;
-            return res;
-        }
+    // Its inputs where the list holds them: a compile's candidate headers
+    // are a list shared by its task's compiles, in runs of the lists it
+    // was merged of, which reading it as one vector would make for good.
+    {
+        auto stageInputs = [&](std::span<const dsl::Value> run) {
+            for (const auto& in : run) {
+                if (res.error) return;
+                if (auto e = stageDep(in.producer, in.text)) res.error = *e;
+            }
+        };
+        job.inputs.EachRun(stageInputs);
+        if (res.error) return res;
     }
     for (const auto& c : job.candidates) {
         if (auto e = stageDep(c.producer, c.text)) {

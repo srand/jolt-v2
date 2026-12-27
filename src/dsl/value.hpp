@@ -759,6 +759,16 @@ public:
         }
     }
 
+    // Calls fn(std::span<const Value>) with every value, in order, in
+    // runs: those before the tail, then the tail's as ForEachRun gives
+    // them. A tail in runs isn't made for it, as it is for operator[] and
+    // the iterators.
+    template <class F>
+    void EachRun(F&& fn) const {
+        if (!own_.empty()) fn(std::span<const Value>(own_));
+        if (!tail_.empty()) ForEachRun(tail_, fn);
+    }
+
     // The shared tail, if the list has one. Lazy storage is made first:
     // Tail() is for who reads only its size or its pieces.
     std::shared_ptr<const std::vector<Value>> Shared() const { return tail_.Share(); }
