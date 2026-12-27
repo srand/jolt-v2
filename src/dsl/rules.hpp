@@ -246,7 +246,9 @@ struct PerFileValues {
 };
 
 struct TaskEvaluation {
-    std::vector<DeclaredJob> jobs;
+    // Shared storage: what records the evaluation, what keeps it and the
+    // jobs the session declares of it hold the same jobs, not copies.
+    CowVector<DeclaredJob> jobs;
     std::map<std::string, ArtifactFields> exports;  // its own named artifacts, by name
     // Its session artifacts, by name (ENGINE-016): never an artifact under
     // a fingerprint, never read by a job, placed by the client from the

@@ -124,3 +124,20 @@ TEST(DSL008, JobsWithFewArgumentsHoldTheirOwn) {
     for (const auto& j : e.jobs) EXPECT_EQ(j.run.Pieces(), nullptr);
     EXPECT_EQ(arguments(e.jobs[2]), expected("c", 10));
 }
+
+// An evaluation's jobs are shared storage: a copy of the evaluation, as
+// what keeps it gets, holds the same jobs, and the session's record of
+// them and its declared jobs are those too. Changing one's jobs leaves the
+// other's as they are.
+TEST(DSL008, ACopyOfAnEvaluationSharesItsJobs) {
+    const TaskEvaluation e = evaluate(task({"a", "b", "c"}, 10));
+    ASSERT_EQ(e.jobs.size(), 3u);
+    TaskEvaluation copy = e;
+    EXPECT_EQ(copy.jobs.Share().get(), e.jobs.Share().get());
+    EXPECT_EQ(&copy.jobs[1], &e.jobs[1]);
+    copy.jobs.Mut()[1].caps.push_back("net");
+    EXPECT_NE(copy.jobs.Share().get(), e.jobs.Share().get());
+    EXPECT_TRUE(e.jobs[1].caps.empty());
+    EXPECT_EQ(copy.jobs[1].caps, std::vector<std::string>{"net"});
+    EXPECT_EQ(arguments(copy.jobs[2]), arguments(e.jobs[2]));
+}

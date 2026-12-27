@@ -6268,7 +6268,7 @@ private:
             auto& known = dotnetEnvs_.at(cfg.name);
             if (!known.sdk) known.sdk = sdk;
         }
-        for (auto& j : te.jobs) {
+        for (auto& j : te.jobs.Mut()) {
             if (!dotnet::UsesToolchain(j)) continue;
             // A dotnet.bin job of a definition that sets target_framework
             // needs nothing of the SDK (DOTNET-003 rule 8).
@@ -6430,7 +6430,7 @@ private:
                 known.interpreter = interpreter->second;
             }
         }
-        for (auto& j : te.jobs) {
+        for (auto& j : te.jobs.Mut()) {
             if (!usesPerl(j)) continue;
             if (interpreter) {
                 j.inputs.push_back(interpreter->first);
@@ -6710,7 +6710,7 @@ private:
     // task provides (NODE-001 rule 2).
     void useNodeToolchain(dsl::TaskEvaluation& te, const std::optional<NodeFromTask>& from) {
         if (!from) return;
-        for (auto& j : te.jobs) {
+        for (auto& j : te.jobs.Mut()) {
             if (!node::RunsNode(j.kind)) continue;
             for (const auto* p : {&from->node, &from->npm}) {
                 if (std::find(j.inputs.begin(), j.inputs.end(), p->first) == j.inputs.end()) j.inputs.push_back(p->first);
@@ -6754,7 +6754,7 @@ private:
         auto found = javaEnv(cfg, *jt);
         if (auto* e = std::get_if<std::string>(&found)) return *e;
         const JavaEnv& env = std::get<JavaEnv>(found);
-        for (auto& j : te.jobs) {
+        for (auto& j : te.jobs.Mut()) {
             if (!java::ReadsArtifacts(j.kind)) continue;
             if (home && java::UsesJdk(j.kind)) {
                 j.inputs.push_back(home->first);
@@ -6785,7 +6785,7 @@ private:
     // go.sum lists a module to fetch.
     void useGoCaches(const std::string& name, const dsl::TaskDef& def, const dsl::Config& cfg, dsl::TaskEvaluation& te) {
         const std::string ws = wsOf(def.file);
-        for (auto& j : te.jobs) {
+        for (auto& j : te.jobs.Mut()) {
             auto key = golang::CacheKey(j);
             if (!key) continue;
             const std::string stdKey = cfg.name + "\n" + *key;
@@ -6962,7 +6962,7 @@ private:
                                def.name, py->name,
                                env.packages ? std::format(": {} has no entry for mkdocs", py->packages) : std::string(": it sets no packages"));
         }
-        for (auto& j : te.jobs) {
+        for (auto& j : te.jobs.Mut()) {
             const bool pyRun = dsl::RunsPython(j);
             if (!pyRun && !python::RunsPytest(j.kind) && !docs::IsMkdocs(j.kind)) continue;
             if (pyRun) {
@@ -7288,8 +7288,8 @@ private:
                      const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
                      const SyslibModules& syslibModules, const SyslibModules& syslibModuleHeaders,
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env, std::size_t first = 0) {
-        declareJobsOf(name, def, params, cfg, te.jobs, te.env, reads, tools, programs, staged, syslibs, syslibModules, syslibModuleHeaders, taskToolchain,
-                      env, first, /*held=*/false);
+        declareJobsOf(name, def, params, cfg, te.jobs.Share(), te.jobs, te.env, reads, tools, programs, staged, syslibs, syslibModules, syslibModuleHeaders,
+                      taskToolchain, env, first, /*held=*/false);
     }
 
     // The session's mutex for a function that is called with it held or
@@ -7311,7 +7311,8 @@ private:
     // whose declaration was left for later (declareDeferredLocked), which
     // replace what stood for them and keep their lookups.
     void declareJobsOf(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
-                       std::span<const dsl::DeclaredJob> jobs, const std::vector<std::string>& jobsEnv, const std::set<std::string>& reads,
+                       const std::shared_ptr<const std::vector<dsl::DeclaredJob>>& storage, std::span<const dsl::DeclaredJob> jobs,
+                       const std::vector<std::string>& jobsEnv, const std::set<std::string>& reads,
                        const std::map<std::string, ToolFiles>& tools, const std::map<std::string, ToolFiles>& programs,
                        const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
                        const SyslibModules& syslibModules, const SyslibModules& syslibModuleHeaders,
@@ -7631,7 +7632,17 @@ private:
             // In a configuration with a root, a job that runs a command runs
             // in its image, and reads the image's artifact (SANDBOX-008).
             if (!cxx::RunsNoCommand(job.kind)) withRoot(d, imageRoot);
-            {
+            // A job that is declared as it was evaluated is the
+            // evaluation's, in the storage of its jobs, which the task
+            // instance's record holds too: 20,000 compiles aren't 20,000
+            // copies of their fields. One that the session changes for its
+            // declaration, below, is its own copy.
+            const bool inStorage = storage && !storage->empty() && &jobs[k] >= storage->data() && &jobs[k] < storage->data() + storage->size();
+            const bool coverageTools = taskToolchain && cxx::googletest::RunsProgram(job.kind) && job.fields.contains("coverage");
+            if (inStorage && !plain && !coverageTools && !dsl::RunsPython(job) && job.kind != "go.modules" && job.kind != "npm.packages" && !toolDotnetSdk) {
+                d.job = std::shared_ptr<const dsl::DeclaredJob>(storage, &jobs[k]);
+                withSplitTools(d, *d.job, taskToolchain);  // CXX-015
+            } else {
                 auto declared = std::make_shared<dsl::DeclaredJob>(job);
                 withCoverageTools(d, *declared, taskToolchain);  // COVERAGE-001
                 withSplitTools(d, *declared, taskToolchain);     // CXX-015
@@ -7760,7 +7771,7 @@ private:
         const std::shared_ptr<DeferredJobs> d = std::move(it->second.deferred);
         it->second.deferred.reset();
         static const std::map<std::string, ToolFiles> none;
-        declareJobsOf(instance, d->def, d->params, *d->cfg, *d->jobs, d->env, d->reads, none, none, d->staged, d->syslibs, d->syslib_modules,
+        declareJobsOf(instance, d->def, d->params, *d->cfg, d->jobs, *d->jobs, d->env, d->reads, none, none, d->staged, d->syslibs, d->syslib_modules,
                       d->syslib_module_headers, d->task_toolchain, d->seen_env, 0, /*held=*/true);
     }
 
@@ -13584,14 +13595,10 @@ private:
             later->def = def;
             later->params = params;
             later->cfg = &cfg;
-            // The jobs its record holds (recordEvaluated), which this
-            // shares: the evaluation's own go with it.
-            {
-                std::lock_guard lock(mu_);
-                const auto& recorded = instances_.at(name).info.jobs;
-                if (!te.jobs.empty() && recorded.size() == te.jobs.size()) later->jobs = recorded.Share();
-            }
-            if (!later->jobs) later->jobs = std::make_shared<const std::vector<dsl::DeclaredJob>>(std::move(te.jobs));
+            // The evaluation's jobs, which its record holds too
+            // (recordEvaluated): shared, not copied.
+            later->jobs = te.jobs.Share();
+            if (!later->jobs) later->jobs = std::make_shared<const std::vector<dsl::DeclaredJob>>();
             te.jobs.clear();
             later->env = te.env;
             later->reads = std::move(reads);

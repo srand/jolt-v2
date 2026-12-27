@@ -659,7 +659,7 @@ public:
         // Each field from the task's block for the job's kind, its block
         // for every job, the job's own block, or the default (DSL-014).
         for (std::size_t k = 0; k < out_.jobs.size(); ++k) {
-            auto& job = out_.jobs[k];
+            auto& job = out_.jobs.Mut()[k];
             std::vector<const ResourceFields*> order;
             if (auto it = taskResources_.find(job.kind); it != taskResources_.end()) order.push_back(&it->second);
             // A cxx.pch job needs a compile's resources unless the task
@@ -3118,7 +3118,10 @@ private:
         // Every job the rule declares gets its capabilities, sorted, also
         // those declared before its use caps line (SANDBOX-004).
         std::sort(run.caps.begin(), run.caps.end());
-        for (std::size_t k : run.jobs) out_.jobs[k].caps = run.caps;
+        if (!run.jobs.empty()) {
+            auto& jobs = out_.jobs.Mut();
+            for (std::size_t k : run.jobs) jobs[k].caps = run.caps;
+        }
         // A RUN step's secret mount needs the secret granted to
         // rule.oci.build (DOCKER-004 rule 7).
         for (const auto& use : std::exchange(secretUses_, {})) {
@@ -3786,7 +3789,7 @@ private:
         if (const LetSite* l = scope.Local(s.name)) {
             fail(file, s.pos, std::format("the variable \"{}\" of the for each hides the local \"{}\" of {} line {}", s.name, s.name, l->file, l->pos.line));
         }
-        DeclaredJob& cj = out_.jobs[*creating];
+        DeclaredJob& cj = out_.jobs.Mut()[*creating];
         cj.creates_for_each = true;
         const std::size_t index = out_.creating.size();
         out_.creating.push_back(CreatingForEach{cj.id, dir, pattern, run.def.name, file, s.pos});
@@ -3811,7 +3814,7 @@ private:
             // Its fingerprint covers its rule, its job block's location,
             // the file and its creating job (rule 5).
             for (std::size_t k = before; k < out_.jobs.size(); ++k) {
-                DeclaredJob& j = out_.jobs[k];
+                DeclaredJob& j = out_.jobs.Mut()[k];
                 j.files.emplace_back(CreatedJobFile, std::vector<Value>{Value::String("rule " + j.rule),
                                                                         Value::String(std::format("job {}:{}:{}", j.file, j.pos.line, j.pos.col)),
                                                                         Value::String("file " + f), Value::String("by " + creatingId)});
@@ -3830,7 +3833,8 @@ public:
         TaskEvaluation all = Run();
         if (all.creating.size() <= index) throw Fail{Error{t_.file, t_.pos, std::format("the task \"{}\" has no for each over outputs() numbered {}", t_.name, index)}};
         std::vector<DeclaredJob> out;
-        for (std::size_t k : created_) out.push_back(std::move(all.jobs[k]));
+        auto& jobs = all.jobs.Mut();
+        for (std::size_t k : created_) out.push_back(std::move(jobs[k]));
         return out;
     }
 
