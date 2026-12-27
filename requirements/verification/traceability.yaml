@@ -361,6 +361,8 @@ requirements:
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE003_Rule14_AJobWaitingForTheMachinesCpusStopsWaitingWhenCancelled
       - kind: unit
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE003_Rule14_AJobWaitingForTheMachinesCpusAfterMinusJStopsWaitingWhenCancelled
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE003_Rule14_AJobWaitingForItsTurnStopsWaitingWhenCancelled
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE003_Rule14_AnInterruptCancelsAJobWaitingForTheMachinesCpusAtOnce
       # Rules 10 and 14: a probe's process group (Linux) or job object
@@ -1635,6 +1637,15 @@ requirements:
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_AJobOfOneCpuStartsWhileAnEarlierJobWaitsForMore
       - kind: unit
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_ManyJobsWaitingInOneProcessAllGetTheirCpus
+      # Rule 18: the 60 seconds count from when the job was ready, also
+      # when it waited for its turn to prepare before it asked for CPUs;
+      # jobs take those turns in the order they asked.
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_Rule18_AJobReadyTooLongBeforeItAsksStartsBeforeNewerJobs
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_Rule18_AJobReadyTooLongBeforeItAsksStartsBeforeTheBuildsNewerJobs
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_JobsTakeTurnsInTheOrderTheyAsked
       # Rule 23, S31: on Windows the jobserver is a named semaphore, a slot
       # a count (WaitForSingleObject, ReleaseSemaphore: go++ x/sys/windows,
       # branch jolt-windows-semaphore); MAKEFLAGS's --jobserver-auth=<name>;
