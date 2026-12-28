@@ -6,7 +6,7 @@ These instructions apply to every coding agent working in this repository
 
 ## Project
 
-**Jolt** ("jopp" is a working name for this repository) is the successor that
+**Jolt** is the successor that
 replaces legacy Jolt, the Python build tool in `~/git/jolt`. Recipes are
 written in a domain-specific language (`jolt.build` files, with
 `jolt.workspace` marking the workspace root), and every step of a build,

@@ -1,5 +1,5 @@
 """
-Jolt (working name jopp): the build tool that replaces legacy Jolt, on go++.
+Jolt: the build tool that replaces legacy Jolt, on go++.
 
 Built with legacy Jolt (ADR-0002) inside the Nix shell of shell.nix, with its
 GCC 16 (ADR-0015), which targets musl: the programs link fully statically

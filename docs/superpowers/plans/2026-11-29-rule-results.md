@@ -29,7 +29,7 @@ to task scope under its own family. Fingerprints keep keying params by
   test binary `artifacts/jolt_tests/bin/jolt_tests` passing. Also the
   new-Jolt build `artifacts/jolt/bin/jolt build jolt.cli jolt.tests`.
 - Every build and test runs under
-  `flock /home/rbrt/git/jopp/.git/jolt-build.lock` in a clean musl shell:
+  `flock <main checkout>/.git/jolt-build.lock` in a clean musl shell:
   `env -i HOME=$HOME USER=$USER TERM=dumb PATH=$HOME/.local/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin nix-shell --run '...'`.
 - Tests are named after scenario IDs: `TEST(DSL008, S16_...)`.
 - Fingerprints of jobs whose recipes don't change must not change

@@ -23,7 +23,7 @@
 - ENGINE-006 rule 28 (stderr on the client's stderr, red) is merged (master f2023f1, merged into this branch as eae968b). Build on it rather than beside it: Task 1 (the sandbox's separate streams: keep its interface if it has one, and add only the live callback), Task 4 (the stderr flag in the worker, scheduler and client: likely done; keep only the live streaming and batching), Task 6 (the printing of a finished job's output by stream: `JobLine` must carry the output as rule 28's parts, and --mute drops those parts for a succeeded job). The window shows both streams alike, without color (rule 29).
 - Tests are named after the scenario: `TEST(ENGINE006, S44_...)`, `TEST_F(Fixture, ENGINE006_S41_...)`, `TEST(DSL026, S06_...)`.
 - Build and test with the main checkout's new Jolt, inside a memory-capped scope under the shared lock, at most `-j 6`:
-  `flock /home/rbrt/git/jopp/.git/jolt-build.lock systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 nix-shell --run "/home/rbrt/git/jopp/artifacts/jolt/bin/jolt build -j 6 \"jolt.verify:filter='<filter>'\""`
+  `flock <main checkout>/.git/jolt-build.lock systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 nix-shell --run "<main checkout>/artifacts/jolt/bin/jolt build -j 6 \"jolt.verify:filter='<filter>'\""`
   (written below as `VERIFY '<filter>'`). The JUnit report is in `.jolt/out/linux-amd64-gcc/jolt.verify+filter=.../report/jolt.tests.xml`.
 
 ## Review Focus

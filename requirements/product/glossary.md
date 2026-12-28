@@ -2,7 +2,7 @@
 
 | Term | Meaning | Not to be confused with |
 | --- | --- | --- |
-| Jolt | This product (working name "jopp") | |
+| Jolt | This product | |
 | legacy Jolt | The current Python implementation of Jolt, which this product replaces | not: Jolt |
 | workspace | Directory tree, marked by a `jolt.workspace` file at its root, that holds the recipes of one build | |
 | included workspace | Workspace inside another workspace, listed in its `include`, whose recipes, with its own rules, are part of the including workspace's build (DSL-022) | not: subproject, nested workspace |

@@ -1,4 +1,4 @@
-# Jolt (working name jopp), built with the new Jolt. The legacy build in
+# Jolt, built with the new Jolt. The legacy build in
 # build.jolt stays the reference (ADR-0002).
 
 # The C++ settings Jolt's own code is compiled with: C++26 with static
