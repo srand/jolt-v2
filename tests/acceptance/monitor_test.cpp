@@ -3,8 +3,8 @@
 // files the tests change, with the gcc toolchain and the sandbox. Each test
 // waits for the lines jolt monitor prints, with generous deadlines, rather
 // than for fixed times.
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
@@ -74,9 +74,9 @@ std::string lastLine(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
-class MonitorTest : public ::testing::Test {
+class MonitorTest : public WorkspaceTest {
 protected:
-    std::string base, ws, bin, config;
+    std::string bin, config;
     // The local cache, shared by the tests of a run so that the gcc
     // toolchain is discovered once.
     static std::string cacheHome() {
@@ -93,11 +93,7 @@ protected:
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ on PATH";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "monitor-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
+        makeWorkspace("monitor-");
         bin = Join(base, "bin");
         config = Join(base, "config");
         MkdirAll(bin);
@@ -121,8 +117,6 @@ config linux-amd64-gcc {
         stop();
         if (!base.empty()) RemoveAll(base);
     }
-
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     // Starts jolt with args in the workspace; through the helper's
     // inotify-limit in a user namespace of its own if limit is given.

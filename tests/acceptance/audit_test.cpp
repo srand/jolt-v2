@@ -5,8 +5,8 @@
 #include "cli/main.hpp"
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -37,10 +37,8 @@ std::string peekRule(const std::string& name, const std::string& caps = "", cons
            "  export out { files = outputs(\".txt\") }\n}\n";
 }
 
-class AuditTest : public ::testing::Test {
+class AuditTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     bool auditByDefault = false;
     const std::string job = "gen@linux-amd64-gcc job out.txt";
 
@@ -52,14 +50,7 @@ protected:
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         HelperOnPath();
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "audit-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("audit-");
         workspace("");
         write("rules/hosts.rules", "host sh\nhost jolttest\n");
         write("rules/peek.rules", peekRule("peek"));
@@ -77,7 +68,6 @@ protected:
         write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n" + lines +
                                     "}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     // jolt build <requests>: with --audit (true), --no-audit (false) or
     // neither, and with --force.
@@ -105,11 +95,6 @@ protected:
         else gopp::os::Unsetenv("XDG_CACHE_HOME");
         printed = out.String().str() + err.String().str();
         return code;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string artifact() const { return Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/out.txt"); }
     std::string secret() const { return Join(ws, "gen/secret.txt"); }

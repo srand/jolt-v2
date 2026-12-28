@@ -13,8 +13,8 @@
 #include "ident/run.hpp"
 #include "ident/rust.hpp"
 #include "oci/layout.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -73,10 +73,8 @@ COPY --chmod=755 fake /usr/bin/python3
 ENV PATH=/usr/bin IMAGE_VAR=one
 )";
 
-class RootTest : public ::testing::Test {
+class RootTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     // Serves downloads (DOWNLOAD-001), if a test starts it.
     gopp::ptr<gopp::httptest::Server> server;
     static std::string fake;  // the image's program, built once
@@ -123,13 +121,7 @@ config linux-amd64-gcc {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ to build the image's program with";
         ASSERT_FALSE(fake.empty()) << "the image's program wasn't built";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "root-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("root-");
         write("jolt.workspace", workspaceText);
         write("rules/py.rules", rulesText);
         // The image: the program as python3, from scratch.
@@ -153,7 +145,6 @@ config linux-amd64-gcc {
         if (server) server->Close();
         if (!base.empty()) RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     SessionResult run(const std::vector<std::string>& requests) {
         printed.clear();
@@ -164,17 +155,6 @@ config linux-amd64-gcc {
         o.print = [this](const std::string& s) { printed += s; };
         if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     // The names of the jobs that executed, of instances whose names start
     // with prefix.

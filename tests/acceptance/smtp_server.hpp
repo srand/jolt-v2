@@ -4,7 +4,7 @@
 // session's envelope, message and TLS. Never a real mail server.
 #pragma once
 
-#include "acceptance/mailcert.hpp"
+#include "dist/testcert.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/crypto/tls.hpp>
@@ -89,7 +89,7 @@ public:
     }
 
     static gopp::tls::Config ServerTLS(bool tls12_only = false) {
-        auto [cert, err] = gopp::tls::X509KeyPair(mailcert::localhostCert, mailcert::localhostKey);
+        auto [cert, err] = gopp::tls::X509KeyPair(testcert::localhostCert, testcert::localhostKey);
         gopp::tls::Config cfg;
         if (!err) cfg.Certificates = {cert};
         cfg.MinVersion = gopp::tls::VersionTLS12;

@@ -7,8 +7,8 @@
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "ident/rust.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -33,10 +33,8 @@ std::string plain(const jolt::dsl::Value& v) {
     return s;
 }
 
-class ZigTest : public ::testing::Test {
+class ZigTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
     // rules 7 and 28).
     std::string jobStdout, jobStderr;
@@ -48,12 +46,7 @@ protected:
         if (!v || v->empty() || !std::isdigit(static_cast<unsigned char>((*v)[0]))) GTEST_SKIP() << "no zig on PATH: the Zig rules aren't tested (ZIG-001)";
         version = v->substr(0, v->find_first_of(" \n"));
         minor = version.substr(0, version.find('.', version.find('.') + 1));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "zig-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("zig-");
         workspace("[\"gcc\", \"zig014\"]");
         write("hello/jolt.build", "task hello {\n  use rule.zig.executable { name = \"hello\" }\n}\n");
         write("hello/main.zig", "const std = @import(\"std\");\nconst util = @import(\"util.zig\");\n\npub fn main() void {\n    std.debug.print(\"{s}\\n\", .{util.greeting});\n}\n");
@@ -73,7 +66,6 @@ protected:
                                     toolchain + "\n}\n" + more);
         write("rules/toolchains.rules", "toolchain zig014 : zig { version = \"" + minor + "\" }\n" + definitions);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     int verbosity = 0;
     bool force = false;
     SessionResult run(std::vector<std::string> requests, const std::string& in = {}) {
@@ -93,11 +85,6 @@ protected:
             for (const auto& p : output) (p.to_stderr ? jobStderr : jobStdout) += p.data;
         };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static bool ranOne(const SessionResult& r, const std::string& part) {
         return std::any_of(r.jobs.begin(), r.jobs.end(), [&](const auto& j) { return j.kind == "job" && j.name.find(part) != std::string::npos; });

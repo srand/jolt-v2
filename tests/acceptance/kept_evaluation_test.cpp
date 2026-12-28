@@ -5,7 +5,7 @@
 #include "cache/local.hpp"
 #include "engine/session.hpp"
 #include "keep/store.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -24,22 +24,14 @@ using namespace jolt::testing;
 
 namespace {
 
-class KeptEvaluationTest : public ::testing::Test {
+class KeptEvaluationTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
     std::function<void(SessionOptions&)> with;  // the command's other options
 
     // The Background: lib, with its sources by a glob, and app, which
     // requires it.
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "kept-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("kept-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -61,7 +53,6 @@ config linux-amd64-gcc {
 )");
         write("app/main.cpp", "#include \"lib.h\"\nint main() { return lib_a() - 1; }\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
     // lib's recipe; exported: more lines of its export headers block.
     static std::string lib(const std::string& exported, const std::string& before = "") {
@@ -87,11 +78,6 @@ config linux-amd64-gcc {
         o.verbosity = 2;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     bool has(const std::string& x) const { return printed.find(x) != std::string::npos; }
     // Whether the debug output says that a task instance's kept evaluation

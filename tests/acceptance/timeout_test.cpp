@@ -2,8 +2,8 @@
 // the build session on real workspaces.
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -17,20 +17,12 @@ using namespace jolt::testing;
 
 namespace {
 
-class TimeoutTest : public ::testing::Test {
+class TimeoutTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         jolt::testing::HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "timeout-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("timeout-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -42,12 +34,6 @@ config linux-amd64-gcc {
 }
 )");
         write("build/rules/hosts.rules", "host jolttest\n");
-    }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
     // A task t whose one job runs the helper command, with this timeout.
     void task(const std::string& command, const std::string& timeout, const std::string& name = "t") {
@@ -69,11 +55,6 @@ config linux-amd64-gcc {
             o.cpu_slots_dir = Join(Dir(ws), "cpus");
         }
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 };
 

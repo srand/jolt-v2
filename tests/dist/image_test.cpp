@@ -8,8 +8,8 @@
 #include "dist/deploy.hpp"
 #include "engine/session.hpp"
 #include "oci/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -143,9 +143,9 @@ const std::string user = "jolt-release";
 const std::string password = "pa55-Release-word";
 const std::string token = "tok-release-registry";
 
-class JoltImageTest : public ::testing::Test {
+class JoltImageTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, dockerConfig, printed;
+    std::string dockerConfig;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<Received> received;
@@ -159,12 +159,7 @@ protected:
         HelperOnPath();  // host jolttest
         server = gopp::httptest::NewTLSServer(
             gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) { serve(w, r); }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "image-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("image-");
         dockerConfig = Join(base, "docker");
         layOut(ws, false);
         if (auto [d, ok] = gopp::os::LookupEnv("DOCKER_CONFIG"); ok) {
@@ -264,11 +259,6 @@ protected:
         o.http.transport = server->Client().Transport;
         o.http.waits = {};
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The archive and digest file jolt.image published in dir's workspace:
     // of the instance with version bound to version, or of the default

@@ -1,7 +1,7 @@
 // End-to-end tests of tools: a task's executable that other rules' jobs run
 // (DSL-008).
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -89,18 +89,10 @@ rule greeting {
 }
 )";
 
-class ToolsTest : public ::testing::Test {
+class ToolsTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "tools-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("tools-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -139,13 +131,7 @@ int main(int, char** argv) {
         write("api/names/a.txt", "alice\n");
         write("api/names/b.txt", "bob\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     std::string read(const std::string& p) {
         return ReadFile(p);
     }
@@ -157,11 +143,6 @@ int main(int, char** argv) {
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 };
 

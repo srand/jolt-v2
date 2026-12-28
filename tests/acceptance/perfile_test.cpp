@@ -1,7 +1,7 @@
 // Values for specific source files (DSL-012).
 #include "dsl/rules.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -28,18 +28,10 @@ const char* netBuild = R"(task net {
 }
 )";
 
-class PerFileTest : public ::testing::Test {
+class PerFileTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "perfile-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("perfile-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -56,13 +48,7 @@ config linux-amd64-gcc {
             write(f, std::string("int f_") + std::to_string(std::hash<std::string>{}(f) % 100000) + "() { return 0; }\n");
         }
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     SessionResult run(std::vector<std::string> requests, bool jobs = false) {
         printed.clear();
         SessionOptions o;
@@ -72,11 +58,6 @@ config linux-amd64-gcc {
         o.run_jobs = jobs;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The arguments of the compile of source, in the instance.
     static std::string compileArgs(const SessionResult& r, const std::string& instance, const std::string& source) {

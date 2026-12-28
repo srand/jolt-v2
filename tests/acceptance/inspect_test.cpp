@@ -1,8 +1,8 @@
 // jolt inspect (ENGINE-009).
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/encoding/json.hpp>
@@ -32,17 +32,10 @@ task lib {
 }
 )";
 
-class InspectTest : public ::testing::Test {
+class InspectTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "inspect-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("inspect-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -58,12 +51,6 @@ config linux-amd64-gcc {
         write("zlib/jolt.build", "task zlib {\n  use rule.cxx.library\n  cxx.sources = [\"z.cpp\"]\n}\n");
         write("zlib/z.cpp", "int z() { return 0; }\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     InspectResult inspect(const std::string& request, InspectLevel level = InspectLevel::debug, std::string salt = {}) {
         SessionOptions o;
         o.cwd = ws;
@@ -78,11 +65,6 @@ config linux-amd64-gcc {
         o.requests = {request};
         o.salt = std::move(salt);
         return RunSession(o);
-    }
-    static std::string errors(const InspectResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static const Inspection::Param* param(const Inspection& in, const std::string& name) {
         for (const auto& p : in.params) {

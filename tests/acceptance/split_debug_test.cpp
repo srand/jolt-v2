@@ -8,8 +8,8 @@
 #include "cxx/splitdebug.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -67,23 +67,11 @@ task app {
 }
 )";
 
-class SplitDebugTest : public ::testing::Test {
+class SplitDebugTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "split-debug-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("split-debug-");
         workspace(ws);
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 
     static void workspace(const std::string& dir) {
@@ -94,7 +82,6 @@ protected:
         WriteFile(Join(dir, "core/core.cpp"), "#include \"core.h\"\nint core() { return 42; }\n");
         WriteFile(Join(dir, "app/main.cpp"), "#include \"core.h\"\nint main() { return core() == 42 ? 0 : 1; }\n");
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void replace(const std::string& file, const std::string& from, const std::string& text) {
         std::string s = ReadFile(Join(ws, file));
         auto at = s.find(from);
@@ -116,11 +103,6 @@ protected:
         o.stage_after = std::chrono::hours(1);
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The jobs of kind of the instance that ran.
     static std::size_t ranOf(const SessionResult& r, const std::string& instance, const std::string& kind) {

@@ -3,8 +3,8 @@
 // ["protoc"] }] puts the included workspace's tasks under pb, and the
 // including workspace sees only protoc of them.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -47,22 +47,13 @@ rule )" + family + R"(.join {
 
 const char* config = "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
 
-class NamespaceTest : public ::testing::Test {
+class NamespaceTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     // The Background of DSL-030.feature: third_party/protobuf defines
     // protobuf, protoc and utf8_range; protobuf requires utf8_range and
     // protoc requires protobuf.
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "namespace-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("namespace-");
         write("rules/root.rules", copyRule("root"));
         workspace("third_party/protobuf", "");
         write("third_party/protobuf/rules/pb.rules", copyRule("pb"));
@@ -70,11 +61,7 @@ protected:
         task("third_party/protobuf", "protobuf", "pb", {"utf8_range"});
         task("third_party/protobuf", "protoc", "pb", {"protobuf"});
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The jolt.workspace of the workspace in dir ("" for the root), whose
     // include list is on line 3.
     void workspace(const std::string& dir, const std::string& include) {
@@ -114,23 +101,11 @@ protected:
         return std::nullopt;
     }
 
-    template <typename R>
-    static std::string errors(const R& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static bool has(const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); }
     static std::string joined(const std::vector<std::string>& v) {
         std::string s;
         for (const auto& x : v) s += x + "\n";
         return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     static std::string instances(const SessionResult& r) {
         std::string s;

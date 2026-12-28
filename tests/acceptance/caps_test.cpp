@@ -4,7 +4,7 @@
 // reach a server the test program runs on a non-loopback address of the
 // machine, never the internet.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/netserver.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -24,10 +24,9 @@ using namespace jolt::testing;
 
 namespace {
 
-class CapsTest : public ::testing::Test {
+class CapsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed, ip;
+    std::string ip;
     std::unique_ptr<jolt::testing::TcpServer> server;
 
     void SetUp() override {
@@ -39,13 +38,7 @@ protected:
         server = std::make_unique<jolt::testing::TcpServer>(ip, "hello\n");
         ASSERT_TRUE(server->Ok()) << "can't listen on " << ip;
         jolt::testing::HelperOnPath();
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "caps-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("caps-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -81,9 +74,6 @@ config linux-amd64-gcc {
                "  export registry { files = outputs(\".txt\") }\n}\n";
     }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
@@ -102,11 +92,6 @@ config linux-amd64-gcc {
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 };
 

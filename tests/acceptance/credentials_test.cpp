@@ -4,7 +4,7 @@
 // the client's environment. Nothing reaches the internet.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -77,9 +77,8 @@ struct Received {
     std::string server, path, authorization;
 };
 
-class CredentialsTest : public ::testing::Test {
+class CredentialsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, printed;
     gopp::ptr<gopp::httptest::Server> registry, cdn;
     gopp::sync::Mutex mu;
     std::vector<Received> received;
@@ -128,12 +127,7 @@ protected:
             gopp::io::WriteString(w, body);
         }));
         cdn = gopp::httptest::NewTLSServer(handler("cdn", [this](gopp::http::ResponseWriter& w, gopp::http::Request&) { gopp::io::WriteString(w, payload); }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "credentials-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("credentials-");
         write("jolt.workspace", workspaceText);
         write("build/rules/.keep", "");
         WriteFile(Join(base, "machine.conf"), "");
@@ -156,7 +150,6 @@ protected:
     }
 
     static std::string hostOf(const gopp::ptr<gopp::httptest::Server>& s) { return s->URL.str().substr(std::string("https://").size()); }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // client.conf with a bearer entry for host and the secret npm_token.
     void clientConf(const std::string& host, const std::string& kind = "bearer") {
         WriteFile(Join(base, "client.conf"), "credentials {\n  \"" + host + "\" {\n    kind   = \"" + kind + "\"\n    secret = \"npm_token\"\n  }\n}\n");
@@ -203,11 +196,6 @@ protected:
             if (r.server == server) out.push_back(r);
         }
         return out;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::size_t executed(const SessionResult& r) {
         std::size_t n = 0;

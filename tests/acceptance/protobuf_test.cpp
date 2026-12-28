@@ -12,8 +12,8 @@
 #include "engine/session.hpp"
 #include "golang/modules.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
@@ -120,21 +120,14 @@ int main() {
 }
 )";
 
-class ProtobufTest : public ::testing::Test {
+class ProtobufTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed, savedPath;
+    std::string savedPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("protoc")) GTEST_SKIP() << "no protoc on PATH: rule.protobuf.cxx isn't tested (PROTO-001)";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "protobuf-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("protobuf-");
         // jtcopy, the test program, on PATH.
         MkdirAll(Join(base, "bin"));
         Symlink(HelperProgram(), Join(base, "bin/jtcopy"));
@@ -156,7 +149,6 @@ protected:
         if (pkgconfigModule(module)) return true;
         return false;
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // jolt build --audit (SANDBOX-011): a test that expects a sandbox
     // violation asks for an audit.
     std::optional<bool> audit;
@@ -170,11 +162,6 @@ protected:
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The jobs of a kind that the task instances declare.
     static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& instance, const std::string& kind) {
@@ -682,10 +669,8 @@ std::string moduleZip(const std::string& dir, const std::string& prefix, std::ve
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-class ProtobufGoTest : public ::testing::Test {
+class ProtobufGoTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::string minor;  // the go on PATH's, as 1.26
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -730,12 +715,7 @@ protected:
         }));
         auto zipHash = jolt::golang::Hash1(std::move(files));
         ASSERT_EQ(zipHash.index(), 0u) << std::get<1>(zipHash);
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "protobufgo-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("protobufgo-");
         write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n"
                                 "  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n}\n");
         write("rules/toolchains.rules", "toolchain go1 : go { version = \"" + minor + "\" }\n");
@@ -770,7 +750,6 @@ func main() {
         MakeTreeWritable(base);  // go makes its module cache read-only
         RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
@@ -782,11 +761,6 @@ func main() {
         o.http.transport = server->Client().Transport;
         o.goproxy = server->URL.str() + "/";
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::string command(const SessionResult& r, const std::string& kind) {
         std::string out;
@@ -980,10 +954,8 @@ fn main() {
 }
 )";
 
-class ProtobufRustTest : public ::testing::Test {
+class ProtobufRustTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     std::map<std::string, std::string> served;  // by path; others are 404
 
@@ -1017,12 +989,7 @@ protected:
             }
             gopp::io::WriteString(w, it->second);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "protobufrust-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("protobufrust-");
         // A Rust program links with the configuration's C/C++ toolchain: in
         // the Nix shell the glibc gcc of the gnu target (RUST-001).
         std::string cxx = "gcc", defs = "# none\n";
@@ -1055,7 +1022,6 @@ protected:
                            "  use rule.rust.executable {{ generated = [pb.dir] }}\n}}\n",
                            grpc ? "    grpc   = true\n" : "");
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
@@ -1067,11 +1033,6 @@ protected:
         o.http.transport = gopp::make_ptr<ToRegistry>(server->Client().Transport, server->URL.str().substr(std::string_view("https://").size()));
         o.http.waits = {};
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& kind) {
         std::vector<const jolt::dsl::DeclaredJob*> out;

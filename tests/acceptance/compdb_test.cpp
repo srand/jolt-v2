@@ -13,7 +13,7 @@
 #include "engine/session.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/encoding/json.hpp>
@@ -90,19 +90,11 @@ bool pkgconfigModule(const std::string& module) {
     return false;
 }
 
-class CompdbTest : public ::testing::Test {
+class CompdbTest : public WorkspaceTest {
 protected:
-    std::string ws, cache, printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "compdb-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("compdb-");
         write("jolt.workspace", workspaceText);
         write("build/rules/test.rules", rulesText);
         write("lib/jolt.build", libBuild);
@@ -112,9 +104,6 @@ protected:
         write("app/jolt.build", appBuild);
         write("app/main.cpp", "#include <cstdio>\n#include \"lib.h\"\nint main() { std::printf(\"%d\\n\", a() + b()); }\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
-
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     SessionOptions options(std::vector<std::string> requests) {
         printed.clear();
@@ -132,11 +121,6 @@ protected:
     }
     SessionResult build(std::vector<std::string> requests) { return RunSession(options(std::move(requests))); }
 
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     // The database at path, as its entries.
     static std::vector<Entry> entries(const std::string& path) {
         json::Value v;

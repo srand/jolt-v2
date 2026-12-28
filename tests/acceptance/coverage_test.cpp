@@ -5,8 +5,8 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -114,20 +114,11 @@ std::string parserTest(const std::string& expect = "12") {
     return "#include <gtest/gtest.h>\n#include \"parser.h\"\nTEST(Parser, Number) { EXPECT_EQ(parse_number(\"12\"), " + expect + "); }\n";
 }
 
-class CoverageTest : public ::testing::Test {
+class CoverageTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "coverage-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("coverage-");
         write("jolt.workspace", workspaceText);
         write("build/rules/system.rules", "syslib googletest { libs = [\"gtest\"] }\n");
         write("jolt.build", std::string(preset) + tasks);
@@ -139,11 +130,7 @@ protected:
         write("tests/lexer_test.cpp", "#include <gtest/gtest.h>\nTEST(Lexer, Nothing) { EXPECT_TRUE(true); }\n"
                                       "int main(int argc, char** argv) { ::testing::InitGoogleTest(&argc, argv); return RUN_ALL_TESTS(); }\n");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void replace(const std::string& rel, const std::string& from, const std::string& to) {
         std::string s = ReadFile(Join(ws, rel));
         auto at = s.find(from);
@@ -152,20 +139,6 @@ protected:
         write(rel, s);
     }
 
-    SessionResult run(std::vector<std::string> requests) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static const InstanceInfo* instance(const SessionResult& r, const std::string& task) {
         for (const auto& i : r.instances) {
             if (i.task == task) return &i;

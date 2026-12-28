@@ -4,8 +4,8 @@
 // "app" is copied by the test program (host jolttest) in a sandbox, as
 // rule.cxx.executable's link would make it.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
@@ -136,23 +136,12 @@ std::string gunzip(const std::string& data) {
     return std::string(gopp::asStringView(plain));
 }
 
-class FilesTest : public ::testing::Test {
+class FilesTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "files-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("files-");
         workspace(ws);
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 
     // The workspace of the Backgrounds at dir: app, whose program is
@@ -172,7 +161,6 @@ protected:
         put("release/docs/LICENSE", "MIT\n", perm);
         if (dir == ws) background1();
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     // A recipe's map entries, one per line, as jolt fmt writes them: each
     // ends with a comma (DSL-001, DSL-017).
@@ -208,11 +196,6 @@ protected:
         o.cache_dir = cacheDir.empty() ? cache : cacheDir;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string out(const std::string& rel, const std::string& in = "") const { return Join(in.empty() ? ws : in, ".jolt/out/linux-amd64-gcc", rel); }
     // The files and links below dir, by their paths relative to it, sorted.

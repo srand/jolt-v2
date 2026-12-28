@@ -12,8 +12,8 @@
 #include "engine/execute.hpp"
 #include "engine/machine.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
@@ -142,14 +142,12 @@ struct Assemblies {
     std::string serilog, sinks, humanizer;
 };
 
-class DotnetTest : public ::testing::Test {
+class DotnetTest : public WorkspaceTest {
 protected:
     static inline std::optional<Sdk> sdk;
     static inline std::optional<Assemblies> assemblies;
     static inline std::string skip;
 
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<std::string> requested;
@@ -220,13 +218,7 @@ protected:
             gopp::io::WriteString(w, body);
         }));
         index("/v3/index.json", "/flat/");
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "dotnet-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("dotnet-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64
   rules          = "rules"
@@ -275,7 +267,6 @@ public static class Program {
         }
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void toolchain(const std::string& packages, const std::string& more = {}) {
         write("rules/dotnet.rules", std::format("toolchain net8 : dotnet {{\n  version          = \"8\"\n  target_framework = \"net8.0\"\n"
                                                 "  packages         = {}\n  lock             = \"nuget.lock\"\n  source           = \"{}/v3/index.json\"\n{}}}\n",
@@ -396,11 +387,6 @@ public static class Program {
     bool requestedAny(const std::string& suffix) {
         auto r = requests();
         return std::any_of(r.begin(), r.end(), [&](const std::string& p) { return p.ends_with(suffix); });
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static void expectAll(const std::string& text, const std::vector<std::string>& parts) {
         for (const auto& p : parts) EXPECT_NE(text.find(p), std::string::npos) << p << "\n" << text;

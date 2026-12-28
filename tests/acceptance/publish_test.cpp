@@ -2,8 +2,8 @@
 // archives a dependency's artifact holds to a local HTTPS server, through a
 // transport that trusts its test certificate, with a secret of the client.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
@@ -28,10 +28,8 @@ struct Received {
     std::string method, path, authorization, body;
 };
 
-class PublishTest : public ::testing::Test {
+class PublishTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::vector<std::pair<std::string, std::string>> env;  // the client's environment
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -56,13 +54,7 @@ protected:
             w.WriteHeader(code);
             if (echo) gopp::io::WriteString(w, "you sent Authorization: " + auth);
         }));
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "publish-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("publish-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -108,7 +100,6 @@ rule pkg {
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The directory URL the files are uploaded to.
     std::string dir() const { return server->URL.str() + "/app/1.0/"; }
     // release/jolt.build: release.upload with the url and the other params
@@ -155,11 +146,6 @@ rule pkg {
     std::size_t requests() {
         std::lock_guard lock(mu);
         return received.size();
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // Every file below dir that contains text.
     static std::vector<std::string> filesContaining(const std::string& dir, const std::string& text) {

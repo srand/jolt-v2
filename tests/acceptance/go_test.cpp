@@ -4,8 +4,8 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -35,10 +35,8 @@ std::string plain(const jolt::dsl::Value& v) {
     return s;
 }
 
-class GoTest : public ::testing::Test {
+class GoTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
     // rules 7 and 28).
     std::string jobStdout, jobStderr;
@@ -50,11 +48,7 @@ protected:
         if (!v || !v->starts_with("go")) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
         version = v->substr(2, v->find_first_of(" \n") - 2);
         minor = version.substr(0, version.find('.', version.find('.') + 1));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "go-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("go-");
         workspace("[\"gcc\", \"go1\"]", "toolchain go1 : go { version = \"" + minor + "\" }\n");
         write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
         write("svc/go.mod", "module example.com/svc\n\ngo 1.21\n");
@@ -74,9 +68,6 @@ protected:
                                     toolchain + "\n}\n");
         write("rules/toolchains.rules", definitions);
     }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     int verbosity = 0;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -94,11 +85,6 @@ protected:
             for (const auto& p : output) (p.to_stderr ? jobStderr : jobStdout) += p.data;
         };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The jobs that ran, by name.
     static std::vector<std::string> ran(const SessionResult& r) {

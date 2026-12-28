@@ -5,8 +5,8 @@
 // PATH, which nix-shell provides (shell.nix): a test whose program isn't
 // there is skipped, naming it.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -53,20 +53,13 @@ std::string parseSource(bool formatted) {
 
 const char* cfg = "linux-amd64-gcc";
 
-class LintTest : public ::testing::Test {
+class LintTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed, savedPath;
+    std::string savedPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "lint-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("lint-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -95,23 +88,7 @@ config linux-amd64-gcc {
         if (OnPath(program)) return std::nullopt;
         return std::format("no {} on PATH: its test of rule.lint is skipped (LINT-001); nix-shell provides one", program);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
-    SessionResult run(std::vector<std::string> requests, bool jobs = true) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.run_jobs = jobs;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& task, const std::string& kind) {
         std::vector<const jolt::dsl::DeclaredJob*> out;
         for (const auto& i : r.instances) {

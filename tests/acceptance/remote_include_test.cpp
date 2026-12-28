@@ -6,8 +6,8 @@
 #include "download/compressed.hpp"
 #include "download/download.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -118,10 +118,8 @@ rule root.copy {
 }
 )";
 
-class RemoteIncludeTest : public ::testing::Test {
+class RemoteIncludeTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::map<std::string, std::string> served;  // bodies by path; others are 404
@@ -143,12 +141,7 @@ protected:
             w.WriteHeader(body ? 200 : 404);
             if (body) gopp::io::WriteString(w, *body);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "remote-include-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("remote-include-");
         rev1 = archive("pkgs-rev1", {});
         serve("/pkgs/rev1.tar.gz", rev1);
         rootWorkspace({{url("/pkgs/rev1.tar.gz"), hexOf(rev1)}});
@@ -206,9 +199,6 @@ protected:
                                     "]\n  rules          = \"rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
                                     "  toolchain = \"gcc\"\n}\n");
     }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     SessionResult session(std::vector<std::string> request, bool jobs) {
         printed.clear();
         SessionOptions o;
@@ -232,21 +222,10 @@ protected:
         return std::nullopt;
     }
 
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static std::string notes(const SessionResult& r) {
         std::string s;
         for (const auto& n : r.notes) s += n + "\n";
         return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     static std::string args(const InstanceInfo* i) {
         std::string s;

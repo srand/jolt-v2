@@ -1,7 +1,7 @@
 // A class's params of type list<task> (DSL-038): a component gives the
 // tasks its class generates their dependencies.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -89,17 +89,10 @@ task codegen {
 }
 )";
 
-class TaskListTest : public ::testing::Test {
+class TaskListTest : public WorkspaceTest {
 protected:
-    std::string ws;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "tasklist-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        MkdirAll(ws);
+        makeWorkspace("tasklist-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -115,9 +108,7 @@ config linux-amd64-gcc {
         write("jolt.build", tasks);
         write("net/src/net.h", "");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The component, with its deps if given, written as jolt fmt writes it.
     void net(const std::string& deps) {
         write("net/jolt.build", "component net {\n  use class.cxx_component\n  sources = glob(\"src/*.h\")\n" +
@@ -134,18 +125,6 @@ config linux-amd64-gcc {
         SessionOptions o = options();
         o.requests = std::move(requests);
         return RunSession(o);
-    }
-    template <class R>
-    static std::string errors(const R& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     static std::string args(const SessionResult& r, const std::string& name) {
         const InstanceInfo* i = instance(r, name);

@@ -2,8 +2,8 @@
 // whose value is a program for its jobs' commands, a host program by
 // default or the program of a task.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -48,20 +48,13 @@ int main(int, char** argv) {
 }
 )";
 
-class ToolParamsTest : public ::testing::Test {
+class ToolParamsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed, savedPath;
+    std::string savedPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "toolparams-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("toolparams-");
         // idlc on PATH: a copy of the test program, so that a test can
         // change it.
         MkdirAll(Join(base, "bin"));
@@ -93,7 +86,6 @@ config linux-amd64-other {
         if (!savedPath.empty()) gopp::os::Setenv("PATH", savedPath);
         if (!base.empty()) RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
@@ -103,11 +95,6 @@ config linux-amd64-other {
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The jobs that ran, whose names start with prefix.
     static std::vector<const JobInfo*> ran(const SessionResult& r, const std::string& prefix) {

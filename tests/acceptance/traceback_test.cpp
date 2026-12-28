@@ -15,8 +15,8 @@
 #include "acceptance/elf.hpp"
 #include "cxx/primitives.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/io.hpp>
@@ -164,26 +164,14 @@ std::string appBuild(const std::string& lines) {
     return "task app {\n  use rule.cxx.executable\n" + lines + "  cxx.sources = [\"main.cpp\"]\n  cxx.std     = \"c++23\"\n  cxx.libs    = [\"stdc++exp\"]\n}\n";
 }
 
-class TracebackTest : public ::testing::Test {
+class TracebackTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "traceback-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("traceback-");
         WriteFile(Join(ws, "jolt.workspace"), workspaceText);
         WriteFile(Join(ws, "rules/.keep"), "");
         WriteFile(Join(ws, "app/main.cpp"), mainText);
         task("");
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 
     void task(const std::string& lines) { WriteFile(Join(ws, "app/jolt.build"), appBuild(lines)); }
@@ -205,17 +193,6 @@ protected:
         o.stage_after = std::chrono::hours(1);
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     // The command of the instance's job of kind (the compile of main.cpp
     // or the link) for the toolchain, as one string with a space at each

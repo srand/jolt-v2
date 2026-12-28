@@ -7,8 +7,8 @@
 // Visual Studio proves is listed in docs/windows-port.md.
 #include "engine/session.hpp"
 #include "ident/msvc_fake.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/time.hpp>
@@ -77,20 +77,13 @@ std::string shown(const jolt::dsl::Value& v) {
     return s;
 }
 
-class MsvcInstalledTest : public ::testing::Test {
+class MsvcInstalledTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::optional<FakeMsvc> fake;
     std::string vs2022, vs2019;
 
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "msvc-installed-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("msvc-installed-");
         fake.emplace(Join(base, "machine"));
         WriteFile(Join(ws, "jolt.workspace"), workspaceText);
         // S06: the cl of the 14.38.33130 tools of the 2022 Build Tools.
@@ -99,9 +92,6 @@ protected:
                   "toolchain msvc2019 : msvc { version = \"19.29\" }\n\ntoolchain msvc1438 : msvc { cl = \"" + cl1438 + "\" }\n");
         WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"lib.c\"]\n}\n");
         WriteFile(Join(ws, "lib/lib.c"), "int lib_answer(void) { return 42; }\n");
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 
     // The machine of S01: Visual Studio 2022 Build Tools (cl.exe
@@ -124,11 +114,6 @@ protected:
         o.msvc_machine = fake->Machine();
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<std::string> fingerprints(const SessionResult& r) {
         std::vector<std::string> out;

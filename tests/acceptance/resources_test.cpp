@@ -3,8 +3,8 @@
 #include "engine/cpus.hpp"
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
@@ -55,17 +55,10 @@ rule plain {
 
 constexpr std::int64_t GiB = 1LL << 30;
 
-class ResourcesTest : public ::testing::Test {
+class ResourcesTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "resources-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("resources-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -80,12 +73,6 @@ config linux-amd64-gcc {
         write("build/rules/lto.rules", ltoRule);
         write("app/main.cpp", "int main() { return 0; }\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     SessionResult run(std::vector<std::string> requests, bool jobs = false) {
         SessionOptions o;
         o.cwd = ws;
@@ -93,11 +80,6 @@ config linux-amd64-gcc {
         o.cache_dir = cache;
         o.run_jobs = jobs;
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The most jobs of lib0..lib<n-1> that ran at once, from when each says
     // it ran: the "<start> <end>" of __jolt-test interval in lib<k>/n/n, in

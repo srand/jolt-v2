@@ -14,8 +14,8 @@
 #include "ident/fingerprint.hpp"
 #include "ident/run.hpp"
 #include "ident/rust.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -168,10 +168,8 @@ private:
     std::string host_;
 };
 
-class RustTest : public ::testing::Test {
+class RustTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
     // rules 7 and 28).
     std::string jobStdout, jobStderr;
@@ -190,12 +188,7 @@ protected:
 
     void SetUp() override {
         if (!onPath("rustc") || !onPath("cargo")) GTEST_SKIP() << "no rustc and cargo on PATH: the Rust rules aren't tested (RUST-001)";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "rust-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("rust-");
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
             gopp::io::ReadAll(*r.Body);
             std::string body;
@@ -258,7 +251,6 @@ protected:
         sysroot->erase(sysroot->find_last_not_of("\n") + 1);
         return IsDir(Join(*sysroot, "lib/rustlib/" + target + "/lib"));
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     int verbosity = 0;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -282,11 +274,6 @@ protected:
     std::vector<std::string> requests() {
         std::lock_guard lock(mu);
         return requested;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<std::string> ran(const SessionResult& r) {
         std::vector<std::string> out;

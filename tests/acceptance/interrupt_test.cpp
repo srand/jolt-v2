@@ -3,8 +3,8 @@
 // interrupts sent as jolt build relays SIGINT and SIGTERM.
 #include "engine/cpus.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
@@ -27,10 +27,8 @@ using namespace jolt::testing;
 
 namespace {
 
-class InterruptTest : public ::testing::Test {
+class InterruptTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
     gopp::sync::Mutex printedMu;
     std::function<void(SessionOptions&)> tweak;  // changes the options of run's builds
     // The timing asserts measure a reaction from the event that triggers it
@@ -44,13 +42,7 @@ protected:
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         jolt::testing::HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "interrupt-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("interrupt-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -85,12 +77,6 @@ rule consume {
 }
 )");
         write("app/jolt.build", "task app {\n  use rule.consume\n  requires    = [lib]\n  consume.src = lib.out.files[0]\n}\n");
-    }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
     void slow(const std::string& task, const std::string& seconds) {
         write(task + "/jolt.build", "task " + task + " {\n  use rule.slow { seconds = \"" + seconds + "\" }\n}\n");

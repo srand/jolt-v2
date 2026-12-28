@@ -7,8 +7,8 @@
 // (SessionOptions::binfmt_dir), or skip without a matching registration.
 #include "engine/session.hpp"
 #include "sandbox/elf32.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include "ident/run.hpp"
 
@@ -25,10 +25,8 @@ using namespace jolt::testing;
 
 namespace {
 
-class EmulationTest : public ::testing::Test {
+class EmulationTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::optional<std::string> binfmt;  // the session's binfmt_misc directory; the machine's if unset
 
     void SetUp() override {
@@ -36,14 +34,7 @@ protected:
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         if (!OnPath("sh")) GTEST_SKIP() << "no sh on PATH";
         HelperOnPath();
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "emu-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("emu-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -94,9 +85,6 @@ rule run.check {
 }
 )");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
 
     void write(const std::string& rel, const std::string& text, unsigned perm = 0666) { WriteFile(Join(ws, rel), text, perm); }
     // jolt build --audit (SANDBOX-011): a test that expects a sandbox
@@ -114,11 +102,6 @@ rule run.check {
         o.binfmt_dir = binfmt;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string out(const std::string& task) const { return Join(ws, ".jolt/out/linux-amd64-gcc", task, "out/out.txt"); }
     // bin/hello32, if the machine runs i386 programs.

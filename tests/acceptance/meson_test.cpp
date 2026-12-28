@@ -4,8 +4,8 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -65,23 +65,15 @@ std::string readFile(const std::string& p) {
     return ReadFile(p);
 }
 
-class MesonTest : public ::testing::Test {
+class MesonTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         for (const char* p : {"meson", "ninja"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
         if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "meson-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("meson-");
         write("jolt.workspace", workspaceText);
         write("build/rules/hosts.rules", "host rm\n");
         write("third_party/pix/jolt.build", pixBuild());
@@ -97,13 +89,6 @@ protected:
               "}\n");
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [pix]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\n#include <pix.h>\nint main() { std::printf(\"%d\\n\", pix_answer()); return 0; }\n");
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
 
     SessionResult run(std::vector<std::string> requests, bool jobs = true) {
@@ -124,17 +109,6 @@ protected:
         if (at == std::string::npos) return {};
         at = printed.find("command: ", at);
         return printed.substr(at, printed.find('\n', at) - at);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     static const jolt::dsl::DeclaredJob* jobOf(const SessionResult& r, const std::string& name, const std::string& kind) {
         const InstanceInfo* i = instance(r, name);

@@ -11,7 +11,7 @@
 #include "dist/deploy.hpp"
 #include "engine/session.hpp"
 #include "k8s/manifests.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/compress/gzip.hpp>
@@ -170,9 +170,9 @@ const std::string user = "jolt-release";
 const std::string password = "pa55-Chart-word";
 const std::string token = "tok-chart-registry";
 
-class JoltChartTest : public ::testing::Test {
+class JoltChartTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, dockerConfig, printed;
+    std::string dockerConfig;
     std::string schemas, crds;  // as shell.nix pins them, if set
     int renders = 0;
     gopp::ptr<gopp::httptest::Server> server;
@@ -186,12 +186,7 @@ protected:
 
     void SetUp() override {
         HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "chart-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("chart-");
         jolt::testing::deploy::LayOutDeploy(ws);
         WriteFile(Join(ws, "deploy/helm/jolt/templates/zz-test-notes.yaml"), notesTemplate);
         WriteFile(Join(ws, "render/required.yaml"), requiredValues);
@@ -225,11 +220,6 @@ protected:
             o.http.waits = {};
         }
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 
     // The chart rendered as the release "jolt" in the namespace "build" for

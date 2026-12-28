@@ -7,8 +7,8 @@
 #include "engine/session.hpp"
 #include "ident/index.hpp"
 #include "ident/perl.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -65,10 +65,8 @@ std::optional<std::string> perl(const std::string& exe, const std::string& code)
     return std::string(gopp::asStringView(out));
 }
 
-class PerlToolchainTest : public ::testing::Test {
+class PerlToolchainTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::string perlExe;         // the perl on PATH
     std::string version, minor;  // its version: 5.42.3 and 5.42
     gopp::ptr<gopp::httptest::Server> server;
@@ -107,13 +105,7 @@ protected:
             }
             gopp::io::WriteString(w, body);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "perltoolchain-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("perltoolchain-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64
   rules          = "rules"
@@ -173,7 +165,6 @@ config linux-amd64-nix {
         }
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void toolchains(const std::string& v, const std::string& more = {}) {
         write("rules/toolchains.rules", std::format("toolchain perl538 : perl {{\n  version = \"{}\"\n  modules = \"cpan.lock\"\n}}\n"
                                                     "toolchain perl538old : perl {{\n  version = \"{}\"\n  modules = \"cpan-old.lock\"\n}}\n{}",
@@ -236,11 +227,6 @@ config linux-amd64-nix {
     std::vector<std::string> requests() {
         std::lock_guard lock(mu);
         return requested;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string greeting(const std::string& config = "linux-amd64") const {
         std::string p = Join(ws, ".jolt/out", config, "gen/gen/greeting.txt");

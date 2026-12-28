@@ -18,8 +18,8 @@
 #include "dsl/config.hpp"
 #include "engine/session.hpp"
 #include "ident/rust.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
 
@@ -116,7 +116,7 @@ bool contains(std::string_view s, std::string_view part) { return s.find(part) !
 std::string readAll(const std::string& p) {
     return ReadFile(p);
 }
-void write(const std::string& p, const std::string& t) {
+void writeAt(const std::string& p, const std::string& t) {
     WriteFile(p, t);
 }
 
@@ -386,7 +386,7 @@ private:
             // A directory output (DSL-008), such as rust.crates' crates/:
             // one file in it.
             const std::string file = o.ends_with("/") ? o + "file" : o;
-            write(Join(job, "out", file), content);
+            writeAt(Join(job, "out", file), content);
             files.push_back({file, content.size(), jolt::ident::HashBytes(content), false});
         }
         std::sort(files.begin(), files.end(), [](const auto& x, const auto& y) { return x.path < y.path; });
@@ -414,9 +414,9 @@ private:
     }
 };
 
-class RemoteTest : public ::testing::Test {
+class RemoteTest : public WorkspaceTest {
 protected:
-    std::string base, ws, localCache;
+    std::string localCache;
     std::unique_ptr<TestCacheServer> cache;
     std::string schedulerAddr;
     std::unique_ptr<gopp::bytes::Buffer> schedulerLog;
@@ -425,7 +425,6 @@ protected:
     jolt::dist::SchedulerConfig cluster;
     std::vector<std::unique_ptr<TestWorker>> workers;
     std::string ciToken, devToken, workerToken;
-    std::string printed;
     std::optional<int> jobs;  // jolt build -j (ENGINE-005)
     std::optional<gopp::chan<int>> interrupts;  // the user's (ENGINE-003)
     bool remoteOnly = false;                     // --remote-only (DIST-001, DIST-007)
@@ -451,10 +450,7 @@ protected:
     }
 
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "remote-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
+        makeWorkspace("remote-");
         localCache = Join(base, "cache");
         JOLT_SKIP_WITHOUT_SHARED_CACHE();
         cache = std::make_unique<TestCacheServer>(Join(base, "server"));
@@ -513,18 +509,18 @@ protected:
         w += "  cache { url = \"" + cache->Url() + "\" }\n";
         if (scheduler) w += "  scheduler { url = \"https://" + schedulerAddr + "\" }\n";
         w += "}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n" + extraConfigs;
-        write(Join(ws, "jolt.workspace"), w);
-        write(Join(ws, "certs", "ca.pem"), std::string(jolt::testing::certs::Ca1));
-        write(Join(ws, "build/rules/test.rules"), rules);
-        write(Join(ws, "gen/in.txt"), "a\nb\n");
-        write(Join(ws, "gen/jolt.build"), "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
-        write(Join(ws, "two/a.txt"), "first\n");
-        write(Join(ws, "two/b.txt"), "second\n");
-        write(Join(ws, "two/other.txt"), "not an input\n");
-        write(Join(ws, "two/jolt.build"), "task pair {\n  use rule.pair {\n    a = \"a.txt\"\n    b = \"b.txt\"\n  }\n}\n");
-        write(Join(ws, "bad/jolt.build"), "task fail {\n  use rule.fail\n}\n");
-        write(Join(ws, "huge/jolt.build"), "task huge {\n  use rule.text.shout { src = \"h.txt\" }\n}\n");
-        write(Join(ws, "huge/h.txt"), "h\n");
+        writeAt(Join(ws, "jolt.workspace"), w);
+        writeAt(Join(ws, "certs", "ca.pem"), std::string(jolt::testing::certs::Ca1));
+        writeAt(Join(ws, "build/rules/test.rules"), rules);
+        writeAt(Join(ws, "gen/in.txt"), "a\nb\n");
+        writeAt(Join(ws, "gen/jolt.build"), "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
+        writeAt(Join(ws, "two/a.txt"), "first\n");
+        writeAt(Join(ws, "two/b.txt"), "second\n");
+        writeAt(Join(ws, "two/other.txt"), "not an input\n");
+        writeAt(Join(ws, "two/jolt.build"), "task pair {\n  use rule.pair {\n    a = \"a.txt\"\n    b = \"b.txt\"\n  }\n}\n");
+        writeAt(Join(ws, "bad/jolt.build"), "task fail {\n  use rule.fail\n}\n");
+        writeAt(Join(ws, "huge/jolt.build"), "task huge {\n  use rule.text.shout { src = \"h.txt\" }\n}\n");
+        writeAt(Join(ws, "huge/h.txt"), "h\n");
     }
 
     SessionResult build(std::vector<std::string> requests, const std::string& token, bool remote = true, int verbosity = 0,
@@ -569,11 +565,6 @@ protected:
         // jolt.workspace names no Nix shell (DIST-005): these test workers
         // pose as workers without Nix, so the jobs are DIST-001's.
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The sum of what the debug level's push lines say was pushed.
     std::size_t pushed() const {
@@ -638,7 +629,7 @@ TEST_F(RemoteTest, DIST001_S02_OnlyChangedWorkspaceFilesArePushed) {
     auto first = build({"pair"}, ciToken, true, 2);
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     EXPECT_EQ(pushed(), 4u) << printed;  // a.txt, b.txt, two/ and the root, but not other.txt (DIST-003-S01)
-    write(Join(ws, "two/a.txt"), "edited\n");
+    writeAt(Join(ws, "two/a.txt"), "edited\n");
     auto second = build({"pair"}, ciToken, true, 2);
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     EXPECT_EQ(pushed(), 3u) << printed;  // the edited file and the tree objects above it
@@ -703,11 +694,11 @@ jolt::ident::Digest identityOf(char c) {
 }
 
 void rustPackage(const std::string& ws) {
-    write(Join(ws, "tool/jolt.build"), "task tool {\n  use rule.rust.executable\n}\n");
-    write(Join(ws, "tool/Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-    write(Join(ws, "tool/Cargo.lock"), "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
-    write(Join(ws, "tool/build.rs"), "fn main() {}\n");
-    write(Join(ws, "tool/src/main.rs"), "fn main() {}\n");
+    writeAt(Join(ws, "tool/jolt.build"), "task tool {\n  use rule.rust.executable\n}\n");
+    writeAt(Join(ws, "tool/Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    writeAt(Join(ws, "tool/Cargo.lock"), "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    writeAt(Join(ws, "tool/build.rs"), "fn main() {}\n");
+    writeAt(Join(ws, "tool/src/main.rs"), "fn main() {}\n");
 }
 
 }  // namespace
@@ -730,7 +721,7 @@ TEST_F(RemoteTest, DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsEx
     RustPath path(FakeRustToolchain(Join(base, "rust"), {"x86_64-unknown-linux-gnu", "riscv64gc-unknown-linux-gnu"}));
     startScheduler();
     workspace(true, "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = [\"" + other + "\", \"rust-riscv\"]\n}\n");
-    write(Join(ws, "build/rules/rust.rules"), "toolchain rust-riscv : rust { target = \"riscv64gc-unknown-linux-gnu\" }\n");
+    writeAt(Join(ws, "build/rules/rust.rules"), "toolchain rust-riscv : rust { target = \"riscv64gc-unknown-linux-gnu\" }\n");
     rustPackage(ws);
     // x1, of the client's platform, has the host's kind and the rust
     // toolchain; a1, of linux arm64, the configuration's C/C++ toolchain
@@ -959,7 +950,7 @@ TEST_F(RemoteTest, ENGINE006_S48_MuteHidesASucceededRemoteJobsOutput) {
     captureJobs = false;
     jobsPrinted.clear();
     w.output = "step 2 of 3\n";
-    write(Join(ws, "two/a.txt"), "changed\n");
+    writeAt(Join(ws, "two/a.txt"), "changed\n");
     auto again = build({"pair"}, ciToken);
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
     EXPECT_TRUE(contains(printed, "succeeded pair@linux-amd64-gcc job pair.txt (")) << printed;
@@ -1123,8 +1114,8 @@ TEST_F(RemoteTest, DIST001_ZIG001_TheClientTakesAZigJobWhenItsZigHasTheChosenIde
     if (identity.empty()) GTEST_SKIP() << "no zig on PATH: the Zig rules aren't tested (ZIG-001)";
     startScheduler();
     workspace(true, "config linux-amd64-zig {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"zig\"]\n}\n");
-    write(Join(ws, "hello/main.zig"), "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"hello\\n\", .{});\n}\n");
-    write(Join(ws, "hello/jolt.build"), "task hello {\n  use rule.zig.executable { name = \"hello\" }\n}\n");
+    writeAt(Join(ws, "hello/main.zig"), "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"hello\\n\", .{});\n}\n");
+    writeAt(Join(ws, "hello/jolt.build"), "task hello {\n  use rule.zig.executable { name = \"hello\" }\n}\n");
     auto& w = worker({.id = "w1", .kind = "zig", .version = version, .cpus = 0, .real_identity = identity, .more = {{"gcc", 'G'}}});
     auto r = build({"hello@linux-amd64-zig"}, ciToken);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -1355,7 +1346,7 @@ TEST_F(RemoteTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {
     startScheduler();
     workspace();
     std::string file = Join(base, "token");
-    write(file, ciToken + "\n");
+    writeAt(file, ciToken + "\n");
     Chmod(file, 0644);
     SessionOptions o;
     o.cwd = ws;
@@ -1505,7 +1496,7 @@ TEST_F(RemoteTest, DIST007_S06_ClientConfSetsTheDefaultMode) {
     workspace();
     auto& w = worker({.id = "w1", .cpus = 8});
     const std::string conf = Join(base, "xdg", "jolt", "client.conf");
-    write(conf, "mode = \"remote\"\n");
+    writeAt(conf, "mode = \"remote\"\n");
     clientConf = conf;
     auto r = build({"pair"}, ciToken, false, 1);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -1521,7 +1512,7 @@ TEST_F(RemoteTest, DIST007_S07_AModeOptionReplacesClientConfs) {
     schedulerAddr = jolt::testing::FreeAddr();
     workspace();
     const std::string conf = Join(base, "xdg", "jolt", "client.conf");
-    write(conf, "mode = \"remote\"\n");
+    writeAt(conf, "mode = \"remote\"\n");
     clientConf = conf;
     mode = BuildMode::local_only;
     modeOption = "-ll";
@@ -1590,9 +1581,9 @@ struct NoClangTidyOnPath {
 };
 
 void tidyTask(const std::string& ws) {
-    write(Join(ws, "lib/jolt.build"), "task lib {\n  cxx.sources = [\"a.cpp\", \"b.cpp\"]\n  use rule.cxx.library\n  use rule.cxx.tidy\n}\n");
-    write(Join(ws, "lib/a.cpp"), "int a() { return 1; }\n");
-    write(Join(ws, "lib/b.cpp"), "int b() { return 2; }\n");
+    writeAt(Join(ws, "lib/jolt.build"), "task lib {\n  cxx.sources = [\"a.cpp\", \"b.cpp\"]\n  use rule.cxx.library\n  use rule.cxx.tidy\n}\n");
+    writeAt(Join(ws, "lib/a.cpp"), "int a() { return 1; }\n");
+    writeAt(Join(ws, "lib/b.cpp"), "int b() { return 2; }\n");
 }
 
 bool fingerprintedWith(const jolt::dist::Description& d, const jolt::ident::Digest& tidy) {

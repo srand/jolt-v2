@@ -7,8 +7,8 @@
 #include "cli/main.hpp"
 #include "engine/machine.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/bufio.hpp>
@@ -44,23 +44,15 @@ namespace {
 
 const std::string secretValue = "s3cr3t-key";
 
-class MachineCapsTest : public ::testing::Test {
+class MachineCapsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::vector<std::pair<std::string, std::string>> env;  // the client's environment
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         jolt::testing::HelperOnPath();
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "mcaps-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("mcaps-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -81,13 +73,7 @@ config linux-amd64-gcc {
         }
         machine("");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     // The client's machine file.
     void machine(const std::string& text) { WriteFile(Join(base, "machine.conf"), text); }
     static std::string read(const std::string& p) {
@@ -120,11 +106,6 @@ config linux-amd64-gcc {
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         return RunSession(options(std::move(requests)));
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string out(const std::string& task, const std::string& file) const { return Join(ws, ".jolt/out/linux-amd64-gcc", task, "out", file); }
     void secret(const std::string& value) {

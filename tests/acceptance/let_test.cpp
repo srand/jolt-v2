@@ -2,7 +2,7 @@
 // value inside a block, which rules don't see and derived tasks don't
 // inherit.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -30,17 +30,10 @@ const char* ppRules = R"(rule pp.gen {
 }
 )";
 
-class LetTest : public ::testing::Test {
+class LetTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "let-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("let-");
         write("jolt.workspace", workspace());
         write("rules/pp.rules", ppRules);
         write("app/main.cpp", "int main() { return 0; }\n");
@@ -49,13 +42,11 @@ protected:
         write("gen/b.in", "b\n");
         write("zlib/jolt.build", "task zlib {\n}\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
     static std::string workspace(const std::string& extra = "") {
         return "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n" +
                extra + "}\n";
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     SessionResult evaluate(std::vector<std::string> requests) {
         SessionOptions o;
@@ -65,11 +56,6 @@ protected:
         o.run_jobs = false;
         o.print = [](const std::string&) {};
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static const jolt::dsl::DeclaredJob* compile(const SessionResult& r, const std::string& instance, const std::string& source) {
         for (const auto& i : r.instances) {

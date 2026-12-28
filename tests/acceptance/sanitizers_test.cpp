@@ -13,8 +13,8 @@
 #include "cxx/primitives.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -113,19 +113,10 @@ std::string testsSource(const std::string& body, const std::string& expect) {
            "}\n";
 }
 
-class SanitizersTest : public ::testing::Test {
+class SanitizersTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "sanitizers-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("sanitizers-");
         write("jolt.workspace", workspaceText);
         write("rules/toolchains.rules", "toolchain gcc-san : gcc {\n  cc  = \"gcc\"\n  cxx = \"g++\"\n}\n");
         write("jolt.build", buildText);
@@ -135,11 +126,7 @@ protected:
         write("src/util.c", "int util(int x) { return x; }\n");
         write("tests/tests.cpp", testsSource("", "true"));
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void replace(const std::string& file, const std::string& from, const std::string& text) {
         std::string s = ReadFile(Join(ws, file));
         auto at = s.find(from);
@@ -160,17 +147,6 @@ protected:
     }
     SessionResult evaluate(std::vector<std::string> requests) { return session(std::move(requests), false); }
     SessionResult run(std::vector<std::string> requests) { return session(std::move(requests), true); }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
-    }
     // The command of each of the instance's jobs of kind, as one string:
     // text as is, ${placeholder} and <path>.
     static std::vector<std::string> commands(const SessionResult& r, const std::string& name, const std::string& kind) {

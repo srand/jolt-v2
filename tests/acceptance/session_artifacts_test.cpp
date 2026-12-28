@@ -6,8 +6,8 @@
 // whose job is the test program's helper.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/chan.hpp>
@@ -77,22 +77,14 @@ std::string smokeRule(const std::string& status, const std::string& seconds = "0
 )";
 }
 
-class SessionArtifactsTest : public ::testing::Test {
+class SessionArtifactsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::sync::Mutex printedMu;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         jolt::testing::HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "session-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("session-");
         write("jolt.workspace", workspaceText);
         write("build/rules/system.rules", "syslib googletest { libs = [\"gtest\"] }\n");
         write("build/rules/hosts.rules", "host jolttest\n");
@@ -105,10 +97,6 @@ protected:
         write("lib/tests.cpp", testsSource(true));
         write("tests/jolt.build", unittests);
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     std::string out(const std::string& rel) const { return Join(ws, ".jolt", "out", "linux-amd64-gcc", rel); }
     std::string shown() {
         std::lock_guard g(printedMu);

@@ -4,8 +4,8 @@
 #include "cli/main.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -98,24 +98,13 @@ const char* greetBuild = R"(task app {
 }
 )";
 
-class CxxModulesTest : public ::testing::Test {
+class CxxModulesTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++") || !moduleCapableGcc()) GTEST_SKIP() << "g++ on PATH doesn't support C++20 modules (gcc 14 or later)";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cxxmodules-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("cxxmodules-");
         setUpWorkspace(ws);
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 
     static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
@@ -146,17 +135,6 @@ protected:
     }
     SessionResult run(std::vector<std::string> requests, bool jobs = true) { return runIn(ws, cache, std::move(requests), jobs); }
 
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
-    }
     static std::vector<const jolt::dsl::DeclaredJob*> jobs(const InstanceInfo* i, const std::string& kind) {
         std::vector<const jolt::dsl::DeclaredJob*> out;
         if (!i) return out;

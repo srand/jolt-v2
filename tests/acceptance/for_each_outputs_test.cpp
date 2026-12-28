@@ -5,8 +5,8 @@
 // lists its suites into one file each (split), for the suites' runs (copy)
 // and for a merge of their reports.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
@@ -84,32 +84,20 @@ std::string suitesRule(const RuleText& t) {
     return s;
 }
 
-class ForEachOutputsTest : public ::testing::Test {
+class ForEachOutputsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::sync::Mutex printedMu;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         jolt::testing::HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "for-each-outputs-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("for-each-outputs-");
         write("jolt.workspace", workspaceText);
         write("build/rules/hosts.rules", "host jolttest\n");
         rule(RuleText{});
         write("tests/suites.list", "Parser=parse_empty,parse_long\nLexer=lex_number\n");
         unittests("");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void rule(const RuleText& t) { write("build/rules/suites.rules", suitesRule(t)); }
     void unittests(const std::string& lines) {
         write("tests/jolt.build", "task unittests {\n  use rule.suites.run {\n    listing = \"suites.list\"\n" + lines + "  }\n}\n");

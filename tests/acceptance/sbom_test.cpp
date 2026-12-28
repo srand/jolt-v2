@@ -5,8 +5,8 @@
 // against the parts of the schemas they use (tests/sbom/schema.hpp).
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 #include "sbom/sbom.hpp"
 #include "sbom/schema.hpp"
 
@@ -83,10 +83,8 @@ rule crates {
 }
 )";
 
-class SbomTest : public ::testing::Test {
+class SbomTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     std::string tarball, tarballSha;
     std::map<std::string, std::string> served;  // by path
@@ -107,13 +105,7 @@ protected:
             }
             gopp::io::WriteString(w, it->second);
         }));
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "sbom-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("sbom-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -136,7 +128,6 @@ config linux-amd64-gcc {
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void replace(const std::string& rel, const std::string& from, const std::string& to) {
         std::string text = ReadFile(Join(ws, rel));
         auto at = text.find(from);
@@ -192,11 +183,6 @@ task zlib {{
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         return RunSession(options(std::move(requests)));
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string sbomDir(const std::string& root = {}) const { return Join(root.empty() ? ws : root, ".jolt/out/linux-amd64-gcc/app.sbom/sbom"); }
     std::string document(const std::string& format = "cdx", const std::string& root = {}) const {

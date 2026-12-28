@@ -4,7 +4,7 @@
 // oci.compression is named off.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -19,25 +19,16 @@ using namespace jolt::testing;
 
 namespace {
 
-class BuiltinEnumTest : public ::testing::Test {
+class BuiltinEnumTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "builtin-enum-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("builtin-enum-");
         write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n"
                                 "  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
         write("rules/.keep", "");
         write("lib/a.cpp", "int a() { return 1; }\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The Background's task lib, with more lines in its block.
     void lib(const std::string& lines) { write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n\n" + lines + "}\n"); }
 
@@ -53,11 +44,6 @@ protected:
         gopp::bytes::Buffer out, err;
         int code = jolt::cli::Main(std::move(args), ws, out, err);
         return {code, out.String().str() + err.String().str()};
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The arguments of the instance's compile of a.cpp.
     static std::vector<std::string> compileArgs(const SessionResult& r, const std::string& instance = "lib@linux-amd64-gcc") {

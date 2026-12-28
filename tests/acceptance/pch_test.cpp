@@ -5,8 +5,8 @@
 // argument level in tests/cxx/pch_test.cpp.
 #include "cxx/primitives.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/encoding/json.hpp>
 #include <gopp/os.hpp>
@@ -51,20 +51,11 @@ const char* buildText = R"(task core {
 }
 )";
 
-class PchTest : public ::testing::Test {
+class PchTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "pch-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("pch-");
         write("jolt.workspace", workspaceText);
         write("build/rules/.keep", "");
         write("core/jolt.build", buildText);
@@ -73,11 +64,7 @@ protected:
         write("core/src/a.cpp", "int a() { std::vector<int> v{base, 1}; return v[0] + v[1]; }\n");
         write("core/src/b.cpp", "int b() { std::vector<int> v{base}; return v[0]; }\n");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void replace(const std::string& rel, const std::string& from, const std::string& text) {
         std::string s = ReadFile(Join(ws, rel));
         auto at = s.find(from);
@@ -98,11 +85,6 @@ protected:
         o.stage_after = std::chrono::hours(1);
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The declared jobs of core of a kind.
     static std::vector<const jolt::dsl::DeclaredJob*> jobsOf(const SessionResult& r, const std::string& kind) {

@@ -8,7 +8,7 @@
 #include "engine/session.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/record.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -44,30 +44,19 @@ rule which {
 }
 )";
 
-class NixShellTest : public ::testing::Test {
+class NixShellTest : public WorkspaceTest {
 protected:
-    std::string base, ws, fake;
-    std::string printed;
+    std::string fake;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "nixshell-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        MkdirAll(ws);
+        makeWorkspace("nixshell-");
         // The fake nix-instantiate and nix-shell, and a nix-store: the
         // machine's, or the fake one, which a shell whose variables name no
         // store path never runs.
         fake = jolt::testing::FakeNixPrograms(Join(base, "fake-nix"));
         auto real = jolt::testing::OnPath("nix-store");
         Symlink(real ? *real : jolt::testing::HelperProgram(), Join(fake, "nix-store"));
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
     static std::string readFile(const std::string& p) {
         return ReadFile(p);
@@ -111,11 +100,6 @@ protected:
         auto r = RunSession(o);
         gopp::os::Setenv("PATH", saved);
         return r;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<std::string> fingerprints(const SessionResult& r) {
         std::vector<std::string> out;

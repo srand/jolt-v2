@@ -4,8 +4,8 @@
 // ninja on the machine.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -101,24 +101,15 @@ int main(void) {{
 
 const std::string inst = "calc@linux-amd64-gcc";
 
-class MesonTestsTest : public ::testing::Test {
+class MesonTestsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         for (const char* p : {"meson", "ninja"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
         if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "meson-tests-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("meson-tests-");
         write("jolt.workspace", workspaceText);
         write("calc/jolt.build", calcBuild());
         write("calc/src/meson.build", calcMeson());
@@ -127,25 +118,7 @@ protected:
         write("calc/src/tests/test_eval.c", testEval());
         write("calc/src/data/long.txt", "long text\n");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
-    SessionResult run(std::vector<std::string> requests) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static bool ran(const SessionResult& r, const std::string& name) {
         return std::any_of(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& j) { return j.kind == "job" && j.name == name; });
     }

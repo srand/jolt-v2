@@ -7,7 +7,7 @@
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
 #include "keep/store.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
@@ -28,10 +28,8 @@ using namespace jolt::testing;
 
 namespace {
 
-class InstanceFingerprintsTest : public ::testing::Test {
+class InstanceFingerprintsTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
     std::string savedCheck;
     bool force = false;
     bool evaluate = false;
@@ -51,13 +49,7 @@ protected:
         // The scenarios say what a build without the check does.
         savedCheck = std::string(gopp::os::Getenv("JOLT_CHECK_KEPT").view());
         gopp::os::Unsetenv("JOLT_CHECK_KEPT");
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "instfp-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("instfp-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -183,11 +175,6 @@ rule gen.header {
             if (onDeclared) onDeclared(name);
         };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The executed jobs whose names hold text.
     static std::size_t executed(const SessionResult& r, const std::string& text) {

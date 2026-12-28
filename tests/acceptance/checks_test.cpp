@@ -5,8 +5,8 @@
 // toolchain or break its compiler, a toolchain that a task provides
 // (DSL-016), whose drivers the tests build.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
@@ -175,19 +175,11 @@ struct Options {
     int verbosity = 0;
 };
 
-class ChecksTest : public ::testing::Test {
+class ChecksTest : public WorkspaceTest {
 protected:
-    std::string ws, cache, printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "checks-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("checks-");
         write("jolt.workspace", workspaceText);
         write("rules/sdk.rules", sdkRules);
         write("sdk/have.txt", "stddef.h\nsys/epoll.h\n");
@@ -227,16 +219,6 @@ protected:
         o.cwd = ws;
         o.cache_dir = cache;
         return InspectTask(o, request, InspectLevel::instance);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static std::string errors(const InspectResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     bool has(const std::string& x) const { return printed.find(x) != std::string::npos; }
     // The sources of the compiles of the task instance, by name.

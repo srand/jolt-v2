@@ -3,8 +3,8 @@
 // with the machine's python3.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -18,21 +18,12 @@ using namespace jolt::testing;
 
 namespace {
 
-class PythonTest : public ::testing::Test {
+class PythonTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("python3")) GTEST_SKIP() << "no python3 on PATH";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "python-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("python-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -46,10 +37,6 @@ config linux-amd64-gcc {
         // The task "app" uses rule.gen.version with version = "1.2".
         write("app/jolt.build", "task app {\n  use rule.gen.version { version = \"1.2\" }\n}\n");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // rules/gen.rules: rule gen.version with param version: string and a
     // job with outputs = ["gen/version.h"] whose run is run.
     void genRule(const std::string& run, const std::string& more = {}) {
@@ -69,11 +56,6 @@ config linux-amd64-gcc {
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string versionH() const {
         std::string p = Join(ws, ".jolt/out/linux-amd64-gcc/app/gen/gen/version.h");

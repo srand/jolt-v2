@@ -3,6 +3,8 @@
 // src/net/http/testcert.hpp), for 127.0.0.1, ::1, example.com and
 // *.example.com, which is its own CA, expiring in 2084. It is copied
 // because the test program doesn't see go++'s internal headers.
+// The mail server of the email report's tests (ENGINE-015) presents it too,
+// as mail.example.com.
 //
 // Copyright 2015 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be

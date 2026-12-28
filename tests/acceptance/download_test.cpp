@@ -4,7 +4,7 @@
 #include "cli/main.hpp"
 #include "download/compressed.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -88,10 +88,8 @@ struct Received {
     std::string method, path, accept, body;
 };
 
-class DownloadTest : public ::testing::Test {
+class DownloadTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<Received> received;
@@ -121,11 +119,7 @@ protected:
             w.WriteHeader(a.status);
             gopp::io::WriteString(w, a.body);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "download-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("download-");
         write("jolt.workspace", workspaceText);
         write("build/rules/.keep", "");
         archive = tarGz({{"protobuf-3.21.12/CMakeLists.txt", "project(protobuf)\n", 0644},
@@ -140,9 +134,6 @@ protected:
     }
 
     std::string url(const std::string& path) const { return server->URL.str() + path; }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     // third_party/protobuf/jolt.build: line 3 sets http.url; more holds other
     // params of rule.http.get, as short name and value, each set by its
     // full name http.<name> (DSL-008). In canonical format (DSL-017).
@@ -177,11 +168,6 @@ protected:
         std::size_t n = 0;
         for (const auto& x : received) n += x.path == path;
         return n;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::size_t executed(const SessionResult& r) {
         std::size_t n = 0;

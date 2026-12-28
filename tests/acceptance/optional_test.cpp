@@ -4,8 +4,8 @@
 // task instances, fingerprints and jolt inspect.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -40,31 +40,20 @@ rule gen {
 }
 )";
 
-class OptionalTest : public ::testing::Test {
+class OptionalTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "optional-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("optional-");
         write("jolt.workspace", workspace());
         write("rules/gen.rules", genRules);
         write("t/h.txt", "the header\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
     static std::string workspace(const std::string& extra = "") {
         return "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n" +
                extra;
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
-    std::string printed;  // by the last session
     SessionResult session(std::vector<std::string> requests, bool jobs) {
         printed.clear();
         SessionOptions o;
@@ -87,18 +76,6 @@ protected:
         gopp::bytes::Buffer out, err;
         int code = jolt::cli::Main(std::move(args), ws, out, err);
         return {code, out.String().str() + err.String().str()};
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static std::string errors(const InspectResult& r) { return ::testing::PrintToString(r.errors); }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     static std::vector<std::string> names(const SessionResult& r) {
         std::vector<std::string> out;

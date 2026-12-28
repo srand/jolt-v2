@@ -3,8 +3,8 @@
 // the server has no answer for is an information diagnostic at the call,
 // until the check job that the server looks up or runs has its result.
 #include "lsp/server.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/encoding/json.hpp>
 #include <gopp/os.hpp>
@@ -36,21 +36,14 @@ const char* netBuild = R"(task net {
 }
 )";
 
-class LspChecksTest : public ::testing::Test {
+class LspChecksTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
     gopp::sync::Mutex mu;
     std::vector<Value> emitted;  // what the server said between messages; with mu
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "lsp-checks-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("lsp-checks-");
         WriteFile(Join(ws, "jolt.workspace"), "workspace {\n  default_config = linux-amd64-gcc\n}\n\n"
                                               "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
         WriteFile(Join(ws, "net/jolt.build"), netBuild);

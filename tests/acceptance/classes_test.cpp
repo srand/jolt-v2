@@ -1,6 +1,6 @@
 // Classes and components (DSL-010), and a component's file blocks (DSL-012).
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -67,16 +67,10 @@ const char* netBuild = R"(component net {
 }
 )";
 
-class ClassesTest : public ::testing::Test {
+class ClassesTest : public WorkspaceTest {
 protected:
-    std::string ws;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "classes-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        MkdirAll(ws);
+        makeWorkspace("classes-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -93,13 +87,7 @@ config linux-amd64-gcc {
         write("net/src/a.cpp", "int a() { return 0; }\n");
         write("net/src/fast_path.cpp", "int f() { return 0; }\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     SessionResult run(std::vector<std::string> requests) {
         SessionOptions o;
         o.cwd = ws;
@@ -107,17 +95,6 @@ config linux-amd64-gcc {
         o.cache_dir = Join(Dir(ws), "cache");
         o.run_jobs = false;  // evaluation only
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     // Each job of the instance: its kind and arguments.
     static std::vector<std::string> jobs(const SessionResult& r, const std::string& name) {
@@ -561,11 +538,6 @@ protected:
         o.cwd = ws;
         o.cache_dir = Join(Dir(ws), "cache");
         return InspectTask(o, request, InspectLevel::jobs);
-    }
-    static std::string errors(const InspectResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     using ClassesTest::errors;
 };

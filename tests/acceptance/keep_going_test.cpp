@@ -5,8 +5,8 @@
 // run in sandboxes; the test program's helper stands in for a sharded test
 // program and for the merge.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
@@ -78,10 +78,8 @@ const char* shardRule = R"(rule shard.test {
 }
 )";
 
-class KeepGoingTest : public ::testing::Test {
+class KeepGoingTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::sync::Mutex printedMu;
     // SessionOptions::cpus_given_back, for the next run, if set.
     std::function<void(const std::string&, bool)> givenBack;
@@ -89,22 +87,12 @@ protected:
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         jolt::testing::HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "keep-going-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("keep-going-");
         write("jolt.workspace", workspaceText);
         write("build/rules/hosts.rules", "host jolttest\n");
         write("build/rules/shard.rules", shardRule);
         unittests("");
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The task unittests, with the use block's lines.
     void unittests(const std::string& lines, const std::string& reqs = "") {
         write("tests/jolt.build", "task unittests {\n" + reqs + "  use rule.shard.test {\n" + lines + "  }\n}\n");

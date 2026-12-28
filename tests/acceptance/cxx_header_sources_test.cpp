@@ -5,7 +5,7 @@
 // compdb_test.cpp.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -28,18 +28,10 @@ const char* parserBuild = R"(task parser {
 }
 )";
 
-class CxxHeaderSourcesTest : public ::testing::Test {
+class CxxHeaderSourcesTest : public WorkspaceTest {
 protected:
-    std::string ws, cache, printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "cxxheaders-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("cxxheaders-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -54,25 +46,7 @@ config linux-amd64-gcc {
         write("parser/src/parse.cpp", "#include \"token.hpp\"\nint parse() { return token; }\n");
         write("parser/src/lex.cpp", "#include \"token.hpp\"\nint lex() { return token + 1; }\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
-
-    SessionResult run(std::vector<std::string> requests, bool jobs) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.run_jobs = jobs;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static const InstanceInfo* instance(const SessionResult& r, const std::string& task) {
         for (const auto& i : r.instances) {
             if (i.task == task) return &i;

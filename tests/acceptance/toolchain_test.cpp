@@ -1,8 +1,8 @@
 // End-to-end tests of a toolchain and environment variables that a task
 // provides (DSL-016).
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -98,28 +98,17 @@ const char* sdkBuild = R"(task poky_sdk {
 }
 )";
 
-class ToolchainTest : public ::testing::Test {
+class ToolchainTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "toolchain-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("toolchain-");
         workspace("gcc");
         write("rules/sdk.rules", sdkRules);
         write("sdk/jolt.build", sdkBuild);
         write("sdk/fake.c", fakeDriver);
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky_sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "int main() { return 0; }\n");
-    }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
     }
 
     // The configuration yocto-arm64 names the toolchain poky, of the given
@@ -142,26 +131,8 @@ config yocto-arm64 {
 )");
         write("rules/toolchains.rules", "toolchain poky : " + kind + " { task = poky_sdk }\n");
     }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     static std::string read(const std::string& p) {
         return ReadFile(p);
-    }
-    SessionResult run(std::vector<std::string> requests, bool jobs = true) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.run_jobs = jobs;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string app() { return read(Join(ws, ".jolt/out/yocto-arm64/app/bin/app")); }
 };

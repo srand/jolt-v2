@@ -5,8 +5,8 @@
 #include "cli/clean.hpp"
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -63,19 +63,11 @@ rule link {
 }
 )";
 
-class NeededTest : public ::testing::Test {
+class NeededTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "needed-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("needed-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -90,13 +82,7 @@ config linux-amd64-gcc {
         write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param name: string = \"\"\n  use rule.compile\n}\n");
         write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.link\n}\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
@@ -144,11 +130,6 @@ config linux-amd64-gcc {
                 gopp::time::Sleep(gopp::time::Millisecond * 10);
             }
         };
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<std::string> jobsOf(const SessionResult& r, const std::string& kind) {
         std::vector<std::string> out;

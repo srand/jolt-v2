@@ -3,7 +3,7 @@
 // sandbox.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -61,18 +61,10 @@ rule cexe {
 }
 )";
 
-class CxxTest : public ::testing::Test {
+class CxxTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cxx-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("cxx-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -98,13 +90,7 @@ config linux-amd64-gcc {
         write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.cexe\n  cexe.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\n#include \"lib.h\"\nint main() { std::printf(\"%s, %s\\n\", net(), io()); }\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
@@ -118,11 +104,6 @@ config linux-amd64-gcc {
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 };
 

@@ -5,7 +5,7 @@
 // each other, is an error.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -21,20 +21,11 @@ using namespace jolt::testing;
 
 namespace {
 
-class CyclicRequiresTest : public ::testing::Test {
+class CyclicRequiresTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     // The Background: a and b require each other, and app requires a.
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "cyclic-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("cyclic-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -61,7 +52,6 @@ config linux-amd64-gcc {
         write("app/main.cpp", "#include <cstdio>\n#include \"a.h\"\n#include \"b.h\"\n"
                               "int main() { std::printf(\"%s\\n%s\\n\", a_greeting().c_str(), b_greeting().c_str()); }\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
     // The library name, which requires other; extra: more lines of its
     // body, and of its export headers block.
@@ -69,27 +59,11 @@ config linux-amd64-gcc {
         return "task " + name + " {\n  requires    = [" + other + "]\n  cxx.sources = [\"" + name + ".cpp\"]\n  cxx.headers = [\"include/" + name +
                ".h\"]\n" + extra + "  export headers {\n    incpaths = [\"include\"]\n" + exported + "  }\n  use rule.cxx.library\n}\n";
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The library name, which requires others, with its header and source.
     void libraryWithFiles(const std::string& name, const std::string& others) {
         write(name + "/jolt.build", library(name, others));
         write(name + "/include/" + name + ".h", "#pragma once\n");
         write(name + "/" + name + ".cpp", "#include \"" + name + ".h\"\n");
-    }
-    SessionResult run(std::vector<std::string> requests, bool jobs) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.run_jobs = jobs;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<std::string> names(const SessionResult& r) {
         std::vector<std::string> out;

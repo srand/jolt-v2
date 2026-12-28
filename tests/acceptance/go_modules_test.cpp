@@ -8,7 +8,7 @@
 #include "engine/session.hpp"
 #include "golang/cacheprog.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
@@ -97,10 +97,8 @@ const char* rulesText = R"(rule gomods {
 }
 )";
 
-class GoModulesTest : public ::testing::Test {
+class GoModulesTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<std::string> requested;
@@ -127,11 +125,7 @@ protected:
             }
             gopp::io::WriteString(w, body);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "gomodules-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("gomodules-");
         write("jolt.workspace", workspaceText);
         write("build/rules/gomods.rules", rulesText);
         served["/example.com/greet/@v/v1.0.0.zip"] =
@@ -151,9 +145,6 @@ protected:
         }
     }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
@@ -168,11 +159,6 @@ protected:
     std::vector<std::string> requests() {
         std::lock_guard lock(mu);
         return requested;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::size_t executed(const SessionResult& r) {
         std::size_t n = 0;

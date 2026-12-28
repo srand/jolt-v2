@@ -8,8 +8,8 @@
 // with an msvc toolchain from a task (S08) is in msvc_test.cpp.
 #include "acceptance/pe.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -92,18 +92,10 @@ std::string icon(std::uint32_t rgba) {
 
 const std::uint32_t rtIcon = 3, rtGroupIcon = 14, rtVersion = 16, rtManifest = 24;
 
-class WindowsResourcesTest : public ::testing::Test {
+class WindowsResourcesTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "resources-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("resources-");
         workspace(ws);
     }
     void TearDown() override {
@@ -121,7 +113,6 @@ protected:
         WriteFile(Join(dir, "app/app.rc"), "#include \"resource.h\"\nIDI_APP ICON \"app.ico\"\n");
         WriteFile(Join(dir, "app/app.ico"), icon(0xff336699));
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void replace(const std::string& file, const std::string& from, const std::string& text) {
         std::string s = ReadFile(Join(ws, file));
         auto at = s.find(from);
@@ -150,11 +141,6 @@ protected:
         o.stage_after = std::chrono::hours(1);
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // The jobs of kind of the instance that ran.
     static std::size_t ranOf(const SessionResult& r, const std::string& instance, const std::string& kind) {

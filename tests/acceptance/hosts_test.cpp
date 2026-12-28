@@ -1,8 +1,8 @@
 // End-to-end tests of host program definitions whose dirs are relative to
 // the program (DSL-015).
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -16,19 +16,13 @@ using namespace jolt::testing;
 
 namespace {
 
-class HostDirsTest : public ::testing::Test {
+class HostDirsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed, savedPath;
+    std::string savedPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "hosts-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("hosts-");
         // pkg/bin/jtprog, the test program, beside pkg/share/data-1; on PATH
         // through the link links/jtprog.
         MkdirAll(Join(base, "pkg/bin"));
@@ -54,9 +48,6 @@ config linux-amd64-gcc {
         if (!savedPath.empty()) gopp::os::Setenv("PATH", savedPath);
         if (!base.empty()) RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     // A task whose job copies a file with the program.
     void copyTask(const std::string& dirs, const std::string& from) {
         write("build/rules/hosts.rules", "host jtprog {\n  dirs = [" + dirs + "]\n}\n\nrule copy {\n  use host.jtprog\n  job {\n    outputs = [\"copy.txt\"]\n"
@@ -73,11 +64,6 @@ config linux-amd64-gcc {
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 };
 

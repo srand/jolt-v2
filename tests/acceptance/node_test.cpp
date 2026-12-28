@@ -8,8 +8,8 @@
 // (JOLT_TEST_NODE_VITEST), and skips without them.
 #include "engine/session.hpp"
 #include "node/npm.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -52,12 +52,10 @@ std::string tgz(const std::vector<std::pair<std::string, std::string>>& files) {
 
 const std::string leftPadJs = "module.exports = function leftPad(s, n, c) { s = String(s); while (s.length < n) s = (c || ' ') + s; return s; };\n";
 
-class NodeTest : public ::testing::Test {
+class NodeTest : public WorkspaceTest {
 protected:
     static inline std::string skip;
 
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<std::string> requested;
@@ -104,13 +102,7 @@ protected:
             }
             gopp::io::WriteString(w, body);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "node-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("node-");
         workspace(true);
         // left-pad 1.3.0, as the registry serves it.
         serve("left-pad", "1.3.0", tgz({{"package.json", R"({"name": "left-pad", "version": "1.3.0", "main": "index.js"})"}, {"index.js", leftPadJs}}));
@@ -133,7 +125,6 @@ fs.writeFileSync('dist/app.js', '// ' + leftPad('app', 6, '.') + '\n' + fs.readF
         }
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void workspace(bool node) {
         write("jolt.workspace", std::format(R"(workspace {{
   default_config = linux-amd64
@@ -224,11 +215,6 @@ config linux-amd64 {{
     std::vector<std::string> sentAuthorizations() {
         std::lock_guard lock(mu);
         return authorizations;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static void expectAll(const std::string& text, const std::vector<std::string>& parts) {
         for (const auto& p : parts) EXPECT_NE(text.find(p), std::string::npos) << p << "\n" << text;

@@ -5,14 +5,14 @@
 // presents Go's test certificate for *.example.com; the client trusts it
 // through client.conf's ca. The mail server's host:port is dialled at the
 // test server's address: no real mail server, no network.
-#include "acceptance/mailcert.hpp"
+#include "dist/testcert.hpp"
 #include "acceptance/smtp_server.hpp"
 #include "cli/build.hpp"
 #include "cli/main.hpp"
 #include "engine/email_report.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/chan.hpp>
@@ -100,10 +100,9 @@ email {
 }
 )";
 
-class EmailTest : public ::testing::Test {
+class EmailTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, config;
-    std::string printed;
+    std::string config;
     gopp::sync::Mutex printedMu;
     std::vector<std::pair<std::string, std::string>> env;
     std::unique_ptr<SmtpServer> smtp = std::make_unique<SmtpServer>();
@@ -116,19 +115,14 @@ protected:
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         jolt::testing::HelperOnPath();
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "email-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("email-");
         config = Join(base, "config");
         MkdirAll(ws);
         workspace("");
         write("rules/hosts.rules", "host jolttest\n");
         appJob({"write", "${out}/out", "ok"});
         write("app/jolt.build", "task app {\n  use rule.app\n}\n");
-        WriteFile(Join(config, "mail-ca.pem"), mailcert::localhostCert);
+        WriteFile(Join(config, "mail-ca.pem"), testcert::localhostCert);
         conf(defaultConf);
         for (char** e = environ; *e; ++e) {
             std::string kv = *e;
@@ -147,7 +141,6 @@ protected:
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // jolt.workspace, with extra in its workspace block.
     void workspace(const std::string& extra) {
         write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n" + extra +

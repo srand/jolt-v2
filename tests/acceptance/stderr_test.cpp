@@ -2,8 +2,8 @@
 // terminal (ENGINE-006 rules 7, 8, 15, 16 and 28).
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
@@ -79,20 +79,12 @@ struct Streams {
     }
 };
 
-class StderrTest : public ::testing::Test {
+class StderrTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "stderr-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("stderr-");
         WriteFile(Join(ws, "jolt.workspace"), R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -107,7 +99,6 @@ config linux-amd64-gcc {
         WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.fail\n}\n");
         WriteFile(Join(ws, "s/jolt.build"), "task s {\n  use rule.say\n}\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
     // jolt build on the command line, stdout a terminal 80 columns wide
     // (columns; 0 if it isn't one); stderr a terminal if errTerminal. The

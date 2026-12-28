@@ -5,8 +5,8 @@
 // on PATH, which nix-shell provides (shell.nix, host.clang-tidy).
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -50,23 +50,16 @@ std::string lexerSource(bool nullCompare) {
            "  while (*p++) ++n;\n" + "  return n;\n" + "}\n";
 }
 
-class CxxTidyTest : public ::testing::Test {
+class CxxTidyTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, tidy;
-    std::string printed;
+    std::string tidy;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         auto found = OnPath("clang-tidy");
         if (!found) GTEST_SKIP() << "no clang-tidy on PATH: rule.cxx.tidy isn't tested (CXX-010); nix-shell provides one";
         tidy = *found;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "tidy-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("tidy-");
         write("jolt.workspace", workspace());
         write("build/rules/.keep", "");
         write(".clang-tidy", "Checks: '-*,bugprone-*'\n");
@@ -74,9 +67,6 @@ protected:
         write("lib/parser.hpp", parserHeader);
         write("lib/parser.cpp", parserSource(false));
         write("lib/lexer.cpp", lexerSource(false));
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 
     // linux-amd64 names gcc, whose clang-tidy is the one on PATH.
@@ -91,9 +81,6 @@ config linux-amd64 {
   toolchain = "gcc"
 }
 )" + more;
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
     void replace(const std::string& rel, const std::string& from, const std::string& to) {
         std::string s = ReadFile(Join(ws, rel));
@@ -113,11 +100,6 @@ config linux-amd64 {
         o.keep_going = keep_going;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static const InstanceInfo* instance(const SessionResult& r, const std::string& task) {
         for (const auto& i : r.instances) {

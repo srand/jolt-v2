@@ -1,7 +1,7 @@
 // End-to-end tests of presets (DSL-020): groups of values defined once in a
 // jolt.build and applied to tasks with use preset.<name>.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -35,16 +35,10 @@ task jolt.cli {
 }
 )";
 
-class PresetTest : public ::testing::Test {
+class PresetTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "preset-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("preset-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -60,12 +54,6 @@ config linux-amd64-gcc {
         write("a.cpp", "int a() { return 1; }\n");
         write("main.cpp", "int main() { return 0; }\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     SessionResult evaluate(std::vector<std::string> requests) {
         SessionOptions o;
         o.cwd = ws;
@@ -73,11 +61,6 @@ config linux-amd64-gcc {
         o.requests = std::move(requests);
         o.run_jobs = false;
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // A field of the instance's compile of source.
     static Value compileField(const SessionResult& r, const std::string& instance, const std::string& source, const std::string& field) {

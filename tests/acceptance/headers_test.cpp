@@ -2,8 +2,8 @@
 // (IDENT-002), with the local cache.
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -17,19 +17,11 @@ using namespace jolt::testing;
 
 namespace {
 
-class HeadersTest : public ::testing::Test {
+class HeadersTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "headers-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("headers-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -65,13 +57,7 @@ rule plain {
         write("lib/a.cpp", "#include \"x.h\"\nint a() { return x; }\n");
         write("lib/b.cpp", "#include \"y.h\"\nint b() { return y; }\n");
     }
-    void TearDown() override {
-        RemoveAll(Dir(ws));
-    }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
@@ -84,11 +70,6 @@ rule plain {
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     bool compiled(const std::string& instance, const std::string& object) const {
         return printed.find("succeeded " + instance + "@linux-amd64-gcc cxx.compile " + object + " ") != std::string::npos;

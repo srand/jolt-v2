@@ -6,8 +6,8 @@
 // the tests make, and for rule.pytest the wheels of pytest and what it
 // requires, which shell.nix fetches and names in JOLT_TEST_PYTHON_PYTEST.
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
@@ -72,10 +72,8 @@ std::optional<std::string> python(const std::string& code) {
     return s;
 }
 
-class PythonToolchainTest : public ::testing::Test {
+class PythonToolchainTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::string version, minor;  // the machine's python3: 3.12.4 and 3.12
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -108,13 +106,7 @@ protected:
             }
             gopp::io::WriteString(w, body);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "pytoolchain-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("pytoolchain-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64
   rules          = "rules"
@@ -163,7 +155,6 @@ config linux-amd64-plain {
         }
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     void toolchains(const std::string& v, const std::string& more = {}) {
         write("rules/toolchains.rules", std::format("toolchain py : python {{\n  version  = \"{}\"\n  packages = \"requirements.lock\"\n}}\n"
                                                     "toolchain pyold : python {{\n  version  = \"{}\"\n  packages = \"requirements-old.lock\"\n}}\n{}",
@@ -215,11 +206,6 @@ config linux-amd64-plain {
     std::vector<std::string> requests() {
         std::lock_guard lock(mu);
         return requested;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string greeting(const std::string& config = "linux-amd64") const {
         std::string p = Join(ws, ".jolt/out", config, "gen/gen/greeting.txt");

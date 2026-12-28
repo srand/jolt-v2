@@ -3,7 +3,7 @@
 // the range is an error where the value was given, naming the limit.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -35,26 +35,17 @@ const char* genRules = R"(rule gen.run {
 }
 )";
 
-class RangeTest : public ::testing::Test {
+class RangeTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "range-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("range-");
         write("jolt.workspace",
               "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = "
               "\"amd64\"\n  toolchain = \"gcc\"\n}\n");
         write("lib/jolt.build", libBuild);
         write("rules/gen.rules", genRules);
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // lib/jolt.build with its line 2, the declaration of jobs, replaced.
     void line2(const std::string& line) {
         write("lib/jolt.build", "task lib {\n" + line + "\n  param level: int in ..9 = 6\n  param retries: int? in 1.. = none\n}\n");
@@ -75,11 +66,6 @@ protected:
         gopp::bytes::Buffer out, err;
         int code = jolt::cli::Main(std::move(args), ws, out, err);
         return {code, out.String().str() + err.String().str()};
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::vector<std::string> names(const SessionResult& r) {
         std::vector<std::string> out;

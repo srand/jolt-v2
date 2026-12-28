@@ -405,6 +405,15 @@ test` (unit), and `JOLT_TEST_JOLT=<jolt> nix-shell ../../shell.nix --run
 Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario
 are named after its ID, for example `TEST(DSL001, S02_SyntaxErrorNamesFileLineColumn)`.
 
+Before writing a small helper, look where the shared ones are: `src/util/`
+(files, text, errors, exit codes, redaction), `src/cxx/fields.hpp` (a
+primitive's field declarations, field access and command arguments),
+`src/dsl/config_file.hpp` (the programs' configuration files),
+`src/engine/job_attempt.hpp` (the staging, line and end of a job Jolt runs
+itself), `src/ident/kept.hpp` (a toolchain's kept answers) and, for tests,
+`tests/sandbox/workspace.hpp` (`WorkspaceTest`, a workspace and cache of the
+test's own).
+
 ## Requirements are the source of truth
 
 `requirements/` describes what this project must do. Code that disagrees with

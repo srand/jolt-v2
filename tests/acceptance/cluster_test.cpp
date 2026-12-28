@@ -22,8 +22,8 @@
 #include "ident/go.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 #include "sec/testcert.hpp"
 
 #include <gopp/archive/tar.hpp>
@@ -155,9 +155,8 @@ rule text.count {
 }
 )";
 
-class ClusterTest : public ::testing::Test {
+class ClusterTest : public WorkspaceTest {
 protected:
-    std::string base, ws;
     std::unique_ptr<TestCacheServer> cache;
     std::string schedulerAddr;
     Log schedulerLog;
@@ -167,7 +166,6 @@ protected:
     std::string ciToken, workerToken;
     std::string gcc;
     std::vector<std::shared_ptr<RunningWorker>> workers;
-    std::string printed;
     std::string extraConfigs;  // more configurations in jolt.workspace
     std::string defaultConfig = "linux-amd64-gcc";
     // Files whose contents differ from run to run, such as reports with
@@ -230,11 +228,7 @@ protected:
             std::string conf(gopp::os::Getenv("NIX_CONFIG").view());
             setEnv("NIX_CONFIG", (conf.empty() ? std::string() : conf + "\n") + "extra-experimental-features = read-only-local-store");
         }
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cluster-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        MkdirAll(ws);
+        makeWorkspace("cluster-");
         JOLT_SKIP_WITHOUT_SHARED_CACHE();
         cache = std::make_unique<TestCacheServer>(Join(base, "server"));
         cache->Start();
@@ -336,10 +330,6 @@ protected:
         return *w;
     }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
-
     // jolt.workspace, with the shared cache and the scheduler for a remote
     // build.
     void workspace(bool remote) {
@@ -402,11 +392,6 @@ protected:
             AppendFile(Join(d, remote ? "remote.log" : "local.log"), printed + workerLogs());
         }
         return res;
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
 
     Outcome outcome(const SessionResult& r) {

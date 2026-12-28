@@ -5,7 +5,7 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "oci/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/netserver.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -189,10 +189,9 @@ struct Received {
     std::string method, path, authorization;
 };
 
-class OciTest : public ::testing::Test {
+class OciTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, dockerConfig;
-    std::string printed;
+    std::string dockerConfig;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<Received> received;
@@ -218,11 +217,7 @@ protected:
         jolt::testing::HelperOnPath();  // host jolttest
         server = gopp::httptest::NewTLSServer(
             gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) { serve(w, r); }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "oci-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("oci-");
         dockerConfig = Join(base, "docker");
         write("jolt.workspace", workspaceText);
         write("build/rules/test.rules", imageRules);
@@ -246,9 +241,6 @@ protected:
     }
 
     std::string host() const { return server->URL.str().substr(std::string("https://").size()); }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     void credentials(const std::string& pw) {
         MkdirAll(dockerConfig);
         std::string up = user + ":" + pw;
@@ -366,11 +358,6 @@ protected:
     void clearReceived() {
         std::lock_guard lock(mu);
         received.clear();
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::size_t executed(const SessionResult& r) {
         std::size_t n = 0;

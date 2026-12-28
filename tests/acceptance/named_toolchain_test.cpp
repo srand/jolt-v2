@@ -4,7 +4,7 @@
 #include "ident/fingerprint.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/time.hpp>
@@ -21,10 +21,8 @@ using namespace jolt::testing;
 
 namespace {
 
-class NamedToolchainTest : public ::testing::Test {
+class NamedToolchainTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
     std::string version;  // the machine's gcc's, as it reports it
     std::string major;    // and up to its first dot
 
@@ -34,17 +32,9 @@ protected:
         version = *v;
         while (!version.empty() && (version.back() == '\n' || version.back() == '\r')) version.pop_back();
         major = version.substr(0, version.find('.'));
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "named-toolchain-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("named-toolchain-");
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\nint main() { std::printf(\"hello\\n\"); }\n");
-    }
-    void TearDown() override {
-        if (!ws.empty()) RemoveAll(Dir(ws));
     }
 
     // A workspace whose configuration linux-amd64 names toolchain, as
@@ -54,9 +44,6 @@ protected:
                                 "  arch      = \"amd64\"\n  toolchain = " +
                                     toolchain + "\n}\n");
         write("rules/toolchains.rules", definitions);
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -70,11 +57,6 @@ protected:
         return RunSession(o);
     }
     bool probeToolchains = false;  // jolt build --probe-toolchains (IDENT-003)
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     std::string program() { return jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/app/bin/app")}).value_or(""); }
 
     // SANDBOX-001 rule 3, S18: a job of the machine's toolchain, cxx and cc

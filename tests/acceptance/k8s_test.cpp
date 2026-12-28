@@ -11,8 +11,8 @@
 // them.
 #include "engine/session.hpp"
 #include "k8s/openapi.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -41,12 +41,6 @@ std::string digestOf(std::string_view data) {
     std::string out = "sha256:";
     for (auto b : sum) out += std::format("{:02x}", static_cast<unsigned>(b));
     return out;
-}
-
-std::string errors(const SessionResult& r) {
-    std::string s;
-    for (const auto& e : r.errors) s += e + "\n";
-    return s;
 }
 
 bool has(const std::string& text, const std::string& s) { return text.find(s) != std::string::npos; }
@@ -167,10 +161,9 @@ spec:
 
 const std::string serviceText = "# Nothing here yet.\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app\nspec:\n  ports:\n    - port: 80\n";
 
-class K8sTest : public ::testing::Test {
+class K8sTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, dockerConfig;
-    std::string printed;
+    std::string dockerConfig;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     // What the server serves: registry manifests by "<repo>@<ref>" with
@@ -187,12 +180,7 @@ protected:
     void SetUp() override {
         server = gopp::httptest::NewTLSServer(
             gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) { serve(w, r); }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "k8s-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("k8s-");
         dockerConfig = Join(base, "docker");
         MkdirAll(dockerConfig);
         write("jolt.workspace", workspaceText);
@@ -214,7 +202,6 @@ protected:
     }
 
     std::string host() const { return server->URL.str().substr(std::string("https://").size()); }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     std::string read(const std::string& rel) const { return ReadFile(Join(ws, rel)); }
     // A task's file in .jolt/out, in the directory of the artifact that
     // holds it (manifests, validate): the first one of that name below the

@@ -3,8 +3,8 @@
 // them with patch files of the workspace.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -115,10 +115,8 @@ const std::string movePatch =
     "old mode 100644\n"
     "new mode 100755\n";
 
-class PatchTest : public ::testing::Test {
+class PatchTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     std::string archive;
 
@@ -131,11 +129,7 @@ protected:
             }
             gopp::io::WriteString(w, archive);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "patch-acc-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("patch-acc-");
         write("jolt.workspace", workspaceText);
         source(zutil);
         write("zlib/patches/0001-fix.patch", fixPatch);
@@ -148,9 +142,6 @@ protected:
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
     // The archive zlib_src downloads, with zutil.c as given, and its task.
     void source(const std::string& zutilText) {
         archive = tarGz({{"zlib-1.3/zutil.c", zutilText, 0644}, {"zlib-1.3/zlib.h", zlibH, 0644}, {"zlib-1.3/configure", "#!/bin/sh\n", 0644}});
@@ -173,11 +164,6 @@ protected:
         o.print = [this](const std::string& s) { printed += s; };
         o.http.transport = server->Client().Transport;
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static std::size_t executed(const SessionResult& r) {
         std::size_t n = 0;

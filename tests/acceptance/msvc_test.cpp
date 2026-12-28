@@ -8,8 +8,8 @@
 // without clang-cl, lld-link and llvm-lib on PATH or JOLT_TEST_XWIN.
 #include "acceptance/pe.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -118,23 +118,15 @@ config windows-amd64-msvc {
 }
 )";
 
-class MsvcTest : public ::testing::Test {
+class MsvcTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     int verbosity = 0;  // the client's (ENGINE-006)
     std::string crt, sdk;  // the versions of the msvc CRT and the Windows SDK
     bool rc = false;       // the toolchain has llvm-rc as its rc (CXX-017)
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "msvc-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("msvc-");
     }
     void TearDown() override {
         if (!base.empty()) {
@@ -239,11 +231,6 @@ protected:
         o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static const jolt::dsl::DeclaredJob* job(const SessionResult& r, const std::string& task, const std::string& kind) {
         for (const auto& i : r.instances) {

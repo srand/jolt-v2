@@ -12,7 +12,7 @@
 // is the scenarios'.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -140,18 +140,10 @@ const char* headerS03 = R"(/* Define to 1 if you have <unistd.h>. */
 /* #undef HAVE_OTHER */
 )";
 
-class CxxConfigTest : public ::testing::Test {
+class CxxConfigTest : public WorkspaceTest {
 protected:
-    std::string ws, cache, printed;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "cxxconfig-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("cxxconfig-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -185,23 +177,6 @@ config windows-amd64-msvc {
         RemoveAll(Dir(ws));
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
-
-    SessionResult run(std::vector<std::string> requests, bool jobs = true) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.run_jobs = jobs;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
     static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& kind) {
         std::vector<const jolt::dsl::DeclaredJob*> out;
         for (const auto& i : r.instances) {

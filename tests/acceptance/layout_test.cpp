@@ -7,8 +7,8 @@
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -96,27 +96,16 @@ rule seen {
 )";
 }
 
-class LayoutTest : public ::testing::Test {
+class LayoutTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "layout-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("layout-");
         WriteFile(Join(ws, "jolt.workspace"), workspaceText);
         rules("html {\n    files = \".\" / outputs(\"html/\", strip = 1)\n  }");
         WriteFile(Join(ws, "jolt.build"),
                   "task site {\n  use rule.mk.site\n}\ntask gen {\n  use rule.mk.gen\n}\ntask app {\n  use rule.mk.app\n}\n"
                   "task user {\n  requires = [site]\n  use rule.ls\n}\ntask tooluser {\n  requires = [app]\n  use rule.seen\n}\n");
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
     void rules(const std::string& site, const std::string& gen = "headers {\n    files = outputs(\"include/\")\n  }",
                const std::string& app = "bin {\n    program = outputs(\"app\")[0]\n  }") {
@@ -124,20 +113,6 @@ protected:
     }
     void needSandbox() {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    }
-    SessionResult run(std::vector<std::string> requests) {
-        printed.clear();
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
     // The files and links below dir, by their paths relative to it, sorted.

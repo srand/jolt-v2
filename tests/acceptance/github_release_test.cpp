@@ -6,8 +6,8 @@
 // and the API's headers; nothing reaches the internet.
 #include "download/proxy_double.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/hex.hpp>
@@ -57,10 +57,8 @@ struct ReleaseState {
     std::vector<Asset> assets;
 };
 
-class GithubReleaseTest : public ::testing::Test {
+class GithubReleaseTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     std::vector<std::pair<std::string, std::string>> env;  // the client's environment
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -208,13 +206,7 @@ protected:
         jolt::testing::HelperOnPath();
         server = gopp::httptest::NewTLSServer(
             gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) { serve(w, r); }));
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "ghrel-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("ghrel-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -260,7 +252,6 @@ rule pkg {
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // release/jolt.build: release.github as the Background's, with api the
     // double's URL, and the params more gives, in canonical format
     // (DSL-017): repo on line 4.
@@ -323,11 +314,6 @@ rule pkg {
     std::size_t requests() {
         std::lock_guard lock(mu);
         return received.size();
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     // Every file below dir that contains text.
     static std::vector<std::string> filesContaining(const std::string& dir, const std::string& text) {

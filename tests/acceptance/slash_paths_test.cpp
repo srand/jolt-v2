@@ -3,8 +3,8 @@
 // workspace path among them, hold no '\', on Windows too, where they start
 // with the drive (C:/...).
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -15,21 +15,13 @@ using namespace jolt::testing;
 
 namespace {
 
-class SlashPathsTest : public ::testing::Test {
+class SlashPathsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache, printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         HelperOnPath();
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "slash-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("slash-");
         WriteFile(Join(ws, "jolt.workspace"), R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -41,9 +33,6 @@ config linux-amd64-gcc {
 }
 )");
         WriteFile(Join(ws, "rules/hosts.rules"), "host jolttest\n");
-    }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
     }
 };
 

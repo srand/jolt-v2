@@ -5,8 +5,8 @@
 // their rules evaluated; S10 runs its jobs in the sandbox.
 #include "cxx/primitives.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -48,27 +48,16 @@ config linux-amd64 {
 }
 )";
 
-class ConfigInheritTest : public ::testing::Test {
+class ConfigInheritTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "config-inherit-" + std::to_string(gopp::os::Getpid()) + "-" +
-                                    ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("config-inherit-");
         write("jolt.workspace", workspace);
         write("jolt.build", build);
         write("main.cpp", "int main() { return 0; }\n");
         write("notes.txt", "notes\n");
     }
-    void TearDown() override { RemoveAll(Dir(ws)); }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     // The file as it is, with text in place of from.
     void replace(const std::string& file, const std::string& from, const std::string& text) {
         std::string s = ReadFile(Join(ws, file));
@@ -77,7 +66,6 @@ protected:
         s.replace(at, from.size(), text);
         write(file, s);
     }
-    std::string printed;  // by the last session
     SessionResult session(std::vector<std::string> requests, bool jobs) {
         printed.clear();
         SessionOptions o;
@@ -90,17 +78,6 @@ protected:
         return RunSession(o);
     }
     SessionResult evaluate(std::vector<std::string> requests) { return session(std::move(requests), false); }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
-    }
     // The command of the instance's compile of source, as one string: text
     // as is, ${placeholder} and <path>; "(no compile)" if there is none.
     static std::string compile(const SessionResult& r, const std::string& name, const std::string& source) {

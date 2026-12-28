@@ -6,8 +6,8 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
@@ -123,10 +123,8 @@ std::string ffiBuild(const std::string& more = "", const std::string& after = ""
 
 const std::string inst = "ffi@linux-amd64-gcc";
 
-class AutotoolsTest : public ::testing::Test {
+class AutotoolsTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     int verbosity = 0;
     gopp::ptr<gopp::httptest::Server> server;
     std::map<std::string, std::string> served;  // by URL path
@@ -135,13 +133,7 @@ protected:
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("make")) GTEST_SKIP() << "make isn't on PATH";
         if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "autotools-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("autotools-");
         write("jolt.workspace", workspaceText);
         write("build/rules/hosts.rules", "# no host definitions\n");
         handProject();
@@ -209,17 +201,6 @@ protected:
         o.print = [this](const std::string& s) { printed += s; };
         if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
-    }
-    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
-        for (const auto& i : r.instances) {
-            if (i.name == name) return &i;
-        }
-        return nullptr;
     }
     static const jolt::dsl::DeclaredJob* jobOf(const SessionResult& r, const std::string& name, const std::string& kind) {
         const InstanceInfo* i = instance(r, name);

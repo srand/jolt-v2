@@ -4,8 +4,8 @@
 // target rule. The jobs write their trees with the test program (host
 // jolttest, "__jolt-test tree").
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -46,22 +46,13 @@ rule image {
 }
 )";
 
-class LinksTest : public ::testing::Test {
+class LinksTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         jolt::testing::HelperOnPath();  // host jolttest
-        // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "links-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("links-");
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -76,16 +67,10 @@ config linux-amd64-gcc {
         rootfs("");
         write("image/jolt.build", "task image {\n  requires = [rootfs]\n  use rule.image\n}\n");
     }
-    void TearDown() override {
-        if (!ws.empty()) RemoveAll(Dir(ws));
-    }
 
     // The task rootfs, with these lines in its use block.
     void rootfs(const std::string& use) {
         write("rootfs/jolt.build", "task rootfs {\n  use rule.rootfs" + (use.empty() ? std::string() : " {\n" + use + "  }") + "\n}\n");
-    }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
     }
     static std::string read(const std::string& p) {
         return ReadFile(p);
@@ -100,11 +85,6 @@ config linux-amd64-gcc {
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     std::string out(const std::string& task, const std::string& artifact) const { return Join(ws, ".jolt/out/linux-amd64-gcc", task, artifact); }
 

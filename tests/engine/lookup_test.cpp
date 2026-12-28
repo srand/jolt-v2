@@ -5,8 +5,8 @@
 #include "cache/local.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gtest/gtest.h>
 
@@ -22,20 +22,16 @@ using namespace jolt::testing;
 
 namespace {
 
-class LookupTest : public ::testing::Test {
+class LookupTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cacheDir;
+    std::string cacheDir;
     std::unique_ptr<jolt::cache::LocalCache> cache;
     std::unique_ptr<CpuSlots> cpus;
     std::atomic<int> hostLookups{0};
     jolt::dsl::Config cfg;
 
     void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "lookup-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
+        makeWorkspace("lookup-");
         cacheDir = Join(base, "cache");
         MkdirAll(ws);
         write("jolt.workspace", "workspace {\n}\n");
@@ -55,8 +51,6 @@ protected:
         cfg.exec_os = "linux";
         cfg.exec_arch = "amd64";
     }
-    void TearDown() override { RemoveAll(base); }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
 
     // An executor whose workspace index holds the workspace as recipe
     // discovery walks it, as a build's does.

@@ -3,8 +3,8 @@
 // and the lines the session prints.
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
@@ -86,11 +86,9 @@ rule fail {
 }
 )";
 
-class OutputTest : public ::testing::Test {
+class OutputTest : public WorkspaceTest {
 protected:
-    std::string ws, cache;
     gopp::sync::Mutex mu;
-    std::string printed;
     std::vector<std::pair<std::string, std::vector<OutputPart>>> jobs;  // print_job's calls
     std::vector<std::vector<std::string>> windows;                       // each status's window
     // Called with each status, under mu, after it is recorded.
@@ -99,13 +97,7 @@ protected:
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         HelperOnPath();  // host jolttest
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                "output-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("output-");
         WriteFile(Join(ws, "jolt.workspace"), R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -123,9 +115,6 @@ config linux-amd64-gcc {
         WriteFile(Join(ws, "app/jolt.build"), "task app {\n  use rule.say\n}\n");
         WriteFile(Join(ws, "warn/jolt.build"), "task warn {\n  use rule.warn\n}\n");
         WriteFile(Join(ws, "bad/jolt.build"), "task bad {\n  use rule.fail\n}\n");
-    }
-    void TearDown() override {
-        if (!ws.empty()) RemoveAll(Dir(ws));
     }
 
     // The build's options: what it prints, its jobs' lines and every
@@ -154,12 +143,6 @@ config linux-amd64-gcc {
     // The build's log directory.
     std::string logDir() { return Join(ws, ".jolt/log", ReadLines(Join(ws, ".jolt/log/latest")).at(0)); }
 };
-
-std::string errors(const SessionResult& r) {
-    std::string s;
-    for (const auto& e : r.errors) s += e + "\n";
-    return s;
-}
 
 std::string joined(const std::vector<OutputPart>& parts) {
     std::string t;

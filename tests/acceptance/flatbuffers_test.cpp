@@ -12,8 +12,8 @@
 #include "engine/session.hpp"
 #include "golang/modules.hpp"
 #include "ident/run.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
@@ -57,12 +57,6 @@ bool pkgconfigModule(const std::string& module) {
         k = c + 1;
     }
     return false;
-}
-
-std::string errors(const SessionResult& r) {
-    std::string s;
-    for (const auto& e : r.errors) s += e + "\n";
-    return s;
 }
 
 // The jobs of a kind that the task instances declare.
@@ -155,21 +149,14 @@ int main() {
 }
 )";
 
-class FlatbuffersTest : public ::testing::Test {
+class FlatbuffersTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed, savedPath;
+    std::string savedPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("flatc")) GTEST_SKIP() << "no flatc on PATH: rule.flatbuffers.cxx isn't tested (FLATBUF-001)";
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "flatbuffers-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("flatbuffers-");
         // jtcopy, the test program, on PATH.
         MkdirAll(Join(base, "bin"));
         Symlink(HelperProgram(), Join(base, "bin/jtcopy"));
@@ -186,7 +173,6 @@ protected:
         if (!savedPath.empty()) gopp::os::Setenv("PATH", savedPath);
         if (!base.empty()) RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
@@ -589,10 +575,8 @@ std::string flatbuffersZip(const std::string& src, const std::string& prefix, st
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-class FlatbuffersGoTest : public ::testing::Test {
+class FlatbuffersGoTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::map<std::string, std::string> served;
@@ -637,12 +621,7 @@ protected:
         }));
         auto zipHash = jolt::golang::Hash1(std::move(files));
         ASSERT_EQ(zipHash.index(), 0u) << std::get<1>(zipHash);
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "flatbuffersgo-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("flatbuffersgo-");
         write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n"
                                 "  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n}\n");
         write("rules/toolchains.rules", "toolchain go1 : go { version = \"" + minor + "\" }\n");
@@ -680,7 +659,6 @@ func main() {
         MakeTreeWritable(base);  // go makes its module cache read-only
         RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
@@ -926,10 +904,8 @@ fn main() {
 }
 )";
 
-class FlatbuffersRustTest : public ::testing::Test {
+class FlatbuffersRustTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     std::map<std::string, std::string> served;  // by path; others are 404
 
@@ -963,12 +939,7 @@ protected:
             }
             gopp::io::WriteString(w, it->second);
         }));
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                    "flatbuffersrust-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
+        makeWorkspace("flatbuffersrust-");
         // A Rust program links with the configuration's C/C++ toolchain: in
         // the Nix shell the glibc gcc of the gnu target (RUST-001).
         std::string cxx = "gcc", defs = "# none\n";
@@ -996,7 +967,6 @@ protected:
         MakeTreeWritable(base);
         RemoveAll(base);
     }
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;

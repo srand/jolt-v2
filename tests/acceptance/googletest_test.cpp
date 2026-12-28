@@ -5,8 +5,8 @@
 #include "acceptance/compose.hpp"
 #include "cli/main.hpp"
 #include "engine/session.hpp"
-#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -100,19 +100,11 @@ std::size_t count(const std::string& s, const std::string& what) {
     return n;
 }
 
-class GoogletestTest : public ::testing::Test {
+class GoogletestTest : public WorkspaceTest {
 protected:
-    std::string base, ws, cache;
-    std::string printed;
-
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        std::string home(gopp::os::Getenv("HOME").view());
-        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "googletest-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
+        makeWorkspace("googletest-");
         write("jolt.workspace", workspaceText);
         write("build/rules/system.rules", "syslib googletest { libs = [\"gtest\"] }\n");
         write("lib/jolt.build", R"(task lib {
@@ -134,13 +126,6 @@ task lib.tests {
         write("lib/tests.cpp", testsSource());
         write("tests/jolt.build", unittests7);
     }
-    void TearDown() override {
-        if (!base.empty()) RemoveAll(base);
-    }
-
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
-    }
 
     SessionResult run(std::vector<std::string> requests, bool keepGoing = false, bool force = false, std::optional<int> cpus = std::nullopt) {
         printed.clear();
@@ -156,11 +141,6 @@ task lib.tests {
         }
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
-    }
-    static std::string errors(const SessionResult& r) {
-        std::string s;
-        for (const auto& e : r.errors) s += e + "\n";
-        return s;
     }
     static const InstanceInfo* unittests(const SessionResult& r) {
         for (const auto& i : r.instances) {
