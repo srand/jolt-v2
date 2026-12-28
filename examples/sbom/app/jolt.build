@@ -1,0 +1,30 @@
+# A program of our own that uses two third-party packages. It declares its
+# own license, as the packages do.
+task app {
+  use rule.cxx.executable
+  requires     = [zlib, json_src]
+  cxx.sources  = ["main.cpp"]
+  cxx.incpaths = [json_src.git.dir / "single_include"]
+  use rule.sbom.license {
+    license = "Apache-2.0"
+  }
+}
+
+# The bill of materials of app and everything it is built from, in
+# CycloneDX 1.6 JSON: app.sbom.cdx.json.
+task app.sbom {
+  requires = [app]
+  use rule.sbom
+}
+
+# The same in SPDX 2.3 JSON: app.spdx.spdx.json, named after the task.
+task app.spdx {
+  requires = [app]
+  use rule.sbom {
+    format = spdx
+  }
+}
+
+task default {
+  requires = [app, app.sbom, app.spdx]
+}

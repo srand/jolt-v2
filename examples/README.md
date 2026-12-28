@@ -36,6 +36,7 @@ against the pages.
 | [tidy](tidy/README.md) | `rule.cxx.tidy`: clang-tidy from the gcc toolchain checks a library and an executable with their compile settings, a nearer `.clang-tidy` that inherits the root's, `cxx.checks`, and a task whose warning fails the build. |
 | [requests](requests/README.md) | The request syntax (params, quoted values, `@<config>`, one job by its output), task params, `jolt inspect`, `jolt list`, and a workspace rule whose param default reads `deps`. |
 | [downloads](downloads/README.md) | `rule.http.get` pinned by SHA-256, `rule.patch` with a diff and a git rename, `rule.git` with a sparse checkout, and CMake building the patched tree. |
+| [sbom](sbom/README.md) | `rule.sbom`: a bill of materials of a program and its third-party packages in CycloneDX and SPDX, without compiling the program, and `rule.sbom.license` with a license file pinned by its hash. |
 | [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`, directly and through a task in between, `find_package` of a dependency's dependency, and `jolt inspect -v` of the edge jobs. |
 | [go](go/README.md) | `rule.go.executable` and `rule.go.test`: a module with `go.mod` and `go.sum`, modules fetched by Jolt, a JUnit report. |
 | [rust](rust/README.md) | `rule.rust.executable` and `rule.rust.test` with a named rust toolchain for musl, `host_toolchain` for build scripts, crates fetched by Jolt, a doc test, a JUnit report. |
