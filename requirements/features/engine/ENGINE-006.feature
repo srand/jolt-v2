@@ -363,3 +363,16 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Then the client's stdout has the line "succeeded app@linux-amd64-gcc job out (<time>)" without escape codes
     And right after it "\x1b[90m-- Configuring done\x1b[0m" followed by a newline
     And with NO_COLOR=1, or with stdout redirected to a file, the line "-- Configuring done" has no escape codes
+
+  @ENGINE-006-S52
+  Scenario Outline: A job's line has its duration in the format of the total time
+    Given compiling "a.o" takes <seconds> seconds and prints nothing
+    When the user runs "jolt build lib" in "ws"
+    Then the output has the line "succeeded lib@linux-amd64-gcc cxx.compile a.o (<time>)"
+
+    Examples:
+      | seconds | time       |
+      | 1.25    | 1.2 s      |
+      | 42.7    | 42 s       |
+      | 69.4    | 1 min 9 s  |
+      | 3725.0  | 1 h 2 min  |
