@@ -899,7 +899,8 @@ Value Server::definition(const std::string& uri, int line, int character) const 
     {
         auto [a, b] = nameAt(text, col);
         std::string n = text.substr(a, b - a);
-        if (const Local* l = n.empty() ? nullptr : localNamed(visibleLocals(lines, line, a), n.substr(0, n.find('.')));
+        const auto locals = visibleLocals(lines, line, a);
+        if (const Local* l = n.empty() ? nullptr : localNamed(locals, n.substr(0, n.find('.')));
             l && a + l->name.size() >= col) {
             int ln = l->line + 1, c = static_cast<int>(l->col) + 1;
             return Value(Value::object{{"uri", gopp::string(uri)}, {"range", range(ln, c, ln, c)}});

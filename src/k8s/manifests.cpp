@@ -146,7 +146,8 @@ std::variant<gopp::ptr<yaml::Node>, YamlError> ParseDocument(const Document& d) 
                 e.column = std::max(1, pe->Column);
             }
         } else {
-            std::string_view s = err.Error().view();
+            const auto text = err.Error();
+            std::string_view s = text.view();
             if (s.starts_with("yaml: ")) s.remove_prefix(6);
             e.message = std::string(s);
         }
