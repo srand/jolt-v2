@@ -292,7 +292,9 @@ gh workflow run release.yml -f version=2026.12.3 # release that version
 `jolt.tests` and `jolt.test_gopp` with it, runs the scripts' tests, follows
 the tutorial with the built client and runs the test program inside the Nix
 shell, as the gate UNIT-TESTS does. It is not a gate: the gates stay the legacy build's, and `aint
-check` doesn't run there. `release.yml` is started by hand, on a commit
+check` doesn't run there but in `requirements.yml`, on every pull request and
+every push to master, with the aint release that it pins. Pull requests from
+others may only change `requirements/` (`CONTRIBUTING.md`). `release.yml` is started by hand, on a commit
 `build.yml` has passed: it builds `jolt.cli` and
 `jolt.cli@windows-amd64-gcc`, checks that both are static (the Windows
 binary imports system DLLs only) and publishes the GitHub release

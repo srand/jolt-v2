@@ -1,0 +1,52 @@
+# Checks the requirements workspace with `aint check` (the gate SPEC-CHECK)
+# on every pull request, which is considered only once it passes
+# (CONTRIBUTING.md), and on every push to master.
+#
+# It runs on pull requests from forks, so it uses no secrets, and it has no
+# paths filter, so that it can be a required status check.
+name: Requirements
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: requirements-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Change both together: the hash is the release's, from its SHA256SUMS.
+  AINT_VERSION: v0.1.1
+  AINT_SHA256: 73cf05895ce5fcbd01b886c5807ae3af19d21ba97151bd30326f626c1ec25450
+
+jobs:
+  check:
+    name: aint check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # With go++: traceability.yaml names files of the submodule.
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Install aint
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/aint" \
+            "https://github.com/srand/aint/releases/download/$AINT_VERSION/aint-linux-amd64"
+          echo "$AINT_SHA256  $RUNNER_TEMP/aint" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/aint"
+
+      - name: Check the requirements
+        run: '"$RUNNER_TEMP/aint" check'

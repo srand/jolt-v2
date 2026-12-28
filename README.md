@@ -151,10 +151,13 @@ It is a redesign and doesn't run the old Python recipes.
 
 ## Contributing
 
-What Jolt does is specified in [`requirements/`](requirements/README.md), and
-[`AGENTS.md`](AGENTS.md) explains how to build, test and change it, for people
-and coding agents alike. Bug reports and questions are welcome in the
-[issues](https://github.com/srand/jolt-v2/issues).
+Jolt is an AI-first project: people contribute
+[requirements](requirements/README.md), and a coding agent writes the code from
+them. Pull requests with code are not accepted;
+[`CONTRIBUTING.md`](CONTRIBUTING.md) explains how to propose a requirement. Bug
+reports and questions are welcome in the
+[issues](https://github.com/srand/jolt-v2/issues). [`AGENTS.md`](AGENTS.md)
+explains how to build and test Jolt.
 
 ## License
 
