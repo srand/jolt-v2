@@ -80,6 +80,6 @@ ident::Digest ContentDigest(const FileEntry& e);
 
 // Copies a file's content, and its mode whatever the umask, in place of a
 // file at to. Until its content is there, only its owner can write it.
-gopp::error CopyFile(const std::string& from, const std::string& to);
+gopp::error ReplaceByCopy(const std::string& from, const std::string& to);
 
 }  // namespace jolt::cache

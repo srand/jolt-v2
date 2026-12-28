@@ -25,7 +25,7 @@ std::optional<std::string> WriteFileBelow(const std::string& path, std::string_v
     return std::nullopt;
 }
 
-gopp::error CopyFile(const std::string& from, const std::string& to, bool overwrite) {
+gopp::error CopyFileTo(const std::string& from, const std::string& to, bool overwrite) {
     auto [in, err] = os::Open(from);
     if (err) return err;
     auto [fi, serr] = in->Stat();

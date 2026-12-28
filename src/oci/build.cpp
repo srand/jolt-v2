@@ -1778,7 +1778,7 @@ std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir
             if (auto [fi, err] = gos::Lstat(from); !err && (fi->Mode() & gos::ModeSymlink)) {
                 if (auto [linked, rerr] = filepath::Readlink(from); !rerr) (void)gos::Symlink(linked, to);
             } else if (!err && fi->Mode().IsRegular()) {
-                if (owners < 0 || gos::Link(from, to)) (void)util::CopyFile(from, to, false);
+                if (owners < 0 || gos::Link(from, to)) (void)util::CopyFileTo(from, to, false);
             }
             return std::nullopt;
         }

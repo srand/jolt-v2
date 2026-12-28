@@ -787,7 +787,7 @@ Client::Result<Client::Downloaded> Client::downloadInto(Downloaded d, const std:
             const std::string to = filepath::Join(dir, f->path).str();
             if (to != first) {
                 (void)os::MkdirAll(filepath::Dir(to), 0777);
-                if (auto err = CopyFile(first, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, util::ErrnoText(err))};
+                if (auto err = ReplaceByCopy(first, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, util::ErrnoText(err))};
             }
             setMode(to, f->executable);
         }

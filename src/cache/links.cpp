@@ -286,7 +286,7 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
     (void)os::MkdirAll(filepath::Dir(to), 0777);
     for (const auto& e : entries) {
         if (e.path != *named || e.IsDirectory()) continue;
-        if (auto err = CopyFile(source(e), to)) return std::format("{}: {}", to, util::ErrnoText(err));
+        if (auto err = ReplaceByCopy(source(e), to)) return std::format("{}: {}", to, util::ErrnoText(err));
         return std::nullopt;
     }
     // A directory: everything below it, its links copied the same way.
@@ -304,7 +304,7 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
             continue;
         }
         (void)os::MkdirAll(filepath::Dir(at), 0777);
-        if (auto err = CopyFile(source(e), at)) return std::format("{}: {}", at, util::ErrnoText(err));
+        if (auto err = ReplaceByCopy(source(e), at)) return std::format("{}: {}", at, util::ErrnoText(err));
     }
     return std::nullopt;
 }
@@ -325,7 +325,7 @@ ident::Digest ContentDigest(const FileEntry& e) {
     return ident::HashBytes("symlink\n" + e.link_target);
 }
 
-gopp::error CopyFile(const std::string& from, const std::string& to) {
+gopp::error ReplaceByCopy(const std::string& from, const std::string& to) {
     auto [in, err] = os::Open(from);
     if (err) return err;
     auto [fi, serr] = in->Stat();

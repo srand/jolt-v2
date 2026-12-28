@@ -2775,7 +2775,7 @@ private:
                 if (autotools::CopyTree(from, to)) continue;
             } else {
                 os::MkdirAll(filepath::Dir(to), 0777);
-                if (util::CopyFile(from, to, true)) continue;
+                if (util::CopyFileTo(from, to, true)) continue;
             }
         }
         std::lock_guard lock(keptMu_);
@@ -9475,7 +9475,7 @@ private:
                         if (auto e = autotools::CopyTree(from, dest)) failed = *e;
                     } else {
                         os::MkdirAll(filepath::Dir(to), 0777);
-                        if (auto e = util::CopyFile(from, to, true)) failed = std::format("{}: {}", to, util::ErrnoText(e));
+                        if (auto e = util::CopyFileTo(from, to, true)) failed = std::format("{}: {}", to, util::ErrnoText(e));
                     }
                 } else if (fp) {
                     std::vector<cache::LocalCache::Linked> linked;
@@ -9772,7 +9772,7 @@ private:
                 if (auto [fi, err] = os::Stat(from); !err && fi->IsDir()) continue;
                 const std::string to = below(dir, placement(f, taskDir));
                 os::MkdirAll(filepath::Dir(to), 0777);
-                if (auto err = util::CopyFile(from, to, true)) return std::format("{}: {}", to, util::ErrnoText(err));
+                if (auto err = util::CopyFileTo(from, to, true)) return std::format("{}: {}", to, util::ErrnoText(err));
             }
             // Placed: from now on it finishes, unless the build stopped first.
             if (!ctx.Commit()) return stopped();

@@ -3627,7 +3627,7 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
                 if (lerr) why = util::ErrnoText(lerr);
                 else if (auto lec = cache::PlaceLink(target.str(), to)) why = lec.message();
             } else if (t.IsRegular()) {
-                if (auto e = util::CopyFile(p, to, true)) {
+                if (auto e = util::CopyFileTo(p, to, true)) {
                     why = util::ErrnoText(e);
                 } else if (auto [info, ierr] = d->Info(); !ierr) {
                     if (auto ce = os::Chmod(to, info->Mode().Perm() | 0200)) why = util::ErrnoText(ce);
@@ -3901,7 +3901,7 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
             std::string why;
             if (i.kind == files::Item::Kind::link) {
                 if (auto lec = cache::PlaceLink(i.target, at)) why = lec.message();
-            } else if (auto err = util::CopyFile(i.from, at, true)) {
+            } else if (auto err = util::CopyFileTo(i.from, at, true)) {
                 why = util::ErrnoText(err);
             } else if (auto [info, ierr] = os::Stat(at); !ierr) {
                 if (auto ce = os::Chmod(at, info->Mode().Perm() | 0200)) why = util::ErrnoText(ce);
@@ -4060,7 +4060,7 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
             if (auto lec = cache::PlaceLink(i.target, at)) why = lec.message();
         } else if (!entries[k].source.producer.empty()) {
             if (auto err = cache_.ExtractFile(hexes[k], path, at)) why = *err;
-        } else if (auto err = util::CopyFile(i.from, at, true)) {
+        } else if (auto err = util::CopyFileTo(i.from, at, true)) {
             why = util::ErrnoText(err);
         } else if (auto [info, ierr] = os::Stat(at); !ierr) {
             if (auto ce = os::Chmod(at, info->Mode().Perm() | 0200)) why = util::ErrnoText(ce);
@@ -4254,7 +4254,7 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
         }
         // A workspace file, copied (DSL-039 rule 4).
         if (hex.empty()) {
-            if (auto err = util::CopyFile(p.item.from.empty() ? slash(root, p.path) : p.item.from, to, true)) {
+            if (auto err = util::CopyFileTo(p.item.from.empty() ? slash(root, p.path) : p.item.from, to, true)) {
                 return attempt.Failed(std::format("{} can't be placed at {}: {}", p.path, place, util::ErrnoText(err)));
             }
             continue;
@@ -10202,7 +10202,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (auto e = autotools::CopyTree(from, to)) return e;
             } else if (util::Exists(from)) {
                 os::MkdirAll(parentPath(to), 0777);
-                if (auto err = util::CopyFile(from, to, false)) return std::format("{}: {}", to, util::ErrnoText(err));
+                if (auto err = util::CopyFileTo(from, to, false)) return std::format("{}: {}", to, util::ErrnoText(err));
             }
             return std::nullopt;
         }
@@ -10238,7 +10238,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return std::nullopt;
         }
         os::MkdirAll(parentPath(to), 0777);
-        if (auto err = util::CopyFile(slash(root, text), to, false)) return std::format("{}: {}", to, util::ErrnoText(err));
+        if (auto err = util::CopyFileTo(slash(root, text), to, false)) return std::format("{}: {}", to, util::ErrnoText(err));
         // A workspace file, which the database names at its real path
         // (IDE-002 rule 6): a link to it where it is placed.
         if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::link, normal(to), {}, slash(root, text)});
@@ -10450,7 +10450,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 serr = nullptr;
             } else {
                 if (!f.producer.empty() && depPlace == cache::LocalCache::Place::link) serr = os::Link(src, to);
-                if (f.producer.empty() || serr) serr = util::CopyFile(src, to, true);
+                if (f.producer.empty() || serr) serr = util::CopyFileTo(src, to, true);
             }
             // The files its job added beside it when it finished, such as
             // the file a shared library's soname names (AUTOTOOLS-001 rule 9).
@@ -12700,7 +12700,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& l : libs->second.items) {
                 std::string file = "lib" + l.Plain() + ext;
                 const std::string lib = slash(slash(slash(slash(stage, "out"), "install"), "lib"), file);
-                if (util::Exists(lib)) util::CopyFile(lib, slash(slash(stage, "out"), file), true);
+                if (util::Exists(lib)) util::CopyFileTo(lib, slash(slash(stage, "out"), file), true);
                 if (job.kind != "autotools.build" || !util::Exists(lib)) continue;
                 auto soname = ident::Soname(lib);
                 if (!soname || *soname == file || soname->find_first_of("/\t\n") != std::string::npos || *soname == "." || *soname == ".." ||
@@ -12709,7 +12709,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 }
                 const std::string named = slash(slash(slash(slash(stage, "out"), "install"), "lib"), *soname);
                 if (!util::Exists(named)) continue;
-                util::CopyFile(named, slash(slash(stage, "out"), *soname), true);
+                util::CopyFileTo(named, slash(slash(stage, "out"), *soname), true);
                 sonameOutputs.push_back(*soname);
                 sonameAdded.emplace_back(file, *soname);
             }

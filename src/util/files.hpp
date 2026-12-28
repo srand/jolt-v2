@@ -18,8 +18,9 @@ std::optional<std::string> ReadFile(const std::string& path);
 std::optional<std::string> WriteFileBelow(const std::string& path, std::string_view data);
 
 // Copies a file's content, and its mode whatever the umask. With overwrite,
-// a file at to is replaced; without, it is an error.
-gopp::error CopyFile(const std::string& from, const std::string& to, bool overwrite);
+// a file at to is replaced; without, it is an error. (Not CopyFile,
+// which windows.h defines as a macro.)
+gopp::error CopyFileTo(const std::string& from, const std::string& to, bool overwrite);
 
 // What a path names, links followed.
 bool Exists(const std::string& path);

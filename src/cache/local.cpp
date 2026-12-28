@@ -5,10 +5,10 @@
 
 #include "files/acl.hpp"
 #include "files/sys.hpp"
-#if defined(__linux__)
-#include "sandbox/sandbox.hpp"
 #include "util/files.hpp"
 #include "util/text.hpp"
+#if defined(__linux__)
+#include "sandbox/sandbox.hpp"
 #endif
 
 #include <gopp/errors.hpp>
