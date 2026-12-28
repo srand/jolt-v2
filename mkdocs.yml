@@ -13,6 +13,7 @@ markdown_extensions:
 exclude_docs: |
   superpowers/
   windows-port.md
+  requirements.txt
 nav:
   - Introduction: index.md
   - Getting started: getting-started.md

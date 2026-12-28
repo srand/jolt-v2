@@ -1,0 +1,59 @@
+# Builds the user documentation (docs/, mkdocs.yml) and publishes it to
+# GitHub Pages, on every push to master that changes it. The repository's
+# Pages must be set to deploy from GitHub Actions (Settings, Pages).
+name: Documentation
+
+on:
+  push:
+    branches: [master]
+    paths: ['docs/**', 'mkdocs.yml', '.github/workflows/docs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      # --strict: a link to a page that doesn't exist fails the build.
+      - name: Build the documentation
+        run: |
+          pip install -r docs/requirements.txt
+          mkdocs build --strict --site-dir "$RUNNER_TEMP/site"
+
+      - name: Hand the site to Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

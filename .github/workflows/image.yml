@@ -1,0 +1,74 @@
+# Builds Jolt's container image (DIST-009) from a release's commit and
+# pushes it to ghcr.io/srand/jolt:<version>, under no other tag. The
+# workflow Release calls it once the release is published; started by hand,
+# it publishes the image of an existing release, such as one whose push
+# failed.
+name: Image
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The released version whose image to publish, <year>.<month>.<patch>
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ inputs.version }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  image:
+    name: Publish the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out the release
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          submodules: recursive
+
+      - name: Prepare the Nix shell
+        uses: ./.github/actions/ci-shell
+        with:
+          token: ${{ github.token }}
+
+      - name: Bootstrap a jolt client with CMake
+        run: |
+          nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            && cmake --build build/cmake --target jolt'
+
+      # Jolt pushes the image itself, with the credentials that docker login
+      # writes (DOCKER-003 rule 5).
+      - name: Sign in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # In the Nix shell, whose JOLT_CA_BUNDLE is the image's bundle of
+      # trusted root certificates.
+      - name: Build and push the image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          nix-shell --run 'build/cmake/jolt build "jolt.image.release:version=$VERSION,revision=$(git rev-parse HEAD)"'
+          echo "Published \`ghcr.io/srand/jolt:$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: docker run --rm "ghcr.io/srand/jolt:$VERSION" --help

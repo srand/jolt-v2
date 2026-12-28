@@ -13,6 +13,9 @@
 # zero, so that a version is also a semantic version, as the image's and
 # the chart's must be (DIST-009, DIST-010).
 #
+# Once the release is published, the workflow Image pushes its container
+# image, ghcr.io/srand/jolt:<version> (DIST-009).
+#
 # The binaries are built as the workflow Build builds them, with the Nix
 # shell of ci/shell and from the caches Build saved: run it on a commit that
 # Build has passed.
@@ -43,6 +46,8 @@ jobs:
     name: Release
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -142,3 +147,13 @@ jobs:
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Jolt $VERSION" --generate-notes ${last:+--notes-start-tag "$last"} \
             "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" SHA256SUMS
+
+  image:
+    name: Image
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      version: ${{ needs.release.outputs.version }}

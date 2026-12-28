@@ -267,11 +267,12 @@ as the legacy build does. The CMake build doesn't set `JOLT_TEST_GOPP`:
 the test of CXX-018 S01 skips unless it names a prebuilt go++, such as the
 prefix `cmake --install build/cmake-gopp --prefix <dir>` makes.
 
-GitHub Actions (`.github/workflows`) build and test every push (`build.yml`)
+GitHub Actions (`.github/workflows`) build and test every push (`build.yml`),
+publish the documentation (`docs.yml`) and the container image (`image.yml`),
 and release the client as static binaries for Linux and Windows
 (`release.yml`). They run on GitHub-hosted runners, which can't build the Nix
 shell (GCC 16 from source takes more than the six hours a job gets), so
-both import it (`.github/actions/ci-shell`): `scripts/ci-shell.sh` exports
+they import it (`.github/actions/ci-shell`): `scripts/ci-shell.sh` exports
 the shell, with and without `JOLT_WINDOWS=1`, from the Nix store of a
 machine that has built it, and uploads it as the assets of a GitHub release
 `ci-shell-<id>`, which `ci/shell` names, with the hashes of its parts. After
@@ -294,7 +295,25 @@ the tutorial with the built client and runs the test program inside the Nix
 shell, as the gate UNIT-TESTS does. It is not a gate: the gates stay the legacy build's, and `aint
 check` doesn't run there but in `requirements.yml`, on every pull request and
 every push to master, with the aint release that it pins. Pull requests from
-others may only change `requirements/` (`CONTRIBUTING.md`). `release.yml` is started by hand, on a commit
+others may only change `requirements/` (`CONTRIBUTING.md`). Beside the job
+that does this, one cross-compiles `jolt.cli` and
+`jolt.tests` for `windows-amd64-gcc` (MSVC can't compile Jolt: ADR-0001),
+and a Windows runner runs that test program with
+`scripts/windows_tests.py`, each suite in a process of its own. Tests that
+are known to fail on Windows go on `scripts/windows_known_failures.txt`:
+they run, and the job fails when another test fails or when one listed by
+its full name passes, whose line is then removed. Each run offers the
+clients it built for download, as its artifacts `jolt-linux-amd64` and
+`jolt-windows-amd64`.
+
+`docs.yml` publishes the user documentation to GitHub Pages on a push to
+`master` that changes `docs/` or `mkdocs.yml` (`mkdocs build --strict`;
+`docs/requirements.txt` pins the theme). `image.yml` pushes Jolt's image to
+`ghcr.io/srand/jolt:<version>` from the release's tag: `release.yml` calls
+it, and it can be started by hand for a released version. It is the only
+place that runs `jolt.image.release`; nothing publishes the chart yet.
+
+`release.yml` is started by hand, on a commit
 `build.yml` has passed: it builds `jolt.cli` and
 `jolt.cli@windows-amd64-gcc`, checks that both are static (the Windows
 binary imports system DLLs only) and publishes the GitHub release
