@@ -5,8 +5,8 @@
 [![Build](https://github.com/srand/jolt-v2/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/srand/jolt-v2/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-[Getting started](https://srand.github.io/jolt-next-docs/getting-started/) ·
-[Documentation](https://srand.github.io/jolt-next-docs/) ·
+[Getting started](https://srand.github.io/jolt-v2/getting-started/) ·
+[Documentation](https://srand.github.io/jolt-v2/) ·
 [Examples](examples/README.md)
 
 A workspace with 2,000 recipes, 20,000 C++ sources and 60,000 headers. Nothing
@@ -90,7 +90,7 @@ scheduler, shared cache and workers are all the same binary.
 | **Downloads** | HTTP, Git and GitHub releases, pinned by hash or commit |
 | **Editors** | Language server, VS Code extension, `compile_commands.json` for clangd |
 
-Something missing? [Write a rule](https://srand.github.io/jolt-next-docs/rules/writing-rules/)
+Something missing? [Write a rule](https://srand.github.io/jolt-v2/rules/writing-rules/)
 in the same language. It gets the same sandbox, cache and cluster as the
 builtin ones.
 
@@ -135,7 +135,7 @@ jolt build
 
 On Ubuntu 23.10 or newer, first
 [allow Jolt's sandbox](docs/rules/sandbox.md#what-the-machine-needs) in AppArmor.
-From there, the [tutorial](https://srand.github.io/jolt-next-docs/getting-started/)
+From there, the [tutorial](https://srand.github.io/jolt-v2/getting-started/)
 grows that same example one feature at a time.
 
 ## Status
