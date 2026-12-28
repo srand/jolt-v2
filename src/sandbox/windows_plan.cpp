@@ -134,6 +134,14 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     return out;
 }
 
+std::string NameOfItself(const std::string& argv0) {
+    const std::string k = key(argv0);
+    const std::string base = k.substr(k.rfind('/') + 1);
+    std::string name = argv0;
+    if (base == "cmd" || base == "cmd.exe") std::replace(name.begin(), name.end(), '/', '\\');
+    return name;
+}
+
 std::vector<std::pair<std::string, std::string>> Environment(const Spec& spec, int machine_cpus) {
     std::vector<std::pair<std::string, std::string>> env;
     for (const auto& kv : spec.env) {

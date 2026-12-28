@@ -74,7 +74,13 @@ TEST(WindowsBuild, SANDBOX001_TheDirectoriesAboveAJobsFilesKeepTheirAccess) {
     MkdirAll(Join(base, "home"));
     auto sddl = [](const std::string& path) {
         auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
-        return err ? std::string("error: ") + err->Error().str() : sd->String().str();
+        if (err) return std::string("error: ") + err->Error().str();
+        // Without AI, that the entries came by automatic inheritance, which
+        // Windows drops from a DACL set through a handle; the entries say
+        // themselves whether they are inherited (ID).
+        std::string s = sd->String().str();
+        if (auto at = s.find("AI("); at != std::string::npos && at < s.find('(')) s.erase(at, 2);
+        return s;
     };
     const std::string own = Join(base, "own");
     {

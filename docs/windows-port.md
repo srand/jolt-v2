@@ -194,6 +194,12 @@ leftovers' (ADR-0008), and SANDBOX-007 S06 with BUILTIN\Users (under wine
 the decision is unit-tested; `MachineTest.SANDBOX007_S06...` skips when the
 file system keeps no such entry).
 
+The entry to enter a directory is set through a handle (`SetSecurityInfo`
+of a kernel object): Windows then drops the DACL's mark that its entries
+came by automatic inheritance (`AI` in SDDL), which grants and denies
+nothing.
+Keeping it takes `SetKernelObjectSecurity`, which go++ doesn't have yet.
+
 Still open: a link among a job's staged inputs to a directory that is
 staged after it, which Windows makes a link to a file (the caches and the
 worker's trees make the directory first); block cloning; processor groups

@@ -452,7 +452,8 @@ Result Run(const Spec& spec) {
     }
     auto cmd = make_ptr<os::exec::Cmd>();
     cmd->Path = string(*prog);
-    for (const auto& a : spec.argv) cmd->Args = append(cmd->Args, string(a));
+    cmd->Args = append(cmd->Args, string(win::NameOfItself(spec.argv[0])));
+    for (std::size_t i = 1; i < spec.argv.size(); ++i) cmd->Args = append(cmd->Args, string(spec.argv[i]));
     for (const auto& [k, v] : env) cmd->Env = append(cmd->Env, string(k + "=" + v));
     cmd->Dir = string(spec.cwd);
     cmd->Stdout = outW;

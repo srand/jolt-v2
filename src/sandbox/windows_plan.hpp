@@ -68,6 +68,11 @@ std::string ContainerTemp(const std::string& tmp, const std::string& profile);
 // the 64 CPUs of one processor group: a CPU beyond them is an error.
 std::variant<std::uint64_t, std::string> AffinityMask(const std::vector<int>& cpus);
 
+// The name a command is given of itself, the first word of its command line:
+// argv0, but with backslashes for '/' if it is cmd.exe, which takes the first '/'
+// on its command line, its own path's too, for the start of its options.
+std::string NameOfItself(const std::string& argv0);
+
 // Where the command's program is: argv0 itself if it has a directory,
 // else the first directory of the environment's PATH (';'-separated)
 // where argv0, or argv0 with an extension of PATHEXT (";"-separated, as

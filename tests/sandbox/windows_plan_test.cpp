@@ -158,6 +158,14 @@ TEST(SANDBOX001, AJobsEnvironmentOnWindowsAndElsewhere) {
     EXPECT_EQ(valueOf(l, "TZ"), "UTC");
 }
 
+TEST(DSL015, WindowsCmdIsStartedByAPathWithBackslashes) {
+    // cmd.exe takes the first '/' on its command line for an option's.
+    EXPECT_EQ(win::NameOfItself("C:/Windows/System32/cmd.exe"), "C:\\Windows\\System32\\cmd.exe");
+    EXPECT_EQ(win::NameOfItself("C:/Windows/System32/CMD.EXE"), "C:\\Windows\\System32\\CMD.EXE");
+    EXPECT_EQ(win::NameOfItself("cmd"), "cmd");
+    EXPECT_EQ(win::NameOfItself("C:/mingw64/bin/g++.exe"), "C:/mingw64/bin/g++.exe");
+}
+
 TEST(SANDBOX002, WindowsNumberOfProcessorsIsTheNumberOfCpusGiven) {
     Spec s;
     s.env = {{"PATH", "C:\\bin"}, {"number_of_processors", "64"}};
