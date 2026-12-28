@@ -1,0 +1,71 @@
+"""
+Tests of scripts/windows_tests.py, which runs the test program on Windows:
+
+    python3 -m unittest discover -s scripts -p 'test_*.py'
+"""
+
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import windows_tests as wt  # noqa: E402
+
+XML = """<testsuites><testsuite name="A">
+<testcase name="Good" status="run" result="completed" classname="A"/>
+<testcase name="Skips" status="run" result="skipped" classname="A"><skipped message="no"/></testcase>
+<testcase name="Bad" status="run" result="completed" classname="A"><failure message="1 != 2"/></testcase>
+<testcase name="Other" status="notrun" result="suppressed" classname="A"/>
+</testsuite></testsuites>"""
+
+
+class WindowsTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = pathlib.Path(directory.name)
+
+    def program(self, body):
+        path = self.dir / "tests"
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return path
+
+    def test_list(self):
+        text = "Running main() from x.cc\nA.\n  One\n  Two\nP/B.\n  Three/0  # GetParam() = 1\n"
+        self.assertEqual(wt.parse_list(text), {"A": ["One", "Two"], "P/B": ["Three/0"]})
+
+    def test_report(self):
+        (self.dir / "r.xml").write_text(XML)
+        self.assertEqual(wt.parse_report(self.dir / "r.xml"), (["A.Good"], ["A.Skips"], {"A.Bad": "1 != 2"}))
+
+    def test_verdict(self):
+        known = wt.parse_known("# why\nA.Bad\nA.Good  # passes now\nB.*\n")
+        self.assertEqual(wt.verdict(["A.Good", "B.One"], {"A.Bad": "", "A.New": "", "B.Two": ""}, known),
+                         (["A.New"], ["A.Good"]))
+
+    def test_a_crash_names_the_test_and_those_not_run(self):
+        program = self.program("echo '[ RUN      ] A.One'\necho '[       OK ] A.One (0 ms)'\necho '[ RUN      ] A.Two'\nexit 3\n")
+        passed, _, failed = wt.run_suite(program, "A", ["One", "Two", "Three"], self.dir, 60)
+        self.assertEqual(passed, ["A.One"])
+        self.assertEqual(sorted(failed), ["A.Three", "A.Two"])
+        self.assertIn("exited with code 3", failed["A.Two"])
+
+    def test_a_hang_is_ended(self):
+        program = self.program("echo '[ RUN      ] A.One'\nexec sleep 60\n")
+        _, _, failed = wt.run_suite(program, "A", ["One"], self.dir, 1)
+        self.assertIn("timed out", failed["A.One"])
+
+    def test_a_failure_after_the_tests_passed(self):
+        good = XML.replace('<failure message="1 != 2"/>', "")
+        (self.dir / "A.xml").write_text(good)
+        _, _, failed = wt.run_suite(self.program("exit 1\n"), "A", ["Good"], self.dir, 60)
+        self.assertEqual(list(failed), ["A.(process)"])
+
+
+if __name__ == "__main__":
+    unittest.main()

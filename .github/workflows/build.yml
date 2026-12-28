@@ -10,6 +10,11 @@
 # the scripts' own tests. The unit tests are the test program, run inside
 # the Nix shell, so that the tests of the rules that need its toolchains
 # run.
+#
+# A job beside it cross-compiles the client and the test program for
+# Windows (docs/windows-port.md), and a Windows runner then runs them. Each
+# run offers both clients for download, as its artifacts jolt-linux-amd64
+# and jolt-windows-amd64.
 name: Build
 
 on:
@@ -57,6 +62,13 @@ jobs:
 
       - name: Build the client and the test program, and run the checks
         run: build/cmake/jolt build jolt.cli jolt.check jolt.tests jolt.test_gopp
+
+      - name: Offer the client for download
+        uses: actions/upload-artifact@v7
+        with:
+          name: jolt-linux-amd64
+          path: .jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt
+          if-no-files-found: error
 
       # The tutorial is followed up to three times: a build that fails
       # early prints the line of index only when indexing ended before it
@@ -109,4 +121,95 @@ jobs:
         with:
           name: logs
           path: .jolt/log
+          if-no-files-found: ignore
+
+  # JOLT_WINDOWS=1: the Nix shell with the MinGW-w64 GCC.
+  windows-build:
+    name: Cross-compile for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Prepare the Nix shell
+        uses: ./.github/actions/ci-shell
+        with:
+          token: ${{ github.token }}
+          cache: windows
+
+      - name: Bootstrap a jolt client with CMake
+        id: bootstrap
+        run: |
+          nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            && cmake --build build/cmake --target jolt'
+
+      - name: Build the client and the test program for Windows
+        env:
+          JOLT_WINDOWS: 1
+        run: build/cmake/jolt build jolt.cli@windows-amd64-gcc jolt.tests@windows-amd64-gcc
+
+      - name: Offer the client for download
+        uses: actions/upload-artifact@v7
+        with:
+          name: jolt-windows-amd64
+          path: .jolt/out/windows-amd64-gcc/jolt.cli/bin/jolt.exe
+          if-no-files-found: error
+
+      - name: Hand the test program to the Windows runner
+        uses: actions/upload-artifact@v7
+        with:
+          name: jolt-tests-windows-amd64
+          path: .jolt/out/windows-amd64-gcc/jolt.tests/bin/jolt.tests.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save the caches of ccache and Jolt
+        if: always() && steps.bootstrap.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/jolt
+          key: windows-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # The cross-compiled binaries on a real Windows, which has what wine
+  # hasn't: AppContainers, ACLs and job limits, so that the tests that need
+  # the sandbox run.
+  windows-test:
+    name: Test on Windows
+    needs: windows-build
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Fetch the client
+        uses: actions/download-artifact@v8
+        with:
+          name: jolt-windows-amd64
+          path: build/windows
+
+      - name: Fetch the test program
+        uses: actions/download-artifact@v8
+        with:
+          name: jolt-tests-windows-amd64
+          path: build/windows
+
+      - name: Run the client
+        run: build/windows/jolt.exe --help
+
+      - name: Run the unit tests
+        run: python scripts/windows_tests.py build/windows/jolt.tests.exe --report build/test-report
+
+      - name: Keep the test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-windows
+          path: build/test-report
           if-no-files-found: ignore

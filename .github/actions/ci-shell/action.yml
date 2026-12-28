@@ -13,6 +13,9 @@ inputs:
   nix-version:
     description: The Nix to install
     default: 2.33.0
+  cache:
+    description: The name of the caches to restore, before any of the workflow Build's
+    default: build
 
 runs:
   using: composite
@@ -118,5 +121,7 @@ runs:
         path: |
           ~/.cache/ccache
           ~/.cache/jolt
-        key: build-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: build-
+        key: ${{ inputs.cache }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ inputs.cache }}-
+          build-

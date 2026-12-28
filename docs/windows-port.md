@@ -281,6 +281,11 @@ Open questions (requirements):
 
 ## Status
 
+The workflow Build (`.github/workflows/build.yml`) cross-compiles jolt and
+jolt.tests on every push and runs the tests on a Windows Server 2025 runner
+(`scripts/windows_tests.py`), where the tests that need the sandbox run.
+What fails there is on `scripts/windows_known_failures.txt`.
+
 Milestone 3 (2026-12-13): built and tested on Linux only (the suites it
 touches: 313 run, 308 passed, 5 skipped, Windows-only; and DIST, Worker,
 IDENT, ENGINE00x, Nix, Cluster, Remote and Toolchain: 1079 run, 1071
