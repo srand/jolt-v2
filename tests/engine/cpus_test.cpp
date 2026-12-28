@@ -646,11 +646,16 @@ TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
     // A pseudo-terminal's slave is a character device; what is written to
     // it comes out of the master, which this test writes back into it, so
     // that it behaves like a FIFO, as /dev/steve does.
-    auto [master, slave, perr] = gopp::pty::Open();  // the master on the poller
+    auto [master, slave, perr] = gopp::pty::Open();  // the master on the poller, on Linux
     if (perr) GTEST_SKIP() << "no pseudo-terminals";
     std::string dev = slave->Name().str();
     ASSERT_FALSE(gopp::term::MakeRaw(static_cast<int>(slave->Fd())).second);
     ASSERT_EQ(master->Write(gopp::as_bytes("+++++++")).first, 7);
+#if defined(__APPLE__)
+    // There the master isn't on the poller, and has no deadlines: a read
+    // that has nothing returns at once instead.
+    ASSERT_FALSE(gopp::syscall::SetNonblock(static_cast<int>(master->Fd()), true));
+#endif
     std::atomic<bool> stop{false};
     gopp::sync::WaitGroup relay;
     relay.Go([&] {
@@ -658,6 +663,9 @@ TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
             master->SetReadDeadline(gopp::time::Now().Add(gopp::time::Millisecond * 20));
             gopp::byte buf[64];
             auto [n, err] = master->Read(buf);
+#if defined(__APPLE__)
+            if (n <= 0) gopp::time::Sleep(std::chrono::milliseconds(1));
+#endif
             if (n <= 0) continue;
             if (master->Write(std::span<const gopp::byte>(buf, static_cast<std::size_t>(n))).first != n) break;
         }
