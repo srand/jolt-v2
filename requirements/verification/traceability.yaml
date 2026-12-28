@@ -3471,6 +3471,8 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S36_S38_AClientWithAReadOnlyTokenKeepsWhatItRunsInItsLocalCache
       - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_ZIG001_TheClientTakesAZigJobWhenItsZigHasTheChosenIdentity
+      - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S39_RemoteOnlyKeepsTheClientFromTakingClusterJobs
@@ -6031,6 +6033,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/zig_test.cpp#ZigTest.ZIG001
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_ZIG001_TheClientTakesAZigJobWhenItsZigHasTheChosenIdentity
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.ZIG001_S15_InAConfigurationWithAnImageRootTheImagesZigBuildsTheProgram
       - kind: acceptance

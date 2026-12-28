@@ -1105,6 +1105,33 @@ TEST_F(RemoteTest, DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait
     EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
 }
 
+// Rules 10 and 27 for a zig toolchain: the client's zig has the identity
+// the scheduler chose, the only worker's, which has no CPU for the zig.build
+// job, so the job runs on the client.
+TEST_F(RemoteTest, DIST001_ZIG001_TheClientTakesAZigJobWhenItsZigHasTheChosenIdentity) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    const std::string path(gopp::os::Getenv("PATH").view());
+    std::string identity, version;
+    for (const auto& t : jolt::dist::DetectToolchains(path)) {
+        if (t.kind != "zig") continue;
+        auto w = jolt::dist::IdentifyToolchain(t, Join(base, "ident"), path);
+        ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(w)) << std::get<std::string>(w);
+        const auto& id = std::get<jolt::dist::WorkerToolchain>(w);
+        identity.assign(id.identity.begin(), id.identity.end());
+        version = id.version;
+    }
+    if (identity.empty()) GTEST_SKIP() << "no zig on PATH: the Zig rules aren't tested (ZIG-001)";
+    startScheduler();
+    workspace(true, "config linux-amd64-zig {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"zig\"]\n}\n");
+    write(Join(ws, "hello/main.zig"), "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"hello\\n\", .{});\n}\n");
+    write(Join(ws, "hello/jolt.build"), "task hello {\n  use rule.zig.executable { name = \"hello\" }\n}\n");
+    auto& w = worker({.id = "w1", .kind = "zig", .version = version, .cpus = 0, .real_identity = identity, .more = {{"gcc", 'G'}}});
+    auto r = build({"hello@linux-amd64-zig"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(w.Ran().empty());
+    EXPECT_TRUE(contains(printed, "succeeded hello@linux-amd64-zig")) << printed;
+}
+
 // S36 and S38: with a read-only token, what the client ran stays in its
 // local cache, nothing is uploaded, and the count job, which reads the
 // shout job's artifact, runs on the client too.

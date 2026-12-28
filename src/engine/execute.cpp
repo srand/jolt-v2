@@ -1222,6 +1222,9 @@ std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const s
     } else if (which == "rust") {
         auto r = rustToolchain(c, true);
         if (auto* t = std::get_if<ident::RustToolchain>(&r)) return t->identity;
+    } else if (which == "zig") {
+        auto z = zigToolchain(c, true);
+        if (auto* t = std::get_if<ident::ZigToolchain>(&z)) return t->identity;
     } else if (which == "python") {
         auto p = pythonToolchain(c, true);
         if (auto* t = std::get_if<ident::PythonToolchain>(&p)) return t->identity;

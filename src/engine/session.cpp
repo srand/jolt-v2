@@ -3481,7 +3481,7 @@ private:
     // names, as for a local build (DIST-001 rule 27); nothing if it has none.
     std::optional<ident::Digest> ownIdentity(const dist::RemoteToolchainRequest& q) {
         std::string which;
-        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl" || q.kind == "java" || q.kind == "dotnet" || q.kind == "node") which = q.kind;
+        if (q.kind == "go" || q.kind == "rust" || q.kind == "zig" || q.kind == "python" || q.kind == "perl" || q.kind == "java" || q.kind == "dotnet" || q.kind == "node") which = q.kind;
         else if (q.kind == "gcc" || q.kind == "clang" || q.kind == "msvc") which = "cxx";
         else return std::nullopt;
         auto c = config(q.configuration);
