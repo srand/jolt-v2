@@ -269,6 +269,23 @@ TEST(CLI, ENGINE006_S05_TheStatusLineFitsTheTerminal) {
     EXPECT_EQ(jolt::engine::StatusText(s, 80).size(), 80u);
 }
 
+// Rule 14: the longest job's running time, as rule 12 writes times, but in
+// whole seconds under 10 s.
+TEST(CLI, ENGINE006_TheStatusLinesRunningTimeIsWrittenAsJobLinesWriteIt) {
+    auto running = [](double seconds) {
+        jolt::engine::BuildStatus s;
+        s.longest = "a";
+        s.longest_seconds = seconds;
+        std::string t = jolt::engine::StatusText(s, 200);
+        return t.substr(t.find(" | ") + 3);
+    };
+    EXPECT_EQ(running(0.0), "a 0 s");
+    EXPECT_EQ(running(9.9), "a 9 s");
+    EXPECT_EQ(running(59.9), "a 59 s");
+    EXPECT_EQ(running(69.4), "a 1 min 9 s");
+    EXPECT_EQ(running(3725.0), "a 1 h 2 min");
+}
+
 TEST(CLI, ENGINE006_S21_TheTotalTimeIsWrittenInTheLargestUnitsThatFit) {
     using jolt::engine::TotalTimeText;
     using S = std::chrono::duration<double>;

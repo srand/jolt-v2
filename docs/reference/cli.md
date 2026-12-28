@@ -284,6 +284,10 @@ If any job ran, the last line gives the total time:
 `build failed in 42 s: 120 succeeded, 1 failed, 7 cancelled`. A failed
 build first lists each failed job with its error.
 
+This time and the times in job lines are written the same way, rounded
+down: `4.2 s` under 10 seconds, `42 s` under a minute, `1 min 20 s` under
+an hour, and `1 h 2 min` from there.
+
 ### Building one job
 
 A single-job request (`:<output>`) runs that job and the jobs it reads

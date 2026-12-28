@@ -37,6 +37,17 @@ struct Lines {
 
 }  // namespace
 
+// A job's line has its duration in the format of the total time and of the
+// running lines (rule 12), rounded down.
+TEST(ENGINE006, S52_AJobsDurationIsWrittenAsTheTotalTime) {
+    using std::chrono::milliseconds;
+    EXPECT_EQ(JobTime(milliseconds(1250)), "1.2 s");
+    EXPECT_EQ(JobTime(milliseconds(42700)), "42 s");
+    EXPECT_EQ(JobTime(milliseconds(59900)), "59 s");
+    EXPECT_EQ(JobTime(milliseconds(69400)), "1 min 9 s");
+    EXPECT_EQ(JobTime(milliseconds(3725000)), "1 h 2 min");
+}
+
 // Work that did more than check what it kept prints its line at the default
 // level, in the format of a job's line, when it ends; nothing while it runs.
 TEST(ENGINE006, S22_WorkThatDidSomethingPrintsAJobLineAtTheDefaultLevel) {

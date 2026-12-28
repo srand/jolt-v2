@@ -1765,6 +1765,9 @@ requirements:
         ref: tests/cli/console_test.cpp#Console.ENGINE006_WhatIsntATerminalStaysOne
       - kind: unit
         ref: tests/cli/live_test.cpp#Live.ENGINE006
+      # Rule 12 for job lines (S52).
+      - kind: unit
+        ref: tests/engine/client_work_test.cpp#ENGINE006.S52_AJobsDurationIsWrittenAsTheTotalTime
       # Rules 29-31: the window and the running lines (S41, S43, S44, S46,
       # S49, S50), the output filter, and the sandbox handing output over as it is
       # written (S41).

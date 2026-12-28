@@ -71,8 +71,8 @@ private:
     std::map<std::string, JobState> jobs_;
 };
 
-// A build's total time: 4.2 s, 42 s, 1 min 20 s or 1 h 2 min, rounded down
-// (ENGINE-006).
+// A build's total time, or how long a job ran: 4.2 s, 42 s, 1 min 20 s or
+// 1 h 2 min, rounded down (ENGINE-006 rule 12).
 std::string TotalTimeText(std::chrono::duration<double> d);
 
 // Jobs that have written nothing for an interval (ENGINE-006 rule 30).

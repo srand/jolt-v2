@@ -3733,7 +3733,7 @@ private:
         return root;
     }
 
-    static std::string secondsText(double s) { return s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s); }
+    static std::string secondsText(double s) { return TotalTimeText(std::chrono::duration<double>(s)); }
 
     // An executing job on the cluster (DIST-001): its description, sent as
     // soon as it is known, its input tree pushed meanwhile, and its result,
@@ -14092,7 +14092,13 @@ bool MatchesOutputPattern(std::string_view pattern, std::string_view output) {
 
 std::string StatusText(const BuildStatus& s, std::size_t width) {
     std::string t = std::format("{} succeeded, {} cached, {} running, {} waiting, {} failed", s.succeeded, s.cached, s.running, s.waiting, s.failed);
-    if (!s.longest.empty()) t += std::format(" | {} {:.0f} s", s.longest, s.longest_seconds);
+    if (!s.longest.empty()) {
+        // As job lines write it, but in whole seconds under 10 s, so that it
+        // changes once per second (ENGINE-006 rule 14).
+        const std::string running = s.longest_seconds < 10 ? std::format("{} s", static_cast<int>(std::max(0.0, s.longest_seconds)))
+                                                           : TotalTimeText(std::chrono::duration<double>(s.longest_seconds));
+        t += std::format(" | {} {}", s.longest, running);
+    }
     return CutToWidth(t, width);
 }
 

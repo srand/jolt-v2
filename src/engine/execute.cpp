@@ -15,6 +15,7 @@
 #include "cxx/resources.hpp"
 #include "cxx/splitdebug.hpp"
 #include "engine/output_filter.hpp"
+#include "engine/terminal.hpp"
 #include "golang/cacheprog.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
@@ -502,8 +503,7 @@ std::string report(const char* state, const std::string& name, const std::string
 }
 
 std::string seconds(std::chrono::steady_clock::duration d) {
-    double s = std::chrono::duration<double>(d).count();
-    return s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s);
+    return TotalTimeText(d);
 }
 
 // What stops the work a job does itself, without a command: its downloads,

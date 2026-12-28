@@ -4,6 +4,7 @@
 // takes no CPUs of the limit (ENGINE-005).
 #include "cxx/config.hpp"
 #include "engine/execute.hpp"
+#include "engine/terminal.hpp"
 #include "files/paths.hpp"
 
 #include <gopp/io.hpp>
@@ -33,8 +34,7 @@ std::string randomSuffix() {
 
 // ENGINE-006: the job's line.
 std::string report(const char* state, const std::string& name, std::chrono::steady_clock::duration d) {
-    double s = std::chrono::duration<double>(d).count();
-    return std::format("{} {} ({})\n", state, name, s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s));
+    return std::format("{} {} ({})\n", state, name, TotalTimeText(d));
 }
 
 }  // namespace

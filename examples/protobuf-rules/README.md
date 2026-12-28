@@ -194,7 +194,7 @@ succeeded hello.rust@linux-amd64 rust.build hello (11 s)
    Compiling prost v0.14.6
    Compiling hello v0.1.0 (.../examples/protobuf-rules/rust)
     Finished `release` profile [optimized] target(s) in 11.06s
-succeeded hello.rust.grpc@linux-amd64 rust.build hello (82 s)
+succeeded hello.rust.grpc@linux-amd64 rust.build hello (1 min 22 s)
     Finished `release` profile [optimized] target(s) in 1m 22s
 the builtin configuration host uses gcc-gnu for linux/amd64
 build succeeded in 1 min 26 s

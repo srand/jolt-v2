@@ -3,11 +3,12 @@
 #include <format>
 #include <mutex>
 
+#include "engine/terminal.hpp"
+
 namespace jolt::engine {
 
 std::string JobTime(std::chrono::steady_clock::duration d) {
-    double s = std::chrono::duration<double>(d).count();
-    return s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s);
+    return TotalTimeText(d);
 }
 
 Work::~Work() {

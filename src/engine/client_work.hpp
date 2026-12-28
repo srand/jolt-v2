@@ -25,7 +25,8 @@
 
 namespace jolt::engine {
 
-// A duration as job lines write it: 0.4 s, 42 s (ENGINE-006).
+// A duration as job lines write it: 0.4 s, 42 s, 1 min 9 s, as
+// TotalTimeText (ENGINE-006 rule 12).
 std::string JobTime(std::chrono::steady_clock::duration d);
 
 class ClientWork;

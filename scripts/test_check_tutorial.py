@@ -303,7 +303,7 @@ class Follow(Case):
 
 class Output(unittest.TestCase):
     def test_normalize(self):
-        got = check.normalize(["succeeded b (0.4 s)   ", "succeeded a (12 ms)", "at /tmp/x/ws/greet",
+        got = check.normalize(["succeeded b (0.4 s)   ", "succeeded a (1 min 9 s)", "at /tmp/x/ws/greet",
                                "fingerprint 0123456789abcdef0123", "build failed: 3 succeeded, 1 failed, 2 cancelled", ""],
                               "/tmp/x/ws")
         self.assertEqual(got, ["succeeded a (N s)", "succeeded b (N s)", "at <workspace>/greet",

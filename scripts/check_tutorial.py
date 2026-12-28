@@ -60,7 +60,7 @@ FIRST = "Getting started"
 
 CAPTION = re.compile(r"^\*\*`([^`]+)`\*\*(?: \((part|removed)\))?\s*$")
 FENCE = re.compile(r"^(\s*)(```+|~~~+)\s*([A-Za-z0-9_+-]*)\s*$")
-DURATION = re.compile(r"\b\d+(?:\.\d+)? (?:ms|s|min|h)\b")
+DURATION = re.compile(r"\b\d+(?:\.\d+)? (?:ms|s|min|h)\b(?: \d+ (?:s|min)\b)?")
 HASH = re.compile(r"\b[0-9a-f]{12,}\b")
 COUNT = re.compile(r"\b\d+\b")
 JOB_LINE = re.compile(r"^(?:succeeded|failed|cancelled|skipped|cached|running|staging|queued) ")

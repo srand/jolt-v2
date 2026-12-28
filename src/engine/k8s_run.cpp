@@ -3,6 +3,7 @@
 // or a sandbox, as it performs an http job (DOWNLOAD-001 rule 19): no job
 // gets network access, and they take no CPUs of the limit.
 #include "engine/execute.hpp"
+#include "engine/terminal.hpp"
 #include "files/paths.hpp"
 #include "k8s/helm.hpp"
 #include "k8s/k8s.hpp"
@@ -37,8 +38,7 @@ std::string randomSuffix() {
 
 // ENGINE-006: the job's line, then its output if there is any.
 std::string report(const char* state, const std::string& name, std::chrono::steady_clock::duration d, const std::string& output = {}) {
-    double s = std::chrono::duration<double>(d).count();
-    std::string line = std::format("{} {} ({})\n", state, name, s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s));
+    std::string line = std::format("{} {} ({})\n", state, name, TotalTimeText(d));
     if (!output.empty()) line += output.ends_with('\n') ? output : output + "\n";
     return line;
 }
