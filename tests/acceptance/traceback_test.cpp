@@ -233,7 +233,7 @@ protected:
 TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndLinesOnSigquit) {
 #if defined(_WIN32)
     GTEST_SKIP() << "Linux only: a traceback on SIGQUIT (docs/windows-port.md)";
-#else
+#endif
     const std::string prebuilt(gopp::os::Getenv("JOLT_TEST_GOPP").view());
     if (prebuilt.empty()) GTEST_SKIP() << "JOLT_TEST_GOPP isn't set: run the tests with jolt build jolt.verify or python3 -m jolt build test, or set it to a prebuilt go++ (AGENTS.md)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -293,7 +293,7 @@ TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndL
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (!sleeping() && std::chrono::steady_clock::now() < deadline) gopp::time::Sleep(gopp::time::Millisecond);
     ASSERT_TRUE(sleeping()) << ReadFile(stat);
-    ASSERT_FALSE(gopp::syscall::Kill(p->Process->Pid, gopp::syscall::SIGQUIT_));
+    ASSERT_FALSE(p->Process->Signal(gopp::syscall::SIGQUIT_));
     // go++ prints the traceback on standard error.
     auto [stderrText, serr] = gopp::io::ReadAll(*errPipe);
     auto [rest, aerr] = gopp::io::ReadAll(lines);
@@ -303,7 +303,6 @@ TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndL
     EXPECT_NE(traceback.find("SIGQUIT"), std::string::npos) << traceback;
     EXPECT_NE(traceback.find("wait_forever"), std::string::npos) << traceback;
     EXPECT_NE(traceback.find("main.cpp:12"), std::string::npos) << traceback;
-#endif
 }
 
 TEST_F(TracebackTest, CXX018_S02_LineTablesAreSmallerThanFullDebugInformation) {
