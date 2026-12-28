@@ -247,7 +247,8 @@ std::string ViolationsText(const std::vector<Violation>& violations);
 // and TMP; LANG=C.UTF-8, TZ=UTC and PYTHONDONTWRITEBYTECODE=1; USER and
 // LOGNAME (jolt, SANDBOX-002) on Linux and macOS, SystemRoot (the
 // machine's) on Windows. Windows's Run adds NUMBER_OF_PROCESSORS, the
-// number of CPUs the job was given (SANDBOX-002 rule 14).
+// number of CPUs the job was given (SANDBOX-002 rule 14), and
+// LOCALAPPDATA, its temp directory.
 std::vector<std::pair<std::string, std::string>> JobEnvironment(const std::string& path, const std::string& home, const std::string& tmp);
 // The same for Windows (windows) or Linux and macOS, with system_root as
 // Windows's SystemRoot: what JobEnvironment gives on each, testable on any.

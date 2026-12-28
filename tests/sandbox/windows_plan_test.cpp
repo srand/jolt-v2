@@ -139,6 +139,17 @@ TEST(SANDBOX002, WindowsNumberOfProcessorsIsTheNumberOfCpusGiven) {
     EXPECT_EQ(valueOf(win::Environment(s, 16), "NUMBER_OF_PROCESSORS"), "16");
 }
 
+TEST(SANDBOX001, WindowsLocalAppDataIsTheJobsTempDirectory) {
+    // Windows starts no process in an AppContainer without it (rule 9).
+    Spec s;
+    s.env = {{"PATH", "C:\\bin"}, {"LocalAppData", "C:\\Users\\me"}};
+    s.tmp = "C:/j/tmp";
+    auto env = win::Environment(s, 4);
+    EXPECT_EQ(valueOf(env, "LOCALAPPDATA"), "C:\\j\\tmp");
+    EXPECT_EQ(valueOf(env, "LocalAppData"), "<unset>");  // the client's is replaced, whatever its case
+    EXPECT_EQ(win::ContainerTemp(s.tmp, "jolt.1.2.ab"), "C:/j/tmp/Packages/jolt.1.2.ab/AC/Temp");
+}
+
 TEST(SANDBOX002, WindowsCpuAffinityIsTheCpusGiven) {
     EXPECT_EQ(std::get<std::uint64_t>(win::AffinityMask({})), 0u);
     EXPECT_EQ(std::get<std::uint64_t>(win::AffinityMask({0, 2, 63})), (1ULL | 4ULL | (1ULL << 63)));

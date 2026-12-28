@@ -186,7 +186,7 @@ TEST(DIST005, S08_VariablesNixShellPureKeepsOrTheSandboxSetsArentPartOfTheEnviro
     for (const auto& [k, v] : vars) names.push_back(k);
     EXPECT_EQ(names, (std::vector<std::string>{"CMAKE_PREFIX_PATH", "NIX_CFLAGS_COMPILE", "NIX_HARDENING_ENABLE", "PATH", "PKG_CONFIG_PATH", "name"}));
     EXPECT_EQ(EnvValue(vars, "PATH"), cmakePath + "/bin");
-    for (const char* v : {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "USER", "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS"}) {
+    for (const char* v : {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "USER", "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS", "LOCALAPPDATA"}) {
         EXPECT_TRUE(SandboxVariable(v)) << v;
     }
     for (const char* v : {"HOME", "USER", "LOGNAME", "DISPLAY", "TERM", "IN_NIX_SHELL", "NIX_SHELL_PRESERVE_PROMPT", "TZ", "PAGER", "NIX_BUILD_SHELL",

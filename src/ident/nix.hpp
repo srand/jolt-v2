@@ -93,8 +93,8 @@ struct NixEnvironment {
 };
 
 // Whether a variable is one the sandbox sets itself (DSL-016's list: HOME,
-// USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot and
-// NUMBER_OF_PROCESSORS), which a Nix environment doesn't export.
+// USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot,
+// NUMBER_OF_PROCESSORS and LOCALAPPDATA), which a Nix environment doesn't export.
 bool SandboxVariable(std::string_view name);
 
 // Whether a variable is one nix-shell --pure keeps from the environment it

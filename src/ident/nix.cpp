@@ -253,7 +253,7 @@ std::optional<StorePathFile> NixEnvironment::Identify(const std::string& file) c
 
 bool SandboxVariable(std::string_view name) {
     static const std::set<std::string, std::less<>> names = {"HOME", "USERPROFILE", "TMPDIR", "TEMP",       "TMP",
-                                                             "LANG", "TZ",          "USER",   "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS"};
+                                                             "LANG", "TZ",          "USER",   "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS", "LOCALAPPDATA"};
     return names.contains(name);
 }
 

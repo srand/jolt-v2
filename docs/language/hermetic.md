@@ -165,8 +165,8 @@ build:
   own.
 - The list can't name a variable the sandbox sets: `PATH`, `HOME`,
   `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `TZ`,
-  `PYTHONDONTWRITEBYTECODE`, `USER`, `LOGNAME`, `SystemRoot` or
-  `NUMBER_OF_PROCESSORS`. `env = ["PATH"]` is an error naming the
+  `PYTHONDONTWRITEBYTECODE`, `USER`, `LOGNAME`, `SystemRoot`,
+  `NUMBER_OF_PROCESSORS` or `LOCALAPPDATA`. `env = ["PATH"]` is an error naming the
   variable and the line. A variable that the job's image sets in its
   `ENV` gets your value instead.
 - When a dependency also exports a listed variable with `export env`, the

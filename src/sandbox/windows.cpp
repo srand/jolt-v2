@@ -356,6 +356,7 @@ Result Run(const Spec& spec) {
     for (const auto* d : {&spec.tmp, &spec.home}) {
         if (!d->empty()) (void)os::MkdirAll(*d, 0777);
     }
+    if (!spec.tmp.empty()) (void)os::MkdirAll(win::ContainerTemp(spec.tmp, profile.name), 0777);
     Granted granted(profile.sid);
     for (const auto& g : std::get<0>(grants)) {
         if (auto e = granted.Grant(g)) {

@@ -50,8 +50,15 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec);
 
 // The command's environment (SANDBOX-001 rule 9): the Spec's, with
 // NUMBER_OF_PROCESSORS the number of CPUs given (SANDBOX-002 rule 14), or
-// machine_cpus if none were, in place of one it has.
+// machine_cpus if none were, and LOCALAPPDATA the job's temp directory, in
+// place of those it has. CreateProcess fails with ERROR_ENVVAR_NOT_FOUND
+// for an AppContainer whose environment has no LOCALAPPDATA.
 std::vector<std::pair<std::string, std::string>> Environment(const Spec& spec, int machine_cpus);
+
+// The directory that Windows sets TEMP and TMP to in a process of the
+// AppContainer profile whose LOCALAPPDATA is tmp; it sets LOCALAPPDATA to
+// the directory above it. Windows creates neither.
+std::string ContainerTemp(const std::string& tmp, const std::string& profile);
 
 // The CPU affinity mask of the job object for the CPUs given (ENGINE-005);
 // 0 for all of the machine's (none given). Windows's affinity mask holds

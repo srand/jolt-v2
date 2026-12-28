@@ -1137,7 +1137,7 @@ TEST_F(SessionTest, DSL003_S19_ListingAVariableTheSandboxSetsInEnvIsAnError) {
     EXPECT_NE(errors(r).find("\"PATH\""), std::string::npos) << errors(r);
     // So is every other variable the sandbox sets (SANDBOX-001 rule 9).
     for (const char* v : {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "PYTHONDONTWRITEBYTECODE", "USER", "LOGNAME", "SystemRoot",
-                          "NUMBER_OF_PROCESSORS"}) {
+                          "NUMBER_OF_PROCESSORS", "LOCALAPPDATA"}) {
         write("lib/jolt.build", std::format("task lib {{\n  use rule.cxx.library\n  env         = [\"CC\", \"{}\"]\n  cxx.sources = [\"a.c\"]\n}}\n", v));
         r = run({"lib"});
         EXPECT_EQ(r.exit_code, 1) << v;

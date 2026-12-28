@@ -114,13 +114,20 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
 std::vector<std::pair<std::string, std::string>> Environment(const Spec& spec, int machine_cpus) {
     std::vector<std::pair<std::string, std::string>> env;
     for (const auto& kv : spec.env) {
-        if (key(kv.first) == "number_of_processors") continue;
+        if (key(kv.first) == "number_of_processors" || (!spec.tmp.empty() && key(kv.first) == "localappdata")) continue;
         env.push_back(kv);
     }
     const int n = spec.cpus.empty() ? machine_cpus : static_cast<int>(spec.cpus.size());
     env.emplace_back("NUMBER_OF_PROCESSORS", std::to_string(n));
+    if (!spec.tmp.empty()) {
+        std::string dir = spec.tmp;
+        std::replace(dir.begin(), dir.end(), '/', '\\');
+        env.emplace_back("LOCALAPPDATA", std::move(dir));
+    }
     return env;
 }
+
+std::string ContainerTemp(const std::string& tmp, const std::string& profile) { return tmp + "/Packages/" + profile + "/AC/Temp"; }
 
 std::variant<std::uint64_t, std::string> AffinityMask(const std::vector<int>& cpus) {
     std::uint64_t mask = 0;

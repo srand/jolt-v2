@@ -174,7 +174,7 @@ TEST(DSL016, AnExportEnvBlockExportsAssignmentsAndAdditionsInOrder) {
 
 TEST(DSL016, ExportingAVariableTheSandboxSetsIsAnErrorNamingItAndTheLocation) {
     for (const char* name : {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "USER", "LOGNAME", "SystemRoot",
-                             "NUMBER_OF_PROCESSORS"}) {
+                             "NUMBER_OF_PROCESSORS", "LOCALAPPDATA"}) {
         auto e = err(evaluate(std::string("task t {\n  use rule.library\n  export env {\n    ") + name + " = \"x\"\n  }\n}\n"));
         EXPECT_EQ(e.path, "t/jolt.build") << name;
         EXPECT_EQ(e.pos.line, 4) << name;

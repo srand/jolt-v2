@@ -139,7 +139,9 @@ the jobserver as a named semaphore, no devices) is another branch's.
   mount with another `at` fails the job with an error.
 - [x] Environment (SANDBOX-001 rule 9, `sandbox::JobEnvironment`): `PATH`
   (`;`-separated), `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `TZ`,
-  `PYTHONDONTWRITEBYTECODE`, `SystemRoot`, `NUMBER_OF_PROCESSORS`; no
+  `PYTHONDONTWRITEBYTECODE`, `SystemRoot`, `NUMBER_OF_PROCESSORS`,
+  `LOCALAPPDATA` (without which Windows starts no process in an
+  AppContainer, and below which it sets `TEMP` and `TMP`); no
   `HOME`, `USER` or `LOGNAME`. The program is found on the job's `PATH`
   with `PATHEXT`.
 - [x] The network: none, not even a loopback, without capabilities; with

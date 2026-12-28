@@ -541,9 +541,11 @@ A job object is a group of processes that Windows manages as one.
   rule grants `caps.network`, which gives it the internetClient,
   internetClientServer and privateNetworkClientServer capabilities.
 - **Environment.** Its environment has `USERPROFILE` (its home directory),
-  `TEMP`, `TMP`, `TMPDIR`, `SystemRoot` and `NUMBER_OF_PROCESSORS`, the
-  number of CPUs it was given, which are also its job object's CPU
-  affinity.
+  `TEMP`, `TMP`, `TMPDIR`, `SystemRoot`, `LOCALAPPDATA` and
+  `NUMBER_OF_PROCESSORS`, the number of CPUs it was given, which are also
+  its job object's CPU affinity. `TMPDIR` is its private temp directory.
+  Windows sets `LOCALAPPDATA`, `TEMP` and `TMP` to directories below that
+  one, which belong to the job's AppContainer.
 - **Ending.** At its time limit its process group gets `CTRL_BREAK_EVENT`,
   and its job object is terminated 10 s later. When its command ends, the
   job object ends every process still running.

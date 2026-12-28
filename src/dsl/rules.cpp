@@ -1250,7 +1250,7 @@ private:
                     // The sandbox sets these itself (DSL-003, SANDBOX-001 rule 9).
                     static const std::set<std::string> sandboxSets = {"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ",
                                                                       "PYTHONDONTWRITEBYTECODE", "USER", "LOGNAME", "SystemRoot",
-                                                                      "NUMBER_OF_PROCESSORS"};
+                                                                      "NUMBER_OF_PROCESSORS", "LOCALAPPDATA"};
                     if (sandboxSets.contains(item.Plain())) {
                         fail(file_, s.pos,
                              std::format("env names \"{}\", which the sandbox sets in every job; env lists variables of the client's environment "
@@ -1443,7 +1443,7 @@ private:
     // where the task's outputs are staged, a placeholder until a job runs.
     void envBlock(const Stmt& s, const Scope& scope) {
         static const std::set<std::string> sandboxSets = {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ",
-                                                          "USER", "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS"};
+                                                          "USER", "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS", "LOCALAPPDATA"};
         Scope inner(&scope);
         inner.Set("root", Value::Placeholder("root"));
         for (const auto& st : s.body->stmts) {
