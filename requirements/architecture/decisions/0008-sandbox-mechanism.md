@@ -169,6 +169,12 @@ fails with an error naming the missing facility and how to enable it.
   among processes), so that concurrent jobs keep each other's entries.
   (Amended 2026-12-13: workspace inputs were to be copied, never re-ACLed;
   copies would move them off their real paths.)
+  (Amended 2026-12-28: the right to enter, and to see that the directory is
+  there, also on the directories above all of these within the workspace,
+  the cache and the user's home. On Linux a job sees them too. gcc drops
+  an include directory that it can't see, though it may read its headers.
+  A job still can't list them. This entry is set through a handle, on the
+  directory alone, without a walk of the tree below it.)
 - Dependency artifacts and tools' files are copied per job, not
   hard-linked, as a hard link shares the cache file's ACL (SANDBOX-001
   rule 17); block cloning is to be used where the volume supports it.
