@@ -7,6 +7,7 @@
 #include "download/credentials.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "sandbox/handler_gate.hpp"
 #include "sandbox/helper.hpp"
 #include "sec/testcert.hpp"
 
@@ -91,6 +92,7 @@ protected:
     std::string base, ws, cache, srv, work;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
+    jolt::testing::HandlerGate gate;
     gopp::sync::Mutex mu;
     std::vector<std::string> requests;  // the paths the server was asked for
     std::string superRev, c4Rev, c4Later;
@@ -129,7 +131,9 @@ protected:
                         gopp::string("HOME=" + Join(base, "home"))};
         backend->InheritEnv = {gopp::string("PATH")};
         backend->AllowChunked = true;
-        server = gopp::httptest::NewUnstartedServer(gopp::make_ptr<gopp::http::HandlerFunc>([this, backend](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+        server = gopp::httptest::NewUnstartedServer(gopp::make_ptr<gopp::http::HandlerFunc>([this, backend, gate = gate](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+            auto inside = gate.Enter();
+            if (!inside) return;
             std::string path = r.URL.Path.str();
             {
                 std::lock_guard lock(mu);
@@ -185,6 +189,7 @@ protected:
     void TearDown() override {
         stall.store(false);
         if (server) server->Close();
+        gate.Close();
         if (!base.empty()) RemoveAll(base);
     }
 

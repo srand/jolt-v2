@@ -3,6 +3,7 @@
 #include "download/download.hpp"
 #include "files/paths.hpp"
 #include "download/compressed.hpp"
+#include "sandbox/handler_gate.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/archive/tar.hpp>
@@ -173,17 +174,18 @@ std::optional<download::FieldError> errorOf(const cxx::FieldValues& f) {
 class HttpPrimitiveTest : public ::testing::Test {
 protected:
     gopp::ptr<gopp::httptest::Server> server;
+    jolt::testing::HandlerGate gate;
     std::function<void(gopp::http::ResponseWriter&, gopp::http::Request&)> handler;
     std::atomic<int> requests{0};
     std::string dir;
     download::Options options;
 
     void SetUp() override {
-        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this, gate = gate](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+            auto inside = gate.Enter();
+            if (!inside) return;
             ++requests;
-            // A copy, which a handler that outlives the test runs on.
-            auto h = handler;
-            h(w, r);
+            handler(w, r);
         }));
         options.transport = server->Client().Transport;
         options.waits = {std::chrono::milliseconds(10), std::chrono::milliseconds(10), std::chrono::milliseconds(10)};
@@ -197,6 +199,7 @@ protected:
     }
     void TearDown() override {
         server->Close();
+        gate.Close();
         (void)gos::RemoveAll(dir);
     }
     std::string url(const std::string& path) const { return server->URL.str() + path; }
