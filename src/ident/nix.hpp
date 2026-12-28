@@ -124,7 +124,9 @@ Digest NixEnvironmentIdentity(const NixEnvironment& e);
 
 // Why a program failed, from its wait status (-1 if it couldn't be
 // started) and its output: "exited with status 1: <first line of output>",
-// "was killed by signal 9", and so on (DIST-005).
+// "was killed by signal 9", and so on (DIST-005). Nix prints an evaluation
+// error as a line "error:", a trace and "error: <reason>": then the last
+// such reason is the line given.
 std::string ExitReason(int wait_status, std::string_view output);
 
 // A store closure: its store paths (/nix/store/<hash>-<name>), sorted, and

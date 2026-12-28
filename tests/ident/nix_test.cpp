@@ -280,6 +280,35 @@ TEST(DIST005, S13_AFailingNixStoreGivesItsExitStatusAndFirstLineOfOutput) {
     EXPECT_EQ(ExitReason(-1, ""), "couldn't be started");
 }
 
+TEST(DIST005, Rule3_AnEvaluationErrorGivesTheReasonBelowNixsTrace) {
+    // As nix-instantiate prints a missing file.
+    EXPECT_EQ(ExitReason(1 << 8,
+                         "error:\n"
+                         "       … while calling the 'import' builtin\n"
+                         "         at /ws/shell.nix:1:7:\n"
+                         "            1| { x = import ./missing.nix; }.x\n"
+                         "             |       ^\n"
+                         "\n"
+                         "       error: path '/ws/missing.nix' does not exist\n"),
+              "exited with status 1: error: path '/ws/missing.nix' does not exist");
+    // A download that fails: a line of progress first, warnings, and an
+    // error within the error, whose reason is the last.
+    EXPECT_EQ(ExitReason(1 << 8,
+                         "unpacking 'https://h/x.tar.gz' into the Git cache...\n"
+                         "warning: error: unable to download 'https://h/x.tar.gz'; retrying in 349 ms\n"
+                         "error:\n"
+                         "       … while calling the 'fetchTarball' builtin\n"
+                         "\n"
+                         "       error: Failed to open archive (Source threw exception: error:\n"
+                         "              … during download of 'https://h/x.tar.gz'\n"
+                         "\n"
+                         "              error: unable to download 'https://h/x.tar.gz': Could not connect to server)\n"),
+              "exited with status 1: error: unable to download 'https://h/x.tar.gz': Could not connect to server)");
+    // Without a reason below it, the first line stays.
+    EXPECT_EQ(ExitReason(1 << 8, "error:\n       … while evaluating\n"), "exited with status 1: error:");
+    EXPECT_EQ(ExitReason(1 << 8, "warning: x\nerror:\n"), "exited with status 1: warning: x");
+}
+
 TEST(DIST005, S13_ANixStoreThatFailsIsAnErrorNamingItsExitStatusAndOutput) {
     // A nix-store that fails: the test program, which as "nix-store" prints
     // two lines to stderr and exits with 3 (tests/sandbox/helper.hpp).

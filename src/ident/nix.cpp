@@ -158,22 +158,23 @@ std::variant<std::vector<std::string>, std::string> requisites(const std::string
 
 std::string ExitReason(int wait_status, std::string_view output) {
     if (wait_status == -1) return "couldn't be started";
-    std::string first;
+    std::string said;     // the first line, or the reason below a trace
+    bool traced = false;  // a line "error:" was seen
     for (std::size_t k = 0; k < output.size();) {
         std::size_t nl = output.find('\n', k);
         std::string_view line = output.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k);
         k = nl == std::string_view::npos ? output.size() : nl + 1;
         auto a = line.find_first_not_of(" \t\r");
         if (a == std::string_view::npos) continue;
-        auto b = line.find_last_not_of(" \t\r");
-        first = std::string(line.substr(a, b - a + 1));
-        break;
+        line = line.substr(a, line.find_last_not_of(" \t\r") - a + 1);
+        if (said.empty() || (traced && line.starts_with("error: "))) said = std::string(line);
+        if (line == "error:") traced = true;
     }
     const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(wait_status));
     std::string how = ws.Exited()     ? std::format("exited with status {}", ws.ExitStatus())
                       : ws.Signaled() ? std::format("was killed by signal {}", ws.Signal().value)
                                       : std::string("failed");
-    return first.empty() ? how + " without output" : how + ": " + first;
+    return said.empty() ? how + " without output" : how + ": " + said;
 }
 
 EnvVars ProcessEnvironment() {
