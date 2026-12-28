@@ -206,9 +206,11 @@ jobs:
       # The runner's helm on PATH is Chocolatey's launcher, which runs the
       # program from a directory that a job's sandbox doesn't show it.
       - name: Put helm itself on PATH
+        shell: pwsh
         run: |
-          $helm = Get-ChildItem C:\ProgramData\chocolatey\lib\kubernetes-helm -Recurse -Filter helm.exe | Select-Object -First 1
-          if (-not $helm) { throw "no helm.exe below Chocolatey's kubernetes-helm" }
+          $helm = Get-ChildItem C:\ProgramData\chocolatey\lib -Recurse -Filter helm.exe | Select-Object -First 1
+          if (-not $helm) { throw "no helm.exe below Chocolatey's packages" }
+          $helm.DirectoryName
           $helm.DirectoryName >> $env:GITHUB_PATH
 
       - name: Run the unit tests
