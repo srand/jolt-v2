@@ -2,17 +2,12 @@
 
 #include "cache/shared_store.hpp"
 
-#include "dsl/eval.hpp"
-#include "dsl/parser.hpp"
+#include "dsl/config_file.hpp"
 
-#include <gopp/errors.hpp>
-#include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
-#include <gopp/syscall.hpp>
 
 #include <charconv>
 #include <format>
-#include <system_error>
 
 namespace jolt::cache {
 
@@ -20,31 +15,14 @@ namespace {
 
 constexpr std::string_view Settings = "listen, storage, certificate, key, token_store, size_limit and min_free";
 
-struct Fail {
-    dsl::Error err;
-};
-
-class Loader {
+class Loader : dsl::ConfigFile {
 public:
-    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    using ConfigFile::ConfigFile;
 
     ServerConfig Load() {
-        const dsl::Stmt* block = nullptr;
-        for (const auto& s : f_.stmts) {
-            if (s.kind == dsl::Stmt::Kind::block && s.keyword == "cache" && !s.label) {
-                if (block) fail(s.pos, std::format("there is more than one cache block; the first is on line {}", block->pos.line));
-                block = &s;
-            } else {
-                fail(s.pos, "the file holds one cache { ... } block");
-            }
-        }
-        if (!block) fail(dsl::Pos{1, 1}, "the file has no cache { ... } block");
         ServerConfig c;
-        for (const auto& s : block->body->stmts) {
-            if (s.kind != dsl::Stmt::Kind::assign || s.target.size() != 1 || s.op != "=") {
-                fail(s.pos, std::format("the cache block holds only settings: {}", Settings));
-            }
-            const std::string& key = s.target[0];
+        for (const auto& s : block("cache").body->stmts) {
+            const std::string& key = setting(s, "cache", Settings);
             if (key == "listen") {
                 c.listen = string(s);
             } else if (key == "storage") {
@@ -65,36 +43,10 @@ public:
                 if (v.i < 0) fail(s.value->pos, "min_free can't be negative");
                 c.min_free = static_cast<std::uint64_t>(v.i);
             } else {
-                fail(s.pos, std::format("unknown setting \"{}\"; the cache block holds {}", key, Settings));
+                unknown(s, "cache", Settings);
             }
         }
         return c;
-    }
-
-private:
-    const dsl::File& f_;
-    std::string dir_;
-    dsl::EvalContext ctx_;
-
-    [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
-
-    dsl::Value eval(const dsl::Expr& e, const dsl::ValueType& t) const {
-        auto r = dsl::Evaluate(e, dsl::Scope(), ctx_, t);
-        if (auto* err = std::get_if<dsl::EvalError>(&r)) throw Fail{*err};
-        return std::get<dsl::Value>(r);
-    }
-
-    std::string string(const dsl::Stmt& s) const {
-        dsl::Value v = eval(*s.value, dsl::ValueType::Of(dsl::ValueType::Kind::string));
-        if (!v.IsPlainString()) fail(s.value->pos, std::format("{} can't contain placeholders", s.target[0]));
-        std::string out = v.Plain();
-        if (out.empty()) fail(s.value->pos, std::format("{} can't be empty", s.target[0]));
-        return out;
-    }
-
-    std::string path(const dsl::Stmt& s) const {
-        std::string p = string(s);
-        return gopp::filepath::IsAbs(p) ? p : gopp::filepath::Join(dir_, p).str();
     }
 };
 
@@ -103,20 +55,7 @@ private:
 std::string ServerConfig::TokenStore() const { return token_store ? *token_store : gopp::filepath::Join(storage, "token-store").str(); }
 
 std::variant<ServerConfig, std::string> LoadServerConfig(const std::string& file) {
-    auto [data, err] = gopp::os::ReadFile(file);
-    if (err) {
-        const auto* e = gopp::errors::As<gopp::syscall::Errno>(err);
-        return std::format("can't read the configuration file {}: {}", file, e ? std::generic_category().message(e->Code) : std::string(err->Error().view()));
-    }
-    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
-    auto parsed = dsl::Parse(src);
-    if (parsed.error) return parsed.error->String();
-    try {
-        auto [abs, aerr] = gopp::filepath::Abs(file);
-        return Loader(*parsed.file, gopp::filepath::Dir(abs).str()).Load();
-    } catch (const Fail& f) {
-        return f.err.String();
-    }
+    return dsl::LoadConfigFile<Loader>(file);
 }
 
 std::optional<std::string> CheckServerConfig(const ServerConfig& c, const std::string& file) {

@@ -1,15 +1,11 @@
 #include "engine/client_config.hpp"
+#include "dsl/config_file.hpp"
 #include "files/paths.hpp"
 
-#include "dsl/eval.hpp"
 #include "download/credentials.hpp"
-#include "dsl/parser.hpp"
 #include "sec/client.hpp"
 
-#include <gopp/errors.hpp>
 #include <gopp/os.hpp>
-#include <gopp/path/filepath.hpp>
-#include <gopp/syscall.hpp>
 
 #include <cstring>
 #include <format>
@@ -23,18 +19,8 @@ std::string DefaultClientConfig() { return filepath::Join(filepath::Dir(sec::Tok
 
 namespace {
 
-// The C library's text for the error's errno, as strerror writes it.
-std::string errnoText(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
-    return err ? std::string(err.Error().view()) : std::string();
-}
-
 constexpr std::string_view Settings =
     "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration>, email { ... }, maven { repository = \"https://...\" }, nuget { source = \"https://...\" } and credentials { ... }";
-
-struct Fail {
-    dsl::Error err;
-};
 
 // What a statement is, for an error naming it: never its value, which may
 // be a token pasted where it doesn't belong (SEC-001).
@@ -60,9 +46,9 @@ std::string statementName(const dsl::Stmt& s) {
     return "?";
 }
 
-class Loader {
+class Loader : dsl::ConfigFile {
 public:
-    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    using ConfigFile::ConfigFile;
 
     ClientConfig Load() {
         ClientConfig c;
@@ -130,12 +116,6 @@ public:
     }
 
 private:
-    const dsl::File& f_;
-    std::string dir_;
-    dsl::EvalContext ctx_;
-
-    [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
-
     std::string text(const dsl::Expr& e, const std::string& what) const {
         auto r = dsl::Evaluate(e, dsl::Scope(), ctx_, dsl::ValueType::Of(dsl::ValueType::Kind::string));
         if (auto* err = std::get_if<dsl::EvalError>(&r)) throw Fail{*err};
@@ -193,18 +173,7 @@ private:
 
 std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file) {
     if (auto [fi, serr] = os::Stat(file); serr) return ClientConfig{};
-    auto [data, rerr] = os::ReadFile(file);
-    if (rerr) return std::format("can't read {}: {}", file, errnoText(rerr));
-    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
-    auto parsed = dsl::Parse(src);
-    if (parsed.error) return parsed.error->String();
-    auto [abs, aerr] = filepath::Abs(file);
-    if (aerr) return std::format("can't read {}: {}", file, errnoText(aerr));
-    try {
-        return Loader(*parsed.file, filepath::Dir(abs).str()).Load();
-    } catch (const Fail& f) {
-        return f.err.String();
-    }
+    return dsl::LoadConfigFile<Loader>(file, "");
 }
 
 }  // namespace jolt::engine

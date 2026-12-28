@@ -1,12 +1,8 @@
 #include "dist/server_config.hpp"
 
-#include "dsl/eval.hpp"
-#include "dsl/parser.hpp"
+#include "dsl/config_file.hpp"
 
-#include <gopp/errors.hpp>
-#include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
-#include <gopp/syscall.hpp>
 
 #include <charconv>
 #include <climits>
@@ -15,46 +11,19 @@
 
 namespace jolt::dist {
 
-namespace os = gopp::os;
-namespace filepath = gopp::filepath;
-
 namespace {
-
-// The C library's text of the error's errno, as strerror(3) words it; the
-// error's own text if it has none.
-std::string errnoText(const gopp::error& e) {
-    if (auto* en = gopp::errors::As<gopp::syscall::Errno>(e)) return std::strerror(en->Code);
-    return e.Error().str();
-}
 
 constexpr std::string_view Settings =
     "listen, certificate, key, token_store, retention, worker_timeout, no_worker_wait, max_returns and heartbeat";
 
-struct Fail {
-    dsl::Error err;
-};
-
-class Loader {
+class Loader : dsl::ConfigFile {
 public:
-    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    using ConfigFile::ConfigFile;
 
     SchedulerFileConfig Load() {
-        const dsl::Stmt* block = nullptr;
-        for (const auto& s : f_.stmts) {
-            if (s.kind == dsl::Stmt::Kind::block && s.keyword == "scheduler" && !s.label) {
-                if (block) fail(s.pos, std::format("there is more than one scheduler block; the first is on line {}", block->pos.line));
-                block = &s;
-            } else {
-                fail(s.pos, "the file holds one scheduler { ... } block");
-            }
-        }
-        if (!block) fail(dsl::Pos{1, 1}, "the file has no scheduler { ... } block");
         SchedulerFileConfig c;
-        for (const auto& s : block->body->stmts) {
-            if (s.kind != dsl::Stmt::Kind::assign || s.target.size() != 1 || s.op != "=") {
-                fail(s.pos, std::format("the scheduler block holds only settings: {}", Settings));
-            }
-            const std::string& key = s.target[0];
+        for (const auto& s : block("scheduler").body->stmts) {
+            const std::string& key = setting(s, "scheduler", Settings);
             if (key == "listen") {
                 c.listen = string(s);
             } else if (key == "certificate") {
@@ -76,58 +45,17 @@ public:
                 if (v.i < 0 || v.i > INT_MAX) fail(s.value->pos, "max_returns must be 0 or more");
                 c.cluster.max_returns = static_cast<int>(v.i);
             } else {
-                fail(s.pos, std::format("unknown setting \"{}\"; the scheduler block holds {}", key, Settings));
+                unknown(s, "scheduler", Settings);
             }
         }
         return c;
-    }
-
-private:
-    const dsl::File& f_;
-    std::string dir_;
-    dsl::EvalContext ctx_;
-
-    [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
-
-    dsl::Value eval(const dsl::Expr& e, const dsl::ValueType& t) const {
-        auto r = dsl::Evaluate(e, dsl::Scope(), ctx_, t);
-        if (auto* err = std::get_if<dsl::EvalError>(&r)) throw Fail{*err};
-        return std::get<dsl::Value>(r);
-    }
-
-    std::string string(const dsl::Stmt& s) const {
-        dsl::Value v = eval(*s.value, dsl::ValueType::Of(dsl::ValueType::Kind::string));
-        if (!v.IsPlainString()) fail(s.value->pos, std::format("{} can't contain placeholders", s.target[0]));
-        std::string out = v.Plain();
-        if (out.empty()) fail(s.value->pos, std::format("{} can't be empty", s.target[0]));
-        return out;
-    }
-
-    std::string path(const dsl::Stmt& s) const {
-        std::string p = string(s);
-        return filepath::IsAbs(p) ? p : filepath::Join(dir_, p).str();
-    }
-
-    Clock::duration duration(const dsl::Stmt& s) const {
-        dsl::Value v = eval(*s.value, dsl::ValueType::Of(dsl::ValueType::Kind::duration));
-        if (v.i <= 0) fail(s.value->pos, std::format("{} must be more than 0 s", s.target[0]));
-        return std::chrono::seconds(v.i);
     }
 };
 
 }  // namespace
 
 std::variant<SchedulerFileConfig, std::string> LoadSchedulerConfig(const std::string& file) {
-    auto [data, rerr] = os::ReadFile(file);
-    if (rerr) return std::format("can't read the configuration file {}: {}", file, errnoText(rerr));
-    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
-    auto parsed = dsl::Parse(src);
-    if (parsed.error) return parsed.error->String();
-    try {
-        return Loader(*parsed.file, filepath::Dir(filepath::Abs(file).first).str()).Load();
-    } catch (const Fail& f) {
-        return f.err.String();
-    }
+    return dsl::LoadConfigFile<Loader>(file);
 }
 
 std::optional<std::string> CheckSchedulerConfig(const SchedulerFileConfig& c, const std::string& file) {

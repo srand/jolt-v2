@@ -1,21 +1,18 @@
 #include "engine/machine.hpp"
+#include "dsl/config_file.hpp"
 #include "files/paths.hpp"
 
-#include "dsl/eval.hpp"
-#include "dsl/parser.hpp"
 #include "files/acl.hpp"
 #include "ident/hash.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include "files/sys.hpp"
+#include "util/errors.hpp"
 
-#include <gopp/errors.hpp>
 #include <gopp/os.hpp>
-#include <gopp/path/filepath.hpp>
 #if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
 #endif
-#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <algorithm>
@@ -43,12 +40,6 @@ std::string DefaultMachineFile() {
 
 namespace {
 
-// The C library's text for the error's errno, as strerror writes it.
-std::string errnoText(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
-    return err ? std::string(err.Error().view()) : std::string();
-}
-
 // name below dir, as dir / name of a path writes it: without cleaning.
 std::string below(const std::string& dir, const std::string& name) {
     if (dir.empty() || dir.ends_with('/')) return dir + name;
@@ -57,35 +48,20 @@ std::string below(const std::string& dir, const std::string& name) {
 
 constexpr std::string_view Settings = "cpus, devices { <name> = \"<path>\" } and secrets_dir";
 
-struct Fail {
-    dsl::Error err;
-};
-
-class Loader {
+class Loader : dsl::ConfigFile {
 public:
-    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    using ConfigFile::ConfigFile;
 
     MachineFile Load() {
-        const dsl::Stmt* block = nullptr;
-        for (const auto& s : f_.stmts) {
-            if (s.kind == dsl::Stmt::Kind::block && s.keyword == "machine" && !s.label) {
-                if (block) fail(s.pos, std::format("there is more than one machine block; the first is on line {}", block->pos.line));
-                block = &s;
-            } else {
-                fail(s.pos, "the file holds one machine { ... } block");
-            }
-        }
         MachineFile m;
+        const dsl::Stmt* block = findBlock("machine");
         if (!block) return m;
         for (const auto& s : block->body->stmts) {
             if (s.kind == dsl::Stmt::Kind::block && s.keyword == "devices" && !s.label) {
                 devices(s, m);
                 continue;
             }
-            if (s.kind != dsl::Stmt::Kind::assign || s.target.size() != 1 || s.op != "=") {
-                fail(s.pos, std::format("the machine block holds only settings: {}", Settings));
-            }
-            const std::string& key = s.target[0];
+            const std::string& key = setting(s, "machine", Settings);
             if (key == "cpus") {
                 // An integer of at least 1 (SANDBOX-006, ENGINE-005).
                 dsl::Value v = eval(*s.value);
@@ -96,25 +72,13 @@ public:
             } else if (key == "secrets_dir") {
                 m.secrets_dir = path(s);
             } else {
-                fail(s.pos, std::format("unknown setting \"{}\"; the machine block holds {}", key, Settings));
+                unknown(s, "machine", Settings);
             }
         }
         return m;
     }
 
 private:
-    const dsl::File& f_;
-    std::string dir_;
-    dsl::EvalContext ctx_;
-
-    [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
-
-    dsl::Value eval(const dsl::Expr& e, const std::optional<dsl::ValueType>& t = std::nullopt) const {
-        auto r = dsl::Evaluate(e, dsl::Scope(), ctx_, t);
-        if (auto* err = std::get_if<dsl::EvalError>(&r)) throw Fail{*err};
-        return std::get<dsl::Value>(r);
-    }
-
     std::string path(const dsl::Stmt& s) const {
         dsl::Value v = eval(*s.value, dsl::ValueType::Of(dsl::ValueType::Kind::string));
         if (!v.IsPlainString() || v.Plain().empty()) fail(s.value->pos, std::format("{} must be a path", s.target[0]));
@@ -220,18 +184,7 @@ bool secretName(const std::string& n) {
 
 std::variant<MachineFile, std::string> LoadMachineFile(const std::string& file) {
     if (auto [fi, serr] = os::Stat(file); serr) return MachineFile{};
-    auto [data, rerr] = os::ReadFile(file);
-    if (rerr) return std::format("can't read the machine file {}: {}", file, errnoText(rerr));
-    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
-    auto parsed = dsl::Parse(src);
-    if (parsed.error) return parsed.error->String();
-    auto [abs, aerr] = filepath::Abs(file);
-    if (aerr) return std::format("can't read the machine file {}: {}", file, errnoText(aerr));
-    try {
-        return Loader(*parsed.file, filepath::Dir(abs).str()).Load();
-    } catch (const Fail& f) {
-        return f.err.String();
-    }
+    return dsl::LoadConfigFile<Loader>(file, "the machine file ");
 }
 
 std::string DefaultDeviceLocksDir() {
@@ -277,7 +230,7 @@ SecretValue LookUpSecret(const Machine& m, const std::string& name) {
             }
             auto [data, rerr] = os::ReadFile(file);
             if (rerr) {
-                out.error = std::format("{}: can't read the secret {}: {}", file, name, errnoText(rerr));
+                out.error = std::format("{}: can't read the secret {}: {}", file, name, util::ErrnoText(rerr));
                 return out;
             }
             out.value = std::string(gopp::asStringView(data));
@@ -388,7 +341,7 @@ std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(con
     std::string real = weaklyCanonical(path);
     std::string file = below(dir, ident::Hex(ident::HashBytes(real)).substr(0, 32) + ".lock");
     auto [f, err] = os::OpenFile(file, os::O_RDWR_ | os::O_CREATE_, 0666);
-    if (err) return std::format("can't open the lock of the device {}: {}: {}", path, file, errnoText(err));
+    if (err) return std::format("can't open the lock of the device {}: {}: {}", path, file, util::ErrnoText(err));
     f->Chmod(0666);
     if (files::Flock(*f, files::LOCK_EX | files::LOCK_NB)) {
         f->Close();

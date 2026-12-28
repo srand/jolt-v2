@@ -1970,6 +1970,8 @@ requirements:
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - src/cli/worker.cpp
+      - src/dsl/config_file.hpp
+      - src/dsl/config_file.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/machine_caps_test.cpp#MachineCapsTest.SANDBOX006
@@ -3643,6 +3645,8 @@ requirements:
       - src/engine/machine.cpp
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
+      - src/dsl/config_file.hpp
+      - src/dsl/config_file.cpp
     evidence:
       # Rule 1's default file on Linux and Windows, rule 5's detection on
       # Windows (no gcc pairs; go.exe on a ;-separated PATH), and rule 11's
@@ -4774,6 +4778,8 @@ requirements:
       - src/cli/inspect.cpp
     # Rules 2 and 6 (S06-S08): running_interval, read by client_config.cpp and
     # used by session.cpp for the running lines of ENGINE-006 rule 30.
+      - src/dsl/config_file.hpp
+      - src/dsl/config_file.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/output_test.cpp#OutputTest.DSL026_S06_ClientConfSetsTheRunningInterval
