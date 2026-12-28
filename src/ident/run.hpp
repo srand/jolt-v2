@@ -12,6 +12,16 @@
 
 namespace jolt::ident {
 
+// The null device as gcc and clang take it, for the input and the output of
+// one command: gcc refuses an input that is also the output, except its own
+// name for the null device, which is "nul" on Windows, not os.DevNull's
+// "NUL".
+#if defined(_WIN32)
+inline constexpr const char* CompilerNull = "nul";
+#else
+inline constexpr const char* CompilerNull = "/dev/null";
+#endif
+
 struct OutputOptions {
     std::string dir;            // its working directory; this process's if empty
     std::vector<std::pair<std::string, std::string>> env;  // set in addition to this process's environment

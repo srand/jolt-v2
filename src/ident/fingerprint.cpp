@@ -489,7 +489,7 @@ void CountToolchainDiscovery() { ++discoveries; }
 
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& driver, const EnvOverlay* env,
                                                               const std::string& cc_driver, gopp::ptr<gopp::context::Context> ctx) {
-    const std::string null(os::DevNull);
+    const std::string null(CompilerNull);
     // The driver runs with env's variables, and programs are found on its
     // PATH, if it is given (CXX-005, DIST-005).
     OutputOptions with;

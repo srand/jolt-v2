@@ -6834,7 +6834,7 @@ std::variant<Executor::TaskToolchainReport, std::string> Executor::taskToolchain
     for (const bool c : {false, true}) {
         const std::string& driver = c ? t.spec.cc : t.spec.cxx;
         sandbox::Spec q = spec;
-        q.argv = {inJob(driver), "-E", "-v", "-x", c ? "c" : "c++", std::string(os::DevNull), "-o", std::string(os::DevNull)};
+        q.argv = {inJob(driver), "-E", "-v", "-x", c ? "c" : "c++", ident::CompilerNull, "-o", ident::CompilerNull};
         q.env = env;
         q.cwd = inJob(slash(stage, "tmp"));
         q.scratch = slash(slash(stage, "scratch"), c ? "report-c" : "report-c++");
