@@ -1,0 +1,144 @@
+# Releases Jolt's client as static binaries for Linux and Windows (x86-64):
+# builds jolt.cli for linux-amd64-gcc and, cross-compiled, for
+# windows-amd64-gcc (docs/windows-port.md), and publishes them as a GitHub
+# release of the commit, tagged v<version>:
+#
+#   jolt-<version>-linux-amd64.tar.gz    jolt
+#   jolt-<version>-windows-amd64.zip     jolt.exe
+#   SHA256SUMS
+#
+# A version is <year>.<month>.<patch>, 2026.12.0: the year and month of the
+# release (UTC), and a patch that counts the month's releases from 0. Without
+# a version the workflow takes the month's next. The month has no leading
+# zero, so that a version is also a semantic version, as the image's and
+# the chart's must be (DIST-009, DIST-010).
+#
+# The binaries are built as the workflow Build builds them, with the Nix
+# shell of ci/shell and from the caches Build saved: run it on a commit that
+# Build has passed.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (default: <year>.<month>.<patch>, the month's next patch)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Choose the version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          version=$REQUESTED
+          if [ -z "$version" ]; then
+            month=$(date -u +%Y.%-m)
+            last=$(git ls-remote --tags --refs origin "refs/tags/v$month.*" \
+              | sed -n "s|.*refs/tags/v$month\.\([0-9][0-9]*\)\$|\1|p" | sort -n | tail -n 1)
+            version=$month.$(( ${last:--1} + 1 ))
+          fi
+          if ! [[ $version =~ ^[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::\"$version\" isn't a version: <year>.<month>.<patch>, as in 2026.12.0"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags --refs origin "refs/tags/v$version")" ]; then
+            echo "::error::v$version is released already"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing Jolt $version"
+
+      - name: Prepare the Nix shell
+        uses: ./.github/actions/ci-shell
+        with:
+          token: ${{ github.token }}
+
+      - name: Bootstrap a jolt client with CMake
+        run: |
+          nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            && cmake --build build/cmake --target jolt'
+
+      # Each build leaves .jolt/out with its own results only: the binaries
+      # are copied out as they are built.
+      - name: Build the client for Linux
+        run: |
+          build/cmake/jolt build jolt.cli
+          mkdir -p build/release
+          cp .jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt build/release/jolt
+
+      # JOLT_WINDOWS=1: the Nix shell with the MinGW-w64 GCC, which only the
+      # Windows build takes.
+      - name: Build the client for Windows
+        env:
+          JOLT_WINDOWS: 1
+        run: |
+          build/cmake/jolt build jolt.cli@windows-amd64-gcc
+          cp .jolt/out/windows-amd64-gcc/jolt.cli/bin/jolt.exe build/release/jolt.exe
+
+      # Static: the Linux binary has no interpreter and no shared library,
+      # and the Windows binary imports the system's DLLs only, none of
+      # MinGW's runtime (libstdc++-6.dll, libgcc_s_seh-1.dll,
+      # libwinpthread-1.dll).
+      - name: Check that the binaries are static and that the client runs
+        working-directory: build/release
+        run: |
+          file jolt jolt.exe
+          file jolt | grep -q 'statically linked'
+          file jolt.exe | grep -q 'PE32+ executable'
+          imports=$(objdump -p jolt.exe | sed -n 's/.*DLL Name: //p' | sort -u)
+          echo "$imports"
+          if echo "$imports" | grep -i '^lib'; then
+            echo "::error::jolt.exe imports a runtime DLL"
+            exit 1
+          fi
+          ./jolt --help > /dev/null
+
+      - name: Package
+        id: package
+        working-directory: build/release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tar -czf "jolt-$VERSION-linux-amd64.tar.gz" jolt
+          zip -q "jolt-$VERSION-windows-amd64.zip" jolt.exe
+          sha256sum "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" > SHA256SUMS
+          cat SHA256SUMS
+
+      # The notes list what changed since the last version, which isn't
+      # GitHub's choice when the newest release is one of a Nix shell
+      # (scripts/ci-shell.sh).
+      - name: Publish the release
+        working-directory: build/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          last=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -n 1)
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Jolt $VERSION" --generate-notes ${last:+--notes-start-tag "$last"} \
+            "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" SHA256SUMS

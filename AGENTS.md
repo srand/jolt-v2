@@ -267,6 +267,43 @@ as the legacy build does. The CMake build doesn't set `JOLT_TEST_GOPP`:
 the test of CXX-018 S01 skips unless it names a prebuilt go++, such as the
 prefix `cmake --install build/cmake-gopp --prefix <dir>` makes.
 
+GitHub Actions (`.github/workflows`) build and test every push (`build.yml`)
+and release the client as static binaries for Linux and Windows
+(`release.yml`). They run on GitHub-hosted runners, which can't build the Nix
+shell (GCC 16 from source takes more than the six hours a job gets), so
+both import it (`.github/actions/ci-shell`): `scripts/ci-shell.sh` exports
+the shell, with and without `JOLT_WINDOWS=1`, from the Nix store of a
+machine that has built it, and uploads it as the assets of a GitHub release
+`ci-shell-<id>`, which `ci/shell` names, with the hashes of its parts. After
+a change to `shell.nix` or to a file it names (`nix/`,
+`third_party/go++/nix/`, the lock files under `tests/`), run the script and
+commit `ci/shell` with the change: the workflows fail when the archive
+lacks a store path of their checkout's shell. The archive is public, so it
+leaves out the msvc CRT and the Windows SDK (`JOLT_TEST_XWIN`), which a
+runner downloads from Microsoft itself, as building the shell does.
+
+```sh
+scripts/ci-shell.sh                              # export the shell, upload it, name it in ci/shell (needs gh, zstd, 3 GB under build/)
+gh workflow run release.yml                      # release <year>.<month>.<patch>, the month's next patch
+gh workflow run release.yml -f version=2026.12.3 # release that version
+```
+
+`build.yml` bootstraps a client with CMake, builds `jolt.cli`, `jolt.check`,
+`jolt.tests` and `jolt.test_gopp` with it, runs the scripts' tests, follows
+the tutorial with the built client and runs the test program inside the Nix
+shell, as the gate UNIT-TESTS does. It is not a gate: the gates stay the legacy build's, and `aint
+check` doesn't run there. `release.yml` is started by hand, on a commit
+`build.yml` has passed: it builds `jolt.cli` and
+`jolt.cli@windows-amd64-gcc`, checks that both are static (the Windows
+binary imports system DLLs only) and publishes the GitHub release
+`v<version>` of the commit with `jolt-<version>-linux-amd64.tar.gz`,
+`jolt-<version>-windows-amd64.zip` and `SHA256SUMS`. A version is
+`<year>.<month>.<patch>`, `2026.12.0`: the release's year and month (UTC,
+the month without a leading zero) and a patch that counts the month's
+releases from 0. The binaries don't carry it: `JoltVersion`
+(`src/cli/scheduler.hpp`) is still `0.0.0-dev` (the open question of
+DIST-004).
+
 Jolt's container image and Helm chart (DIST-009, DIST-010, docs/deploy.md)
 are built by the new Jolt only, from `deploy/jolt.build`; the image's CA
 bundle is nixpkgs' cacert, which shell.nix names in `JOLT_CA_BUNDLE`, and

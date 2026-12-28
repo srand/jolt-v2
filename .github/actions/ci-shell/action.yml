@@ -1,0 +1,122 @@
+# Prepares a GitHub-hosted runner for a build of Jolt: installs Nix,
+# imports the Nix shell that scripts/ci-shell.sh published (ci/shell),
+# since a runner can't build its GCC 16 in the time a job gets, and
+# restores the caches of earlier runs. The checkout, with its submodule,
+# comes first.
+name: Jolt's Nix shell
+description: Install Nix, import Jolt's Nix shell and restore the caches of earlier runs
+
+inputs:
+  token:
+    description: A token that may read the repository's releases
+    required: true
+  nix-version:
+    description: The Nix to install
+    default: 2.33.0
+
+runs:
+  using: composite
+  steps:
+    # The shell takes 8 GB in the Nix store, and a build some more: remove
+    # what the runner's image carries for others.
+    - name: Free disk space
+      shell: bash
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+        df -h /
+
+    # Jolt's sandbox makes user namespaces, which Ubuntu's AppArmor refuses
+    # an unprivileged program (ADR-0008), and maps a range of user ids in
+    # them with newuidmap.
+    - name: Allow user namespaces
+      shell: bash
+      run: |
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        command -v newuidmap > /dev/null || { sudo apt-get update -q && sudo apt-get install -q -y uidmap; }
+
+    # Multi-user, with the daemon, as on a developer's machine. The runner's
+    # user is trusted, so that it may tell the daemon to use no binary cache.
+    - name: Install Nix
+      shell: bash
+      env:
+        NIX_VERSION: ${{ inputs.nix-version }}
+      run: |
+        echo "trusted-users = root $USER" > "$RUNNER_TEMP/nix.conf"
+        curl --proto '=https' --tlsv1.2 --silent --show-error --fail --location --retry 3 \
+          "https://releases.nixos.org/nix/nix-$NIX_VERSION/install" \
+          | sh -s -- --daemon --yes --no-channel-add --nix-extra-conf-file "$RUNNER_TEMP/nix.conf"
+        echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+
+    # The parts are checked against the hashes of ci/shell, which the commit
+    # pins; root imports them, straight into the store.
+    - name: Import the Nix shell
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ ! -f ci/shell ]; then
+          echo "::error::ci/shell is missing: publish the Nix shell with scripts/ci-shell.sh and commit ci/shell"
+          exit 1
+        fi
+        release=$(sed -n 's/^release: //p' ci/shell)
+        parts=$RUNNER_TEMP/ci-shell
+        mkdir -p "$parts"
+        gh release download "$release" --repo "$GITHUB_REPOSITORY" --dir "$parts" --pattern 'nix-shell.export.zst.*'
+        (cd "$parts" && grep -v '^[a-z]*: ' "$GITHUB_WORKSPACE/ci/shell" | sha256sum --check --strict --quiet)
+        cat "$parts"/nix-shell.export.zst.* | zstd -d | sudo /nix/var/nix/profiles/default/bin/nix-store --import | wc -l
+        rm -rf "$parts"
+        df -h /
+
+    # The archive leaves out what may not be redistributed, the msvc CRT and
+    # the Windows SDK of the tests of an msvc toolchain (shell.nix's
+    # JOLT_TEST_XWIN): the runner builds that derivation, which downloads
+    # them from Microsoft and accepts its license for them, as building the
+    # shell on any machine does. What the build takes is in the archive.
+    - name: Fetch the msvc CRT and the Windows SDK
+      shell: bash
+      run: |
+        drv=$(JOLT_WINDOWS=1 nix-instantiate shell.nix)
+        for private in $(nix-store --query --references "$drv" | grep -- '-jolt-test-xwin-.*\.drv$'); do
+          timeout 20m nix-store --realise "$private"
+        done
+
+    # With no binary cache and no builds, the shell starts only when the
+    # store holds all of it.
+    - name: Check that the store holds the checkout's Nix shell
+      shell: bash
+      run: |
+        for windows in 1 ''; do
+          if ! JOLT_WINDOWS=$windows nix-shell shell.nix --option substituters '' --option max-jobs 0 --run true; then
+            echo "::error::the Nix shell of ci/shell isn't the one of this checkout's shell.nix: run scripts/ci-shell.sh and commit ci/shell"
+            exit 1
+          fi
+        done
+        # nix-shell takes its bash from <nixpkgs>, which a runner hasn't: it
+        # then runs "bash" and puts that name's directory, ".", first on
+        # PATH, and a toolchain found on a PATH with the working directory
+        # is discovered again whenever a file appears there (IDENT-003). So
+        # name the bash that ci/shell does, the one of the machine that
+        # published the shell, which the archive carries, or else the
+        # shell's own. Not /bin/bash: its directory would be first on PATH
+        # too, and the runner's /bin has a gcc of its own.
+        bash=$(sed -n 's/^bash: //p' ci/shell)
+        [ -n "$bash" ] || bash=$(nix-shell shell.nix --run 'command -v bash' 2> /dev/null)
+        if [[ $bash != /nix/store/* || ! -x $bash ]]; then
+          echo "::error::no bash for nix-shell in the Nix store: $bash"
+          exit 1
+        fi
+        echo "NIX_BUILD_SHELL=$bash" >> "$GITHUB_ENV"
+
+    # ccache serves the bootstrap's compiles, Jolt's local cache its own:
+    # a run compiles what changed since the newest cache that its branch,
+    # or master, saved. The workflow Build saves them in a step of its own
+    # at its end, under the key of its run: a cache is never overwritten,
+    # and GitHub removes the least recently used.
+    - name: Restore the caches of ccache and Jolt
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cache/ccache
+          ~/.cache/jolt
+        key: build-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: build-

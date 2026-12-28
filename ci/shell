@@ -1,0 +1,4 @@
+release: ci-shell-6584cc5acebff96f
+bash: /nix/store/hkbylipx1iiawqdcjv858p501wv81bpm-bash-interactive-5.3p3/bin/bash
+cc2acaae6d0eeabec723329465a507406471d5a5cc33fe6cbac35c6b02877d32  nix-shell.export.zst.00
+515b4873631a588778c3f949df714cc339131e566510818e9342ea1ee97765dd  nix-shell.export.zst.01

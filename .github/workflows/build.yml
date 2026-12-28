@@ -1,0 +1,112 @@
+# Builds Jolt and runs its checks and its unit tests on every push to a
+# branch, on a GitHub-hosted runner with the Nix shell that
+# scripts/ci-shell.sh published (ci/shell): a runner can't build GCC 16 in
+# the time a job gets.
+#
+# The build is the new Jolt's (jolt.workspace), with a client that CMake
+# builds first (ADR-0026), as a machine without a jolt does it. The checks
+# are those of the gate BUILD: the ADR-0021 check and the tutorial's
+# comparison in jolt.check, the tutorial followed with the built client, and
+# the scripts' own tests. The unit tests are the test program, run inside
+# the Nix shell, so that the tests of the rules that need its toolchains
+# run.
+name: Build
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # ccache keeps the bootstrap's objects only; Jolt's cache keeps its own.
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Prepare the Nix shell
+        uses: ./.github/actions/ci-shell
+        with:
+          token: ${{ github.token }}
+
+      - name: Bootstrap a jolt client with CMake
+        id: bootstrap
+        run: |
+          nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            && cmake --build build/cmake --target jolt'
+
+      - name: Build the client and the test program, and run the checks
+        run: build/cmake/jolt build jolt.cli jolt.check jolt.tests jolt.test_gopp
+
+      # The tutorial is followed up to three times: a build that fails
+      # early prints the line of index only when indexing ended before it
+      # failed, which it doesn't always on a runner's few CPUs, and a page
+      # shows the line (docs/language/tasks.md, jolt build hello:lang=de).
+      - name: Test the scripts and follow the tutorial
+        run: |
+          nix-shell --run 'python3 -m unittest discover -s scripts -p "test_*.py"'
+          for attempt in 1 2 3; do
+            if nix-shell --run 'python3 scripts/check_tutorial.py --jolt .jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt'; then
+              exit 0
+            fi
+            echo "::warning::the tutorial's check failed (attempt $attempt of 3)"
+          done
+          exit 1
+
+      # The test program itself, in the Nix shell, as the gate UNIT-TESTS
+      # runs it; JOLT_TEST_GOPP is the prebuilt go++ of the test of CXX-018
+      # S01, which jolt.test_gopp built.
+      - name: Run the unit tests
+        env:
+          JOLT_TEST_GOPP: ${{ github.workspace }}/.jolt/out/linux-amd64-gcc/jolt.test_gopp/tree
+        run: |
+          nix-shell --run '.jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests --gtest_brief=1 \
+            --gtest_output=xml:build/test-report/jolt.tests.xml'
+
+      # Also after a failed build or failed tests, whose compiles the next
+      # run then doesn't repeat; not after a run that didn't get to build,
+      # whose cache would be the newest and hold nothing.
+      - name: Save the caches of ccache and Jolt
+        if: always() && steps.bootstrap.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/jolt
+          key: build-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep the test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report
+          path: build/test-report/jolt.tests.xml
+          if-no-files-found: ignore
+
+      - name: Keep the build's logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: .jolt/log
+          if-no-files-found: ignore
