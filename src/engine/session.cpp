@@ -5379,48 +5379,98 @@ private:
         return &it->second;
     }
 
+    // The task that a configuration's toolchain names in its definition's
+    // task, resolved in the configuration that toolchain tasks are built in
+    // and evaluated, and its export toolchain, whose kind is the
+    // definition's (DSL-016, DSL-023). An empty error: the build stopped for
+    // another job's error.
+    struct ToolchainTask {
+        const Instance* instance;
+        std::string name;                            // the instance's
+        const std::map<std::string, dsl::Value>* fields;  // of its export toolchain
+    };
+    // Locks lock, which is mu_'s, for the caller to read them.
+    std::variant<ToolchainTask, std::string> toolchainTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named, const Instance* self,
+                                                           std::unique_lock<gopp::sync::Mutex>& lock) {
+        auto def = waitForTask(named.task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
+        }
+        lock.lock();
+        const std::string root = self->root;
+        lock.unlock();
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        lock.lock();
+        auto st = waitSettledLocked(r.name);
+        if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+        if (st != Instance::State::evaluated) return std::string();  // stopped
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            const bool cxx = named.kind == "gcc" || named.kind == "clang" || named.kind == "msvc";
+            return std::format("the configuration \"{}\" takes its {}toolchain from the task \"{}\", which has no export toolchain", cfg.name,
+                               cxx ? std::string() : named.kind + " ", named.task);
+        }
+        const auto& f = exp->second;
+        auto kind = f.find("kind");
+        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
+        if (kind->second.Plain() != named.kind) {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a {} toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.kind, named.task, kind->second.Plain());
+        }
+        return ToolchainTask{&inst, r.name, &f};
+    }
+
+    // The path that the field of a task's export toolchain names, relative
+    // to the outputs of the task's jobs (DSL-016 rule 2): the output that
+    // holds it, which jobs read whole, and the path. A directory's may end
+    // in / and be the output itself. Called with mu_ held.
+    static std::variant<std::pair<dsl::Value, dsl::Value>, std::string> toolchainPath(const ToolchainTask& t, const std::string& task, const char* field,
+                                                                                           bool directory) {
+        auto it = t.fields->find(field);
+        if (it == t.fields->end()) return std::format("the export toolchain of the task \"{}\" has no {}", task, field);
+        const dsl::Value& v = it->second;
+        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+        while (directory && p.size() > 1 && p.ends_with("/")) p.pop_back();
+        for (const auto& j : t.instance->info.jobs) {
+            if (!v.producer.empty() && v.producer != j.id) continue;
+            for (const auto& o : j.outputs) {
+                const std::string dir = o.ends_with("/") ? o : o + "/";
+                if (o == p || p.starts_with(dir) || (directory && dir == p + "/")) {
+                    return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+                }
+            }
+        }
+        return std::format("the export toolchain of the task \"{}\" names {} = \"{}\", which none of its jobs outputs", task, field, p);
+    }
+    // The one path that a configuration's toolchain takes from its task.
+    std::variant<std::pair<dsl::Value, dsl::Value>, std::string> pathFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named, const Instance* self,
+                                                                                   const char* field, bool directory) {
+        std::unique_lock lock(mu_, std::defer_lock);
+        auto t = toolchainTask(ctx, cfg, named, self, lock);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return toolchainPath(std::get<ToolchainTask>(t), named.task, field, directory);
+    }
+
     // The toolchain that a configuration's toolchain provides through its
     // definition's task, from the task's export toolchain (DSL-016, DSL-023).
     std::variant<TaskToolchain, std::string> toolchainFromTask(JobContext& ctx, const dsl::Config& cfg, const std::string& task,
                                                                const Instance* self) {
         const dsl::Toolchain& named = *cfg.CxxToolchain();
-        auto def = waitForTask(task);
-        if (!def) {
-            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
-                               named.pos.line, named.pos.col, named.name, cfg.name, task, task);
-        }
-        std::string root;
-        {
-            std::lock_guard lock(mu_);
-            root = self->root;
-        }
-        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
-        if (!r.error.empty()) return r.error;
-        std::lock_guard lock(mu_);
-        {
-            auto st = waitSettledLocked(r.name);
-            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st != Instance::State::evaluated) return std::string();  // stopped
-        }
-        const Instance& inst = instances_.at(r.name);
-        auto exp = inst.exports.find("toolchain");
-        if (exp == inst.exports.end()) {
-            return std::format("the configuration \"{}\" takes its toolchain from the task \"{}\", which has no export toolchain", cfg.name, task);
-        }
-        const auto& f = exp->second;
+        std::unique_lock lock(mu_, std::defer_lock);
+        auto t = toolchainTask(ctx, cfg, named, self, lock);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        const Instance& inst = *std::get<ToolchainTask>(t).instance;
+        const auto& f = *std::get<ToolchainTask>(t).fields;
         auto field = [&](const std::string& n) -> const dsl::Value* {
             auto it = f.find(n);
             return it == f.end() ? nullptr : &it->second;
         };
-        const dsl::Value* kind = field("kind");
-        if (!kind) return std::format("the export toolchain of the task \"{}\" has no kind", task);
         TaskToolchain tt;
-        tt.kind = kind->Plain();
-        tt.task = r.name;
-        if (tt.kind != named.kind) {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", a {} toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
-                               named.name, named.kind, task, tt.kind);
-        }
+        tt.kind = named.kind;
+        tt.task = std::get<ToolchainTask>(t).name;
         if (tt.kind != "gcc" && tt.kind != "clang" && tt.kind != "msvc") {
             return std::format("{} toolchains from a task aren't implemented yet (the task \"{}\")", tt.kind, task);
         }
@@ -5551,51 +5601,7 @@ private:
     // stopped for another job's error.
     std::variant<std::pair<dsl::Value, dsl::Value>, std::string> pythonFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
                                                                                  const Instance* self) {
-        auto def = waitForTask(named.task);
-        if (!def) {
-            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
-                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
-        }
-        std::string root;
-        {
-            std::lock_guard lock(mu_);
-            root = self->root;
-        }
-        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
-        if (!r.error.empty()) return r.error;
-        std::lock_guard lock(mu_);
-        {
-            auto st = waitSettledLocked(r.name);
-            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st != Instance::State::evaluated) return std::string();  // stopped
-        }
-        const Instance& inst = instances_.at(r.name);
-        auto exp = inst.exports.find("toolchain");
-        if (exp == inst.exports.end()) {
-            return std::format("the configuration \"{}\" takes its python toolchain from the task \"{}\", which has no export toolchain", cfg.name,
-                               named.task);
-        }
-        const auto& f = exp->second;
-        auto kind = f.find("kind");
-        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
-        if (kind->second.Plain() != "python") {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", a python toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
-                               named.name, named.task, kind->second.Plain());
-        }
-        auto exe = f.find("python");
-        if (exe == f.end()) return std::format("the export toolchain of the task \"{}\" has no python", named.task);
-        const dsl::Value& v = exe->second;
-        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
-        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
-        for (const auto& j : inst.info.jobs) {
-            if (!v.producer.empty() && v.producer != j.id) continue;
-            for (const auto& o : j.outputs) {
-                if (o == p) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-                std::string dir = o.ends_with("/") ? o : o + "/";
-                if (p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-            }
-        }
-        return std::format("the export toolchain of the task \"{}\" names python = \"{}\", which none of its jobs outputs", named.task, p);
+        return pathFromTask(ctx, cfg, named, self, "python", false);
     }
 
     // The argument ${toolchain.perl}: the perl toolchain's interpreter
@@ -5632,51 +5638,7 @@ private:
     // stopped for another job's error.
     std::variant<std::pair<dsl::Value, dsl::Value>, std::string> perlFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
                                                                                const Instance* self) {
-        auto def = waitForTask(named.task);
-        if (!def) {
-            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
-                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
-        }
-        std::string root;
-        {
-            std::lock_guard lock(mu_);
-            root = self->root;
-        }
-        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
-        if (!r.error.empty()) return r.error;
-        std::lock_guard lock(mu_);
-        {
-            auto st = waitSettledLocked(r.name);
-            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st != Instance::State::evaluated) return std::string();  // stopped
-        }
-        const Instance& inst = instances_.at(r.name);
-        auto exp = inst.exports.find("toolchain");
-        if (exp == inst.exports.end()) {
-            return std::format("the configuration \"{}\" takes its perl toolchain from the task \"{}\", which has no export toolchain", cfg.name,
-                               named.task);
-        }
-        const auto& f = exp->second;
-        auto kind = f.find("kind");
-        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
-        if (kind->second.Plain() != "perl") {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", a perl toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
-                               named.name, named.task, kind->second.Plain());
-        }
-        auto exe = f.find("perl");
-        if (exe == f.end()) return std::format("the export toolchain of the task \"{}\" has no perl", named.task);
-        const dsl::Value& v = exe->second;
-        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
-        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
-        for (const auto& j : inst.info.jobs) {
-            if (!v.producer.empty() && v.producer != j.id) continue;
-            for (const auto& o : j.outputs) {
-                if (o == p) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-                std::string dir = o.ends_with("/") ? o : o + "/";
-                if (p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-            }
-        }
-        return std::format("the export toolchain of the task \"{}\" names perl = \"{}\", which none of its jobs outputs", named.task, p);
+        return pathFromTask(ctx, cfg, named, self, "perl", false);
     }
 
     // The image a configuration's root names (SANDBOX-008): the image
@@ -6314,51 +6276,7 @@ private:
     // another job's error.
     std::variant<std::pair<dsl::Value, dsl::Value>, std::string> dotnetFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
                                                                                  const Instance* self) {
-        auto def = waitForTask(named.task);
-        if (!def) {
-            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
-                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
-        }
-        std::string root;
-        {
-            std::lock_guard lock(mu_);
-            root = self->root;
-        }
-        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
-        if (!r.error.empty()) return r.error;
-        std::lock_guard lock(mu_);
-        {
-            auto st = waitSettledLocked(r.name);
-            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st != Instance::State::evaluated) return std::string();  // stopped
-        }
-        const Instance& inst = instances_.at(r.name);
-        auto exp = inst.exports.find("toolchain");
-        if (exp == inst.exports.end()) {
-            return std::format("the configuration \"{}\" takes its dotnet toolchain from the task \"{}\", which has no export toolchain", cfg.name,
-                               named.task);
-        }
-        const auto& f = exp->second;
-        auto kind = f.find("kind");
-        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
-        if (kind->second.Plain() != "dotnet") {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", a dotnet toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
-                               named.name, named.task, kind->second.Plain());
-        }
-        auto at = f.find("root");
-        if (at == f.end()) return std::format("the export toolchain of the task \"{}\" has no root", named.task);
-        const dsl::Value& v = at->second;
-        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
-        while (p.size() > 1 && p.ends_with("/")) p.pop_back();
-        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
-        for (const auto& j : inst.info.jobs) {
-            if (!v.producer.empty() && v.producer != j.id) continue;
-            for (const auto& o : j.outputs) {
-                std::string dir = o.ends_with("/") ? o : o + "/";
-                if (o == p || dir == p + "/" || p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-            }
-        }
-        return std::format("the export toolchain of the task \"{}\" names root = \"{}\", which none of its jobs outputs", named.task, p);
+        return pathFromTask(ctx, cfg, named, self, "root", true);
     }
 
     // The source of a dotnet toolchain's packages and where it is set:
@@ -6598,51 +6516,7 @@ private:
     // stopped for another job's error.
     std::variant<std::pair<dsl::Value, dsl::Value>, std::string> javaFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
                                                                                const Instance* self) {
-        auto def = waitForTask(named.task);
-        if (!def) {
-            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
-                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
-        }
-        std::string root;
-        {
-            std::lock_guard lock(mu_);
-            root = self->root;
-        }
-        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
-        if (!r.error.empty()) return r.error;
-        std::lock_guard lock(mu_);
-        {
-            auto st = waitSettledLocked(r.name);
-            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st != Instance::State::evaluated) return std::string();  // stopped
-        }
-        const Instance& inst = instances_.at(r.name);
-        auto exp = inst.exports.find("toolchain");
-        if (exp == inst.exports.end()) {
-            return std::format("the configuration \"{}\" takes its java toolchain from the task \"{}\", which has no export toolchain", cfg.name,
-                               named.task);
-        }
-        const auto& f = exp->second;
-        auto kind = f.find("kind");
-        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
-        if (kind->second.Plain() != "java") {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", a java toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
-                               named.name, named.task, kind->second.Plain());
-        }
-        auto home = f.find("home");
-        if (home == f.end()) return std::format("the export toolchain of the task \"{}\" has no home", named.task);
-        const dsl::Value& v = home->second;
-        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
-        while (p.size() > 1 && p.ends_with("/")) p.pop_back();
-        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
-        for (const auto& j : inst.info.jobs) {
-            if (!v.producer.empty() && v.producer != j.id) continue;
-            for (const auto& o : j.outputs) {
-                std::string dir = o.ends_with("/") ? o : o + "/";
-                if (o == p || dir == p + "/" || p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-            }
-        }
-        return std::format("the export toolchain of the task \"{}\" names home = \"{}\", which none of its jobs outputs", named.task, p);
+        return pathFromTask(ctx, cfg, named, self, "home", true);
     }
 
     // The node and npm that a configuration's node toolchain takes from its
@@ -6652,56 +6526,12 @@ private:
     // which jobs read whole, and its path. An empty error: the build stopped
     // for another job's error.
     std::variant<NodeFromTask, std::string> nodeFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named, const Instance* self) {
-        auto def = waitForTask(named.task);
-        if (!def) {
-            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
-                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
-        }
-        std::string root;
-        {
-            std::lock_guard lock(mu_);
-            root = self->root;
-        }
-        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
-        if (!r.error.empty()) return r.error;
-        std::lock_guard lock(mu_);
-        {
-            auto st = waitSettledLocked(r.name);
-            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st != Instance::State::evaluated) return std::string();  // stopped
-        }
-        const Instance& inst = instances_.at(r.name);
-        auto exp = inst.exports.find("toolchain");
-        if (exp == inst.exports.end()) {
-            return std::format("the configuration \"{}\" takes its node toolchain from the task \"{}\", which has no export toolchain", cfg.name,
-                               named.task);
-        }
-        const auto& f = exp->second;
-        auto kind = f.find("kind");
-        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
-        if (kind->second.Plain() != "node") {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", a node toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
-                               named.name, named.task, kind->second.Plain());
-        }
-        auto locate = [&](const char* field) -> std::variant<std::pair<dsl::Value, dsl::Value>, std::string> {
-            auto it = f.find(field);
-            if (it == f.end()) return std::format("the export toolchain of the task \"{}\" has no {}", named.task, field);
-            const dsl::Value& v = it->second;
-            std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
-            while (p.size() > 1 && p.ends_with("/")) p.pop_back();
-            // Relative to the outputs of the task's jobs (DSL-016 rule 2).
-            for (const auto& j : inst.info.jobs) {
-                if (!v.producer.empty() && v.producer != j.id) continue;
-                for (const auto& o : j.outputs) {
-                    std::string dir = o.ends_with("/") ? o : o + "/";
-                    if (o == p || dir == p + "/" || p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
-                }
-            }
-            return std::format("the export toolchain of the task \"{}\" names {} = \"{}\", which none of its jobs outputs", named.task, field, p);
-        };
-        auto n = locate("node");
+        std::unique_lock lock(mu_, std::defer_lock);
+        auto t = toolchainTask(ctx, cfg, named, self, lock);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        auto n = toolchainPath(std::get<ToolchainTask>(t), named.task, "node", true);
         if (auto* e = std::get_if<std::string>(&n)) return *e;
-        auto m = locate("npm");
+        auto m = toolchainPath(std::get<ToolchainTask>(t), named.task, "npm", true);
         if (auto* e = std::get_if<std::string>(&m)) return *e;
         return NodeFromTask{std::get<0>(n), std::get<0>(m)};
     }
