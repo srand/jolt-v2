@@ -12,6 +12,7 @@ markdown_extensions:
       permalink: true
 exclude_docs: |
   superpowers/
+  macos-port.md
   windows-port.md
   requirements.txt
 nav:

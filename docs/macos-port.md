@@ -51,6 +51,6 @@ serves every OS but Linux. Small differences inside a portable file use
    from the unified log without administrator rights. If they can't,
    SANDBOX-001 has to change before S13 can be met.
 3. Toolchains and builds end to end: Apple's clang, the SDK, frameworks,
-   dSYM bundles (CXX-015 S55), `compdb`.
+   dSYM bundles (CXX-015 S08), `compdb`.
 4. The worker and the client against a Linux scheduler and cache.
 5. Releases for macOS.
