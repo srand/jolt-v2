@@ -1931,7 +1931,7 @@ std::optional<Entry> entryOf(const std::string& file, const Copy& c) {
     if (st->Mode() & gos::ModeSymlink) {
         e.type = 'l';
         e.mode = 0777;
-        e.link = gos::Readlink(file).first.str();
+        e.link = filepath::Readlink(file).first.str();
     } else {
         e.type = 'f';
         auto perms = static_cast<int>(static_cast<gopp::uint32>(st->Mode().Perm()));

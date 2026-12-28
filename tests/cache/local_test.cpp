@@ -1253,6 +1253,22 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S01_ALinkIsStoredAndPlacedAsALinkNeverFol
     EXPECT_EQ(readLink(join(dir, "one/sh")), std::string("busybox"));
 }
 
+// Windows gives a link's target back with '\\': the manifest has it with '/'
+// (DSL-002 rule 10), and the stored link is still the one it lists.
+TEST_F(LinksInLocalCacheTest, CACHE004_ALinkIntoAnotherDirectoryIsStoredAndPlaced) {
+    auto c = open();
+    write("share/data/a.txt", "a");
+    link("lib/a.txt", "../share/data/a.txt");
+    ASSERT_FALSE(c->Store(fp('a'), out, {"lib/a.txt", "share/data/a.txt"}, ""));
+    auto a = std::get<Artifact>(c->Read(fp('a')));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_EQ(a.files[0].link_target, "../share/data/a.txt");
+    const std::string to = join(dir, "placed");
+    ASSERT_FALSE(c->Extract(fp('a'), to, LocalCache::Place::copy));
+    EXPECT_EQ(read(join(to, "lib/a.txt")), "a");
+    EXPECT_TRUE(c->Has(fp('a')));
+}
+
 TEST_F(LinksInLocalCacheTest, CACHE004_ALinkCountsZeroBytesTowardTheLimit) {
     auto c = open();
     write("bin/busybox", std::string(100000, 'x'));

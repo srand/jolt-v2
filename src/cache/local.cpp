@@ -380,7 +380,7 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
         if (auto l = links.find(f); l != links.end()) {
             e.link_target = l->second;
         } else if (!lerr && (st->Mode() & os::ModeSymlink)) {
-            auto [target, rerr] = os::Readlink(at);
+            auto [target, rerr] = filepath::Readlink(at);
             if (rerr) return std::format("{}: can't read the symbolic link: {}", f, message(rerr));
             e.link_target = target.str();
             if (e.link_target.empty()) return std::format("the symbolic link \"{}\" has an empty target", f);
@@ -692,7 +692,7 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const s
             const std::string files = join(artifactDir(fp), "files");
             return PlaceLinkCopy(entries, f.path, to, [&](const FileEntry& e) { return join(files, e.path); });
         }
-        auto [stored, rerr] = os::Readlink(from);
+        auto [stored, rerr] = filepath::Readlink(from);
         if (rerr || stored != f.link_target) {
             dropCorrupt(fp);
             return std::format("the artifact {} in the local cache is corrupt ({} isn't the symbolic link its manifest lists); it was removed", fp, f.path);
@@ -1338,7 +1338,7 @@ std::optional<std::string> LocalCache::PlaceTree(const std::string& from, const 
         if (type.IsDir()) {
             if (auto e = os::MkdirAll(at, 0777)) failed = std::format("{}: {}", at, message(e));
         } else if (type & os::ModeSymlink) {
-            auto [target, rerr] = os::Readlink(p);
+            auto [target, rerr] = filepath::Readlink(p);
             if (rerr) failed = std::format("{}: {}", p, message(rerr));
             else if (auto lec = PlaceLink(target.str(), at)) failed = std::format("{}: {}", at, lec.message());
         } else if (type.IsRegular()) {
