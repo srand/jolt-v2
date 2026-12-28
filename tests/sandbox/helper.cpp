@@ -32,7 +32,7 @@
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
-#if !defined(_WIN32)
+#if defined(__linux__)
 #include <sys/syscall.h>  // SYS_io_uring_setup
 #endif
 
@@ -374,9 +374,10 @@ int run(const std::vector<std::string>& a) {
         out(err ? "error: " + err.Error().str() + "\n" : std::string("ran\n"));
         return 0;
     }
-#if defined(_WIN32)
-    // The commands below run in a Linux sandbox only: Windows has no exec,
-    // io_uring, /proc or sched_getaffinity (docs/windows-port.md).
+#if !defined(__linux__)
+    // The commands below run in a Linux sandbox only: Windows has no exec
+    // (docs/windows-port.md), and neither it nor macOS has io_uring, /proc or
+    // sched_getaffinity.
     for (const char* only : {"exec-each", "uring-setup", "procs", "nproc"}) {
         if (cmd == only) {
             errOut(std::format("error: the helper command {} is Linux's\n", cmd));
@@ -519,7 +520,7 @@ int run(const std::vector<std::string>& a) {
         }
         return 0;
     }
-#if !defined(_WIN32)
+#if defined(__linux__)
     if (cmd == "procs") {
         int n = 0;
         for (const auto& name : ReadDirNames("/proc")) {
@@ -642,7 +643,7 @@ int run(const std::vector<std::string>& a) {
         // namespace's limit of inotify watches, then runs the program
         // (ENGINE-017 S11).
         need(3);
-#if defined(_WIN32)
+#if !defined(__linux__)
         errOut("inotify-limit: Linux only\n");
         return 1;
 #else
@@ -1616,7 +1617,7 @@ std::optional<std::string> OnPath(const std::string& name) {
 }
 
 std::string HelperProgram() {
-#if defined(_WIN32)
+#if !defined(__linux__)
     auto [self, err] = os::Executable();
     return err ? std::string() : Canonical(self.str());
 #else

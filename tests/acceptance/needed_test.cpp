@@ -13,7 +13,7 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
-#if !defined(_WIN32)
+#if defined(__linux__)
 #include <gopp/sys/unix.hpp>
 #endif
 #include <gopp/syscall.hpp>
@@ -1101,7 +1101,7 @@ rule tamper {
 // IN_ACCESS events, which read(2) and io_uring's reads both raise (only
 // for the directory's own files: for a file below a subdirectory, the
 // subdirectory needs a watch of its own).
-#if !defined(_WIN32)
+#if defined(__linux__)
 class Reads {
 public:
     explicit Reads(const std::string& dir) {
@@ -1148,7 +1148,7 @@ private:
 }  // namespace
 
 TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     write("build/rules/big.rules", bigRules);
@@ -1224,7 +1224,7 @@ struct Inode {
     unsigned perm = 0;
 };
 
-#if !defined(_WIN32)
+#if defined(__linux__)
 std::optional<Inode> inodeOf(const std::string& p) {
     gopp::syscall::Stat_t st;
     if (gopp::syscall::Stat(p, &st)) return std::nullopt;
@@ -1273,7 +1273,7 @@ protected:
 }  // namespace
 
 TEST_F(PlaceTest, ENGINE004_S14_ARequestedArtifactsFilesAreHardLinksWhereTheFileSystemCantCloneThem) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
@@ -1293,7 +1293,7 @@ TEST_F(PlaceTest, ENGINE004_S14_ARequestedArtifactsFilesAreHardLinksWhereTheFile
 }
 
 TEST_F(PlaceTest, ENGINE004_S15_ARequestedArtifactsFilesAreClonesWhereTheFileSystemSupportsReflinks) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     // A file system that clones files: JOLT_TEST_REFLINK_DIR's, or the
@@ -1322,7 +1322,7 @@ TEST_F(PlaceTest, ENGINE004_S15_ARequestedArtifactsFilesAreClonesWhereTheFileSys
 }
 
 TEST_F(PlaceTest, ENGINE004_S16_ARequestedArtifactsFilesAreCopiesWhereTheLocalCacheIsOnAnotherFileSystem) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     // The local cache in the temporary directory (a tmpfs here), the
@@ -1344,7 +1344,7 @@ TEST_F(PlaceTest, ENGINE004_S16_ARequestedArtifactsFilesAreCopiesWhereTheLocalCa
 }
 
 TEST_F(PlaceTest, ENGINE004_S17_WritingToAHardLinkedFileOfJoltOutMakesTheNextBuildBuildItAgain) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
@@ -1372,7 +1372,7 @@ TEST_F(PlaceTest, ENGINE004_S17_WritingToAHardLinkedFileOfJoltOutMakesTheNextBui
 }
 
 TEST_F(NeededTest, CACHE001_S17_AnArtifactsFilesHaveNoWritePermissionAndPlacingThemByHardLinkDoesntHashThemAgain) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
@@ -1416,7 +1416,7 @@ TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
 }
 
 TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePerJob) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
 #else
     std::string outputs;

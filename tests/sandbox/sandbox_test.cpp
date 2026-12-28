@@ -2,7 +2,7 @@
 #include "sandbox/sandbox.hpp"
 
 #include "sandbox/helper.hpp"
-#if !defined(_WIN32)
+#if defined(__linux__)
 #include "sandbox/seccomp.hpp"
 #endif
 #include "sandbox/netserver.hpp"
@@ -701,7 +701,7 @@ TEST(SANDBOX001, ViolationsAreNamedWithTheirAccess) {
 }
 
 TEST(SANDBOX001, TheReportKeepsEachPathAsItIs) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: the seccomp listener's report (docs/windows-port.md)";
 #else
     std::vector<Violation> v = {{"read", "/a\tb\nc\\d"}, {"lookup", "example.com"}};
@@ -715,7 +715,7 @@ TEST(SANDBOX001, TheReportKeepsEachPathAsItIs) {
 // to the loopback from /etc/hosts, without a lookup, as the JUnit console
 // launcher's (JAVA-004) and Python's socket.getfqdn do.
 TEST_F(SandboxTest, SANDBOX002_TheJobsHostNameResolvesToTheLoopback) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: /etc/hosts (SANDBOX-002 rule 9)";
 #endif
     auto [name, herr] = gopp::os::Hostname();

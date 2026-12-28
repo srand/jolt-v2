@@ -134,7 +134,7 @@ config linux-amd64-gcc {
                                 gopp::string("NO_COLOR=1"));
         cmd->Stdout = output;
         cmd->Stderr = output;
-#if !defined(_WIN32)
+#if defined(__linux__)
         if (limit) {
             gopp::syscall::SysProcAttr attr;
             attr.Cloneflags = gopp::syscall::CLONE_NEWUSER_;

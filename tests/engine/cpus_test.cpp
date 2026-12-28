@@ -893,7 +893,7 @@ TEST_F(CpusTest, ENGINE005_TheRecordedLimitIsReplacedWhenNoJobHoldsACpu) {
 }
 
 TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: CPU affinity (docs/windows-port.md, milestone 2)";
 #else
     if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";

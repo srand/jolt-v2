@@ -346,10 +346,11 @@ bool IsExecutable(const std::string& path);
 // Skips a test whose workspace builds for Linux with g++, as the
 // configuration linux-amd64-gcc or the builtin configuration host there: on
 // Windows, which has no g++ (and under wine, which runs no Linux program),
-// with that reason (docs/windows-port.md). On Linux it does nothing.
-#if defined(_WIN32)
+// with that reason (docs/windows-port.md), and on macOS, whose toolchain is
+// clang (docs/macos-port.md). On Linux it does nothing.
+#if !defined(__linux__)
 #define JOLT_SKIP_LINUX_WORKSPACE() \
-    GTEST_SKIP() << "Linux only: the test's workspace builds for Linux with g++, which Windows doesn't have (docs/windows-port.md)"
+    GTEST_SKIP() << "Linux only: the test's workspace builds for Linux with g++, which this machine doesn't have (docs/windows-port.md, docs/macos-port.md)"
 #else
 #define JOLT_SKIP_LINUX_WORKSPACE() (void)0
 #endif

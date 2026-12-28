@@ -208,6 +208,11 @@ set_target_properties(jolt_lib PROPERTIES OUTPUT_NAME jolt)
 jolt_compile_settings(jolt_lib)
 target_include_directories(jolt_lib PUBLIC src)
 target_link_libraries(jolt_lib PUBLIC ${jolt_gopp_libraries} blake3 jolt_proto)
+if(APPLE)
+  # libstdc++'s std::format converts a locale's text with iconv, which isn't
+  # in macOS' libSystem.
+  target_link_libraries(jolt_lib PUBLIC iconv)
+endif()
 
 # ---------------------------------------------------------------------------
 # The jolt client.
