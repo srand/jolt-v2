@@ -1601,6 +1601,11 @@ bool NixStoreReadOnly() {
 }
 
 std::optional<std::string> OnPath(const std::string& name) {
+#if defined(__APPLE__)
+    // macOS' /usr/bin/g++ and gcc are Apple's clang, which isn't a gcc
+    // toolchain (docs/macos-port.md).
+    if (name == "g++" || name == "gcc") return std::nullopt;
+#endif
     std::string p(os::Getenv("PATH").view());
     for (std::size_t a = 0; a <= p.size();) {
         std::size_t c = p.find(':', a);

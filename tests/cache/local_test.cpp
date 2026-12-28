@@ -129,11 +129,17 @@ TEST_F(LocalCacheTest, S01_DefaultLocationIsPerUserAndPrivate) {
     EXPECT_EQ(DefaultDirectory(), jolt::paths::FromOS(local.view()).str() + "/jolt");
     return;
 #endif
+#if defined(__APPLE__)
+    auto [home, hasHome] = gopp::os::LookupEnv("HOME");
+    ASSERT_TRUE(hasHome);
+    EXPECT_EQ(DefaultDirectory(), home.str() + "/Library/Caches/jolt");
+#else
     auto [saved, old] = gopp::os::LookupEnv("XDG_CACHE_HOME");
     (void)gopp::os::Setenv("XDG_CACHE_HOME", join(dir, "xdg"));
     EXPECT_EQ(DefaultDirectory(), join(dir, "xdg", "jolt"));
     if (old) (void)gopp::os::Setenv("XDG_CACHE_HOME", saved);
     else (void)gopp::os::Unsetenv("XDG_CACHE_HOME");
+#endif
 
     auto c = open();
     EXPECT_EQ(permOf(cacheDir), 0700u);

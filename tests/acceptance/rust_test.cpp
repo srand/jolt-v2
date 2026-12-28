@@ -187,6 +187,7 @@ protected:
     std::string serdeCrate, ccCrate;
 
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         if (!onPath("rustc") || !onPath("cargo")) GTEST_SKIP() << "no rustc and cargo on PATH: the Rust rules aren't tested (RUST-001)";
         makeWorkspace("rust-");
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {

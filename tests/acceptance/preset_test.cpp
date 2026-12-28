@@ -116,6 +116,7 @@ TEST_F(PresetTest, DSL020_S03_APresetIsntATask) {
 }
 
 TEST_F(PresetTest, DSL020_S04_ChangingAPresetRebuildsTheTasksThatUseIt) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
     auto fingerprints = [&](const std::string& request) {
         SessionOptions o;

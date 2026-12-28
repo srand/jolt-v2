@@ -539,6 +539,7 @@ TEST_F(GitTest, DOWNLOAD002_S08_ASubmoduleUrlThatIsntHttpsFailsTheJob) {
 // here stands for rule.cmake { srcdir = src.dir } (CMAKE-001 S26): it
 // reads the checkout's directory as its input, as a configure job would.
 TEST_F(GitTest, DOWNLOAD002_S09_ALaterRuleOfTheSameTaskBuildsTheCheckout) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("build/rules/configure.rules", R"(host sh
 
 rule configure {
@@ -571,6 +572,7 @@ rule configure {
 // Without a result, the checkout is provided as git.dir in task scope
 // (DSL-008), which a later use block reads.
 TEST_F(GitTest, DOWNLOAD002_S09_WithoutAResultTheCheckoutIsGitDir) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("build/rules/after.rules", R"(host sh
 
 rule after {

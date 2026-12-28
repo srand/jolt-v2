@@ -173,6 +173,7 @@ TEST_F(ToolsTest, DSL008_S08_AToolRunsWithTheSharedLibrariesBesideIt) {
 }
 
 TEST_F(ToolsTest, DSL008_AChangedToolRebuildsTheJobsThatRunIt) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     ASSERT_EQ(run({"api"}).exit_code, 0);
     write("greeter/src/lib.cpp", "const char* greeting() { return \"hi\"; }\n");
     auto r = run({"api"});

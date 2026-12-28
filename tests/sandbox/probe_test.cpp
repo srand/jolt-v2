@@ -31,7 +31,7 @@ namespace {
 }  // namespace
 
 TEST(SandboxProbe, ASuccessfulProbeIsAvailableWhateverTheSysctlsSay) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
 #else
     // Where AppArmor restricts user namespaces but a profile allows them for
@@ -44,7 +44,7 @@ TEST(SandboxProbe, ASuccessfulProbeIsAvailableWhateverTheSysctlsSay) {
 }
 
 TEST(SandboxProbe, AppArmorRestrictionNamesTheProfileTheExecutableAndTheCommand) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
 #else
     // Under Ubuntu's restriction creating the namespace works and the mount
@@ -66,7 +66,7 @@ TEST(SandboxProbe, AppArmorRestrictionNamesTheProfileTheExecutableAndTheCommand)
 }
 
 TEST(SandboxProbe, EveryFailedStepIsAFailureNamingTheStep) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
 #else
     const std::pair<Step, const char*> steps[] = {
@@ -92,7 +92,7 @@ TEST(SandboxProbe, EveryFailedStepIsAFailureNamingTheStep) {
 }
 
 TEST(SandboxProbe, DisabledUserNamespacesSayHowToEnableThem) {
-#if defined(_WIN32)
+#if !defined(__linux__)
     GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
 #else
     HostFacts h = plainHost();

@@ -99,6 +99,7 @@ rule seen {
 class LayoutTest : public WorkspaceTest {
 protected:
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         HelperOnPath();  // host jolttest
         makeWorkspace("layout-");
         WriteFile(Join(ws, "jolt.workspace"), workspaceText);

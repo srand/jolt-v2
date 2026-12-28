@@ -403,6 +403,7 @@ TEST_F(CompleteTest, CLI001_JoltInspectTakesOneRequest) {
 }
 
 TEST_F(CompleteTest, CLI001_S21_CompletingJobsRunsNothingAndChangesNothing) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/jolt.build", libBuild(" = \"x\""));
     auto listing = [&](const std::string& dir) {
         std::vector<std::string> out;

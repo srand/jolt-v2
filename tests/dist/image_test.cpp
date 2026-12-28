@@ -280,6 +280,7 @@ protected:
 // ---- DIST-009: Jolt's container image
 
 TEST_F(JoltImageTest, DIST009_S01_TheImageHoldsOnlyJoltAndTheTrustedRootCertificates) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run(ws, cache, {"jolt.image:revision=0123456789abcdef0123456789abcdef01234567"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto [archive, digestFile] = published(ws);
@@ -343,6 +344,7 @@ TEST_F(JoltImageTest, DIST009_S01_TheImageHoldsOnlyJoltAndTheTrustedRootCertific
 }
 
 TEST_F(JoltImageTest, DIST009_S02_BuildingTheImageAgainFromTheSameCommitGivesTheSameDigest) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     const std::string request = "jolt.image:revision=0123456789abcdef0123456789abcdef01234567";
     auto r = run(ws, cache, {request});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -420,6 +422,7 @@ TEST_F(JoltImageTest, DIST009_S03_TheContainersArgumentsAreJoltsArguments) {
 }
 
 TEST_F(JoltImageTest, DIST009_S04_AReleasePushesTheImageUnderItsVersionOnly) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     const std::string revision = "0123456789abcdef0123456789abcdef01234567";
     // The registry double stands for ghcr.io, under srand/ as there.
     auto r = run(ws, cache, {std::format("jolt.image.release:version=1.2.0,revision={},registry='{}/srand'", revision, host())});

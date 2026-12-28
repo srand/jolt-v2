@@ -131,6 +131,7 @@ TEST_F(CxxTest, CXX004_S03_ObjectsOfSameNamedSourcesDontCollide) {
 }
 
 TEST_F(CxxTest, CXX004_S06_ArchivesAreDeterministic) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     ASSERT_EQ(run({"lib"}).exit_code, 0);
     std::string first = read(Join(ws, ".jolt", "out", "linux-amd64-gcc", "lib", "archive", "liblib.a"));
     // Built again from scratch, with another cache, a second later.
@@ -141,6 +142,7 @@ TEST_F(CxxTest, CXX004_S06_ArchivesAreDeterministic) {
 }
 
 TEST_F(CxxTest, CXX004_ACompilerErrorFailsTheJobAndShowsItsOutput) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/src/io/util.cpp", "#include \"lib.h\"\nconst char* io() { return 42; }\n");
     auto r = run({"lib"});
     EXPECT_EQ(r.exit_code, 1);

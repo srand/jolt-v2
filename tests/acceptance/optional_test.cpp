@@ -218,6 +218,7 @@ TEST_F(OptionalTest, DSL033_NoneIsReservedForParamsLoopVariablesAndDefinitions) 
 }
 
 TEST_F(OptionalTest, DSL033_S09_ABareMetalConfigurationMayWriteOsNone) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     const std::string cfg = "\nconfig mcu {\n  os        = none\n  arch      = \"armv7em\"\n  toolchain = \"gcc\"\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n  }\n}\n"
                             "\nconfig mcu2 {\n  os        = \"none\"\n  arch      = \"armv7em\"\n  toolchain = \"gcc\"\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n  }\n}\n";
     write("jolt.workspace", workspace(cfg));

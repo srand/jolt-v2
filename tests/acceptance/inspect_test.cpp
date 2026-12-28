@@ -246,6 +246,7 @@ TEST_F(InspectTest, ENGINE009_S07_SaltedFingerprints) {
 }
 
 TEST_F(InspectTest, ENGINE009_S08_JsonOutputForTools) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto [code, text] = cli({"--json", "lib:backend=epoll"});
     ASSERT_EQ(code, 0) << text;
     EXPECT_TRUE(text.starts_with("{\"task\":\"lib\"")) << text;
@@ -290,6 +291,7 @@ TEST_F(InspectTest, ENGINE009_AnUnknownTaskIsReportedAsJoltBuildReportsIt) {
 }
 
 TEST_F(InspectTest, ENGINE009_S10_TheDefaultLevelShowsNoJobsAndFingerprintsNothing) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     // A toolchain that isn't installed: discovering it would fail.
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
@@ -893,6 +895,7 @@ TEST_F(InspectTest, DSL028_S12_JoltInspectNamesAnOverrideAsTheOriginOfAValue) {
 // job's bootstrap and values, DSL-025) are shown as files with their lines,
 // not as arguments.
 TEST_F(InspectTest, ENGINE009_S05_TheFilesAJobWritesBeforeItRunsAreShownAsFiles) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     if (!OnPath("python3")) GTEST_SKIP() << "no python3 on PATH";
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc

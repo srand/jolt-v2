@@ -185,6 +185,7 @@ protected:
     std::string savedDockerConfigValue;
 
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         HelperOnPath();  // host jolttest
         makeWorkspace("chart-");
         jolt::testing::deploy::LayOutDeploy(ws);

@@ -32,6 +32,7 @@ rule board {
 class ConfigReadsTest : public WorkspaceTest {
 protected:
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         makeWorkspace("config-reads-");
         configure("amd64", "stm32f4");
         write("build/rules/standins.rules", rules);

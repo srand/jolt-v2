@@ -246,6 +246,7 @@ TEST_F(BuildTest, DSL011_EveryErrorInAJoltWorkspaceExitsWithCode2) {
 // compile in host has the identity of its compile in a configuration that
 // names that toolchain.
 TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigurationHost) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto cc = OnPath("x86_64-unknown-linux-gnu-gcc");
     if (!cc) cc = OnPath("gcc");
     if (!cc) GTEST_SKIP() << "no gcc on PATH";

@@ -275,6 +275,7 @@ TEST_F(FilesTest, FILES001_S02_AnAssignedTreeIsReadAsAResultAndPublishesNoTreeAr
 }
 
 TEST_F(FilesTest, FILES001_S03_OnlyAChangeToASourceBuildsTheTreeAgain) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     ASSERT_EQ(run({"app.release"}).exit_code, 0) << printed;
     write("release/docs/README.md", "# App, changed\n");
@@ -419,6 +420,7 @@ TEST_F(FilesTest, FILES001_AnEmptyTreeAndATreeArtifactReadByAnotherTask) {
 // the directory input of another task's command job: the job sees the
 // tree's files below it.
 TEST_F(FilesTest, DSL037_TheRootOfATreeArtifactIsADirectoryInputOfAnotherTasksJob) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     write("build/rules/ls.rules", "rule ls.dir {\n  param dir: path\n  use host.jolttest\n  job {\n    inputs  = [dir]\n    outputs = [\"ls.txt\"]\n"
                                   "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"lsdirs\", \"${out}/ls.txt\", dir]\n  }\n"
@@ -463,6 +465,7 @@ TEST_F(FilesTest, FILES002_S01_ATreeResultIsPackedAsATarGzWithFixedMetadataInPat
 }
 
 TEST_F(FilesTest, FILES002_S02_TheSameTreeGivesAByteIdenticalArchiveInAnotherWorkspace) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     const std::string other = Join(base, "elsewhere", "second");
     workspace(other, 0600, 0700);  // as made with umask 0077
@@ -542,6 +545,7 @@ TEST_F(FilesTest, FILES002_S05_UnpackingTheArchiveGivesBackTheTree) {
 }
 
 TEST_F(FilesTest, FILES002_S06_OnlyAChangeToTheTreePacksTheArchiveAgain) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     background2();
     ASSERT_EQ(run({"app.release"}).exit_code, 0) << printed;

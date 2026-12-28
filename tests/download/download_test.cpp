@@ -181,7 +181,9 @@ protected:
     void SetUp() override {
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
             ++requests;
-            handler(w, r);
+            // A copy, which a handler that outlives the test runs on.
+            auto h = handler;
+            h(w, r);
         }));
         options.transport = server->Client().Transport;
         options.waits = {std::chrono::milliseconds(10), std::chrono::milliseconds(10), std::chrono::milliseconds(10)};

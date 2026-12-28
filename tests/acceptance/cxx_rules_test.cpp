@@ -934,6 +934,7 @@ TEST_F(CxxRulesTest, DSL018_S03_RequiringAnUndefinedSystemLibraryIsAnError) {
 }
 
 TEST_F(CxxRulesTest, DSL018_S04_ALibraryThatIsntInstalledFailsTheLink) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     zlibNet([this](const std::string& r, const std::string& t) { write(r, t); }, "[\"z\", \"nosuchlib\"]");
     auto r = run({"app"}, true);
     EXPECT_EQ(r.exit_code, 1);
@@ -1091,6 +1092,7 @@ rule peek {
 }
 
 TEST_F(CxxRulesTest, ENGINE010_S01_OnlyTheNamedCompileRuns) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run({"lib@linux-amd64-gcc:src/a.cpp.o"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded lib@linux-amd64-gcc cxx.compile src/a.cpp.o"), std::string::npos) << printed;
@@ -1120,6 +1122,7 @@ const std::string jl = "jolt.lib@linux-amd64-gcc";
 class OutputPatternTest : public CxxRulesTest {
 protected:
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         CxxRulesTest::SetUp();
         write("jl/jolt.build", R"(task jolt.lib {
   use rule.cxx.library

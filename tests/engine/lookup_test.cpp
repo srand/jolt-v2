@@ -135,6 +135,7 @@ TEST_F(LookupTest, IDENT002_TheBaseFingerprintIsTheSameWithASharedCandidateList)
 // A record matches if every header it lists is a candidate with that
 // content now; the compiles with the same candidates share their list.
 TEST_F(LookupTest, IDENT002_ARecordMatchesOnlyCandidatesWithTheirContentNow) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto exec = executor();
     auto a = compile("lib/a.cpp", {"lib/x.h", "lib/y.h"});
     auto b = compile("lib/b.cpp", {"lib/x.h", "lib/y.h"});
@@ -169,6 +170,7 @@ TEST_F(LookupTest, IDENT002_ARecordMatchesOnlyCandidatesWithTheirContentNow) {
 // looked up, with the base fingerprint and the record of a compile that
 // lists the same headers itself, without that list being made.
 TEST_F(LookupTest, IDENT002_ASharedCandidateListInRunsIsntMadeForALookup) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto path = [](int k) { return jolt::dsl::Value::Path("lib/h" + std::to_string(k) + ".h"); };
     std::vector<jolt::dsl::Value> first, second;
     for (int k = 0; k < 100; ++k) first.push_back(path(k));

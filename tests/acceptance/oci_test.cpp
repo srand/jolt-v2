@@ -522,6 +522,7 @@ TEST_F(OciTest, DOCKER003_S01_TheImageIsPushedUnderItsTags) {
 }
 
 TEST_F(OciTest, DOCKER003_S02_APushJobRunsInEveryBuildNeverFromTheCache) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     app();
     ASSERT_EQ(run({"app.push"}).exit_code, 0) << printed;
     EXPECT_EQ(count("POST", "/blobs/uploads/"), 2u);
@@ -1968,6 +1969,7 @@ TEST_F(OciSameTaskTest, DOCKER002_S06_TheSameTaskPullsAnImageAndBuildsOnIt) {
 // platform: the image archive, its name, the file holding the digest of its
 // image manifest, and its platform.
 TEST_F(OciSameTaskTest, DOCKER002_TheResultHoldsArchiveNameDigestAndPlatform) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("build/rules/copy.rules", copyRules);
     task(pull("base = ", "linux/arm64") +
          "  use rule.test.copy { file = base.digest }\n"
@@ -1990,6 +1992,7 @@ TEST_F(OciSameTaskTest, DOCKER002_TheResultHoldsArchiveNameDigestAndPlatform) {
 // address of rule.oci.pull's string param digest, can't be declared as a
 // path by another rule (DSL-008 rule 14), so a use block reads it.
 TEST_F(OciSameTaskTest, DOCKER002_WithoutAResultTheFieldsAreProvidedIntoTheFamily) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("build/rules/copy.rules", copyRules);
     write("build/rules/probe.rules", R"(rule test.probe {
   param archive: path from oci.archive
@@ -2666,6 +2669,7 @@ TEST_F(OciRunTest, DOCKER004_S11_AStepForAForeignPlatformRunsUnderARegisteredEmu
 }
 
 TEST_F(OciRunTest, DOCKER004_S12_AStepForAForeignPlatformWithoutAnEmulatorFailsNamingThePlatform) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     fakeRunSupport();
     extra.binfmt_dir = Join(base, "machine", "binfmt_misc");
     MkdirAll(*extra.binfmt_dir);

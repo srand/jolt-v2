@@ -756,6 +756,8 @@ TEST(ContractDIST002, TheWorkerRegistersWithEveryFieldAndHeartbeatsWithinTheInte
     ASSERT_TRUE(r.Platform);
 #if defined(_WIN32)
     EXPECT_EQ(std::string(r.Platform->Os.view()), "windows");  // linux, macos or windows
+#elif defined(__APPLE__)
+    EXPECT_EQ(std::string(r.Platform->Os.view()), "macos");
 #else
     EXPECT_EQ(std::string(r.Platform->Os.view()), "linux");
 #endif
