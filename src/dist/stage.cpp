@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace jolt::dist {
@@ -133,6 +134,11 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
     // placed as a copy of what it names once the files are (CACHE-004).
     const bool copies = cache::LinksUnavailable();
     std::vector<cache::FileEntry> entries;  // with copies: every file, link and empty directory, by its path below dest
+#if defined(_WIN32)
+    // A link is made as one to a file or as one to a directory, as what it
+    // names is when it is made: once all else is placed.
+    std::vector<std::pair<std::string, std::string>> later;  // where, target
+#endif
     std::function<std::optional<std::string>(const Digest&, const std::string&, const std::string&)> place =
         [&](const Digest& d, const std::string& at, const std::string& rel) -> std::optional<std::string> {
         auto got = local_.Get({d});
@@ -163,7 +169,11 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
                 break;
             case EntryKind::symlink:
                 if (copies) break;  // below
+#if defined(_WIN32)
+                later.emplace_back(p, e.target);
+#else
                 if (auto err = os::Symlink(e.target, p)) return std::format("{}: can't create the link: {}", p, util::ErrnoText(err));
+#endif
                 break;
             case EntryKind::file:
             case EntryKind::executable: {
@@ -192,6 +202,21 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
         return std::nullopt;
     };
     if (auto err = place(root, dest, "")) return err;
+#if defined(_WIN32)
+    // One that names another link after that one, while there are such.
+    for (bool any = true; !later.empty();) {
+        const std::size_t before = later.size();
+        for (auto l = later.begin(); l != later.end();) {
+            if (any && os::Stat(filepath::Join(filepath::Dir(l->first), l->second)).second) {
+                ++l;
+                continue;
+            }
+            if (auto err = os::Symlink(l->second, l->first)) return std::format("{}: can't create the link: {}", l->first, util::ErrnoText(err));
+            l = later.erase(l);
+        }
+        any = later.size() < before;
+    }
+#endif
     for (const auto& f : entries) {
         if (!f.IsLink()) continue;
         if (auto err = cache::PlaceLinkCopy(entries, f.path, filepath::Join(dest, f.path).str(), [&](const cache::FileEntry& e) { return local_.PathOf(e.hash); })) {

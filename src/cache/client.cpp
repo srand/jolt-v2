@@ -836,6 +836,7 @@ Client::Result<Client::Downloaded> Client::downloadInto(Downloaded d, const std:
             if (auto e = PlaceLinkCopy(d.manifest.files, f.path, to, [&](const FileEntry& e) { return filepath::Join(dir, e.path).str(); })) return CallError{codes::DataLoss, *e};
             continue;
         }
+        MakeLinkedDirectory(d.manifest.files, f.path, to);
         if (auto lec = PlaceLink(f.link_target, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, lec.message())};
     }
     return d;

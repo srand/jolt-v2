@@ -266,6 +266,21 @@ bool LinksUnavailable() {
 #endif
 }
 
+void MakeLinkedDirectory([[maybe_unused]] const std::vector<FileEntry>& entries, [[maybe_unused]] const std::string& path,
+                         [[maybe_unused]] const std::string& to) {
+#if defined(_WIN32)
+    if (!to.ends_with("/" + path)) return;
+    auto named = ResolveLink(entries, path);
+    if (!named || named->empty()) return;
+    for (const auto& e : entries) {
+        if ((e.IsDirectory() && e.path == *named) || e.path.starts_with(*named + "/")) {
+            (void)os::MkdirAll(to.substr(0, to.size() - path.size()) + *named, 0777);
+            return;
+        }
+    }
+#endif
+}
+
 std::error_code PlaceLink(const std::string& target, const std::string& to) {
     if (auto [fi, err] = os::Lstat(to); !err) {
         if (auto rerr = os::Remove(to)) return errorCode(rerr);

@@ -58,6 +58,12 @@ std::string RelativeLinkTarget(const std::string& path, const std::string& targe
 // privilege or developer mode (CACHE-004). Never on Linux and macOS.
 bool LinksUnavailable();
 
+// Before the link at path of entries is made at to, that artifact's file
+// path: on Windows, where a link is made as one to a file or as one to a
+// directory, as what it names is when it is made, makes the directory that
+// it names, which may be placed only after it. Nothing on Linux and macOS.
+void MakeLinkedDirectory(const std::vector<FileEntry>& entries, const std::string& path, const std::string& to);
+
 // Places the link at to with its target, replacing a file or link there.
 std::error_code PlaceLink(const std::string& target, const std::string& to);
 

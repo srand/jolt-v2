@@ -442,6 +442,7 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
             // As a link in the cache too, where links can be made: "l
             // <target length> <target> <path>".
             if (!LinksUnavailable()) {
+                MakeLinkedDirectory(entries, f, to);
                 if (auto err = os::Symlink(entry.link_target, to)) {
                     cleanup();
                     return std::format("{}: can't store the symbolic link {}: {}", dir_, f, message(err));
@@ -698,6 +699,7 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const s
             return std::format("the artifact {} in the local cache is corrupt ({} isn't the symbolic link its manifest lists); it was removed", fp, f.path);
         }
         (void)os::MkdirAll(filepath::Dir(to), 0777);
+        MakeLinkedDirectory(entries, f.path, to);
         if (auto lec = PlaceLink(f.link_target, to)) return std::format("{}: {}", to, lec.message());
         return std::nullopt;
     }

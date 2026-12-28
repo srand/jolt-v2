@@ -1269,6 +1269,17 @@ TEST_F(LinksInLocalCacheTest, CACHE004_ALinkIntoAnotherDirectoryIsStoredAndPlace
     EXPECT_TRUE(c->Has(fp('a')));
 }
 
+TEST_F(LinksInLocalCacheTest, CACHE004_ALinkToADirectoryPlacedAfterItLeadsToItsFiles) {
+    auto c = open();
+    write("usr/lib/a.txt", "a");
+    link("lib", "usr/lib");
+    ASSERT_FALSE(c->Store(fp('a'), out, {"lib", "usr/lib/a.txt"}, ""));
+    const std::string to = join(dir, "placed");
+    ASSERT_FALSE(c->Extract(fp('a'), to, LocalCache::Place::copy));
+    EXPECT_EQ(read(join(to, "lib/a.txt")), "a");
+    EXPECT_TRUE(c->Has(fp('a')));
+}
+
 TEST_F(LinksInLocalCacheTest, CACHE004_ALinkCountsZeroBytesTowardTheLimit) {
     auto c = open();
     write("bin/busybox", std::string(100000, 'x'));
