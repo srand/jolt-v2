@@ -608,7 +608,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // -print-prog-name: its program directories, then <target>-<prog> and
     // <prog> where the driver runs a program it doesn't find there from.
     std::vector<const char*> progs = {"as", "ld"};
-    if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", LtoPlugin};
+    if (kind == "gcc") progs = {"cc1", "cc1plus", "lto1", "collect2", "as", "ld", "lto-wrapper", LtoPlugin};
     auto lookUp = [&](const std::string& prog) {
         std::optional<std::string> found = findIn(spec.program_dirs, prog);
         if (!found && !spec.target.empty()) found = byName(spec.target + "-" + prog);
