@@ -75,6 +75,17 @@ config linux-arm64-gcc {
 // The content of the LFS object of the test repository with LFS.
 const std::string lfsContent = "the large file's content\n";
 
+// What git trusts the tests' own CA with. Windows' git verifies with
+// schannel, which refuses a certificate whose revocation it can't check, as
+// that of a CA without a revocation list: it uses its OpenSSL instead.
+std::vector<std::pair<std::string, std::string>> trusting(const std::string& ca) {
+    std::vector<std::pair<std::string, std::string>> env = {{"GIT_SSL_CAINFO", ca}};
+#if defined(_WIN32)
+    env.insert(env.end(), {{"GIT_CONFIG_COUNT", "1"}, {"GIT_CONFIG_KEY_0", "http.sslBackend"}, {"GIT_CONFIG_VALUE_0", "openssl"}});
+#endif
+    return env;
+}
+
 class GitTest : public ::testing::Test {
 protected:
     std::string base, ws, cache, srv, work;
@@ -301,7 +312,7 @@ protected:
         o.requests = std::move(req);
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
-        o.git.env = {{"GIT_SSL_CAINFO", Join(base, "ca.pem")}};
+        o.git.env = trusting(Join(base, "ca.pem"));
         o.client_config = Join(base, "client.conf");
         o.machine_file = Join(base, "machine.conf");
         std::vector<std::pair<std::string, std::string>> env;
@@ -322,7 +333,7 @@ protected:
         o.requests = std::move(req);
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
-        o.git.env = {{"GIT_SSL_CAINFO", Join(base, "ca.pem")}};
+        o.git.env = trusting(Join(base, "ca.pem"));
         return RunSession(o);
     }
     std::size_t requestCount() {
@@ -394,7 +405,7 @@ TEST_F(GitTest, ENGINE003_ASecondInterruptStopsAFetchInProgress) {
     o.cwd = ws;
     o.requests = {"ryml_src"};
     o.cache_dir = cache;
-    o.git.env = {{"GIT_SSL_CAINFO", Join(base, "ca.pem")}};
+    o.git.env = trusting(Join(base, "ca.pem"));
     o.print = [&](const std::string& s) {
         std::lock_guard g(printedMu);
         printed += s;

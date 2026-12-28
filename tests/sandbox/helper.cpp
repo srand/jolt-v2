@@ -698,17 +698,22 @@ int run(const std::vector<std::string>& a) {
     }
     if (cmd == "ignore-term" || cmd == "on-term") {
         need(2);
-        if (cmd == "ignore-term") {
-            os::signal::Ignore(gopp::syscall::SIGTERM_);
-        } else {
-            auto c = gopp::make_chan<os::Signal>(1);
-            os::signal::Notify(c, gopp::syscall::SIGTERM_);
-            gopp::go([c] {
-                c.recv();
-                out("terminating\n");
-                os::Exit(0);
-            });
-        }
+        // The request to terminate (SANDBOX-003 rule 3): SIGTERM, and on
+        // Windows CTRL_BREAK_EVENT, which go++ gives as SIGINT, as Go does.
+#if defined(_WIN32)
+        const auto request = gopp::syscall::SIGINT_;
+#else
+        const auto request = gopp::syscall::SIGTERM_;
+#endif
+        const bool ignored = cmd == "ignore-term";
+        auto c = gopp::make_chan<os::Signal>(1);
+        os::signal::Notify(c, request);
+        gopp::go([c, ignored] {
+            c.recv();
+            if (ignored) return;
+            out("terminating\n");
+            os::Exit(0);
+        });
         out("started\n");
         gopp::time::Sleep(seconds(a[1]));
         return 0;
