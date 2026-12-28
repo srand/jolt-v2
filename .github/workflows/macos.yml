@@ -114,3 +114,21 @@ jobs:
         run: |
           ulimit -n 10240
           python3 third_party/go++/tests/run.py build/cmake/jolt.tests
+
+      # Temporary: the crash in chanSend that GitTest had once.
+      - name: Diagnose
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: |
+          ulimit -n 10240
+          xcrun objdump -d --no-show-raw-insn --disassemble-symbols=__ZN4gopp6detail8chanSendEPNS0_5hchanEPvb build/cmake/jolt.tests | head -260
+          end=$((SECONDS + 720))
+          loop() {
+            n=0
+            while [ $SECONDS -lt $end ]; do
+              n=$((n + 1))
+              build/cmake/jolt.tests --gtest_brief=1 --gtest_filter='GitTest.DOWNLOAD002_S0*:GitTest.ENGINE003*' > "$RUNNER_TEMP/diag.$1" 2>&1 || { echo "== loop $1, run $n"; grep -v '^$' "$RUNNER_TEMP/diag.$1" | head -60; }
+            done
+            echo "loop $1: $n runs"
+          }
+          loop 1 & loop 2 & loop 3 & loop 4 & loop 5 & wait
