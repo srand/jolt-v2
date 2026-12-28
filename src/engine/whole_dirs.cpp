@@ -32,7 +32,7 @@ std::shared_ptr<const WholeDirs::Listing> WholeDirs::read(const std::string& dir
     // Its time first: an entry added while it is listed changes it.
     files::Stat_t st;
     const bool statted = !files::Lstat(dir, &st);
-    if (statted) l->mtime_ns = st.Mtim.Nano();
+    if (statted) l->mtime_ns = files::ModTimeNs(st);
     auto [entries, err] = os::ReadDir(dir);
     l->ok = statted && !err;
     for (const auto& e : entries) {
@@ -90,7 +90,7 @@ std::shared_ptr<const WholeDirPlan> WholeDirs::Plan(const std::string& below, co
 std::optional<std::string> WholeDirs::Changed(const WholeDirPlan& plan) {
     for (const auto& [dir, was] : plan.listed) {
         files::Stat_t st;
-        if (files::Lstat(dir, &st) || st.Mtim.Nano() != was->mtime_ns) return dir;
+        if (files::Lstat(dir, &st) || files::ModTimeNs(st) != was->mtime_ns) return dir;
     }
     return std::nullopt;
 }
@@ -98,7 +98,7 @@ std::optional<std::string> WholeDirs::Changed(const WholeDirPlan& plan) {
 std::optional<std::string> WholeDirs::Added(const WholeDirPlan& plan) {
     for (const auto& [dir, was] : plan.listed) {
         files::Stat_t st;
-        if (!files::Lstat(dir, &st) && st.Mtim.Nano() == was->mtime_ns) continue;
+        if (!files::Lstat(dir, &st) && files::ModTimeNs(st) == was->mtime_ns) continue;
         // What it holds now: nothing, if it is gone.
         const auto now = read(dir);
         if (now->other) return dir;

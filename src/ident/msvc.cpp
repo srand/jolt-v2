@@ -175,11 +175,11 @@ std::optional<std::string> toolsVersionOfCl(std::string_view cl, std::string_vie
 // link, of the link itself; "-" for what can't be read.
 std::string fileIdStamp(const std::string& p) {
     files::Stat_t l;
-    std::string out = p + " " + (files::Lstat(p, &l) ? std::string("-") : std::format("{} {} {} {}", l.Ino, l.Size, l.Mtim.Nano(), l.Mode));
+    std::string out = p + " " + (files::Lstat(p, &l) ? std::string("-") : std::format("{} {} {} {}", l.Ino, l.Size, files::ModTimeNs(l), l.Mode));
     auto [f, err] = os::Open(p);
     if (err) return out + " -\n";
     files::Stat_t st;
-    out += files::Fstat(*f, &st) ? std::string(" -") : std::format(" {} {} {}", st.Ino, st.Size, st.Mtim.Nano());
+    out += files::Fstat(*f, &st) ? std::string(" -") : std::format(" {} {} {}", st.Ino, st.Size, files::ModTimeNs(st));
     (void)f->Close();
     return out + "\n";
 }
@@ -187,7 +187,7 @@ std::string fileIdStamp(const std::string& p) {
 // A directory's modification time to the nanosecond, "-" if it isn't there.
 std::string dirStamp(const std::string& p) {
     files::Stat_t st;
-    return p + " " + (files::Stat(p, &st) ? std::string("-") : std::to_string(st.Mtim.Nano())) + "\n";
+    return p + " " + (files::Stat(p, &st) ? std::string("-") : std::to_string(files::ModTimeNs(st))) + "\n";
 }
 
 constexpr std::string_view stampsHeader = "jolt msvc stamps 1\n";

@@ -41,6 +41,14 @@ NoEcho::~NoEcho() {
 
 #else
 
+namespace {
+#if defined(__APPLE__)
+constexpr auto GetTermios = unix::TIOCGETA_, SetTermios = unix::TIOCSETA_;
+#else
+constexpr auto GetTermios = unix::TCGETS_, SetTermios = unix::TCSETS_;
+#endif
+}  // namespace
+
 std::optional<std::uint32_t> EnableVirtualTerminal(os::File&) { return std::nullopt; }
 
 void RestoreConsoleMode(os::File&, std::uint32_t) {}
@@ -48,17 +56,17 @@ void RestoreConsoleMode(os::File&, std::uint32_t) {}
 NoEcho::NoEcho(os::File& f, bool on) {
     if (!on) return;
     const int fd = static_cast<int>(f.Fd());
-    auto [saved, gerr] = unix::IoctlGetTermios(fd, unix::TCGETS_);
+    auto [saved, gerr] = unix::IoctlGetTermios(fd, GetTermios);
     if (gerr) return;
     saved_ = saved;
     unix::Termios t = saved_;
     t.Lflag &= ~unix::ECHO_;
     f_ = &f;
-    active_ = !unix::IoctlSetTermios(fd, unix::TCSETS_, &t);
+    active_ = !unix::IoctlSetTermios(fd, SetTermios, &t);
 }
 
 NoEcho::~NoEcho() {
-    if (active_) (void)unix::IoctlSetTermios(static_cast<int>(f_->Fd()), unix::TCSETS_, &saved_);
+    if (active_) (void)unix::IoctlSetTermios(static_cast<int>(f_->Fd()), SetTermios, &saved_);
 }
 
 #endif

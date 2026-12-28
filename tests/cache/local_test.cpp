@@ -1,6 +1,7 @@
 // Tests of the local cache (CACHE-001), on real directories.
 #include "cache/local.hpp"
 #include "files/paths.hpp"
+#include "files/sys.hpp"
 
 #include "cache/links.hpp"
 #include "sandbox/helper.hpp"
@@ -494,7 +495,7 @@ TEST_F(LocalCacheTest, CACHE001_MatchingTheFirstIncludeRecordOnlyMarksItUsed) {
     c->MatchedIncludeRecord(fp('b'), b);
     const auto used = statOf();
     EXPECT_EQ(used.Ino, before.Ino) << "written again";
-    EXPECT_GT(used.Mtim.Nano(), before.Mtim.Nano()) << "not marked used";
+    EXPECT_GT(jolt::files::ModTimeNs(used), jolt::files::ModTimeNs(before)) << "not marked used";
     EXPECT_EQ(c->IncludeRecords(fp('b')), (std::vector<LocalCache::IncludeRecord>{b, a}));
     c->MatchedIncludeRecord(fp('b'), a);
     EXPECT_NE(statOf().Ino, before.Ino);

@@ -1,8 +1,8 @@
-// The shared cache's store (CACHE-002) on Windows: the shared cache runs on
+// The shared cache's store (CACHE-002) on Windows and macOS: the shared cache runs on
 // Linux only (the product's scope), so Open fails and nothing else is ever
 // reached; the client's side of the shared cache is portable
 // (docs/windows-port.md). Linux's builds compile this file to nothing.
-#if defined(_WIN32)
+#if !defined(__linux__)
 
 #include "cache/shared_store.hpp"
 
@@ -49,4 +49,4 @@ EvictionReport SharedStore::EvictToLimit() { return {}; }
 
 }  // namespace jolt::cache
 
-#endif  // _WIN32
+#endif  // !__linux__

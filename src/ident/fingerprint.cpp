@@ -821,11 +821,7 @@ std::string ProgramStamp() {
     static gopp::sync::Once once;
     static std::string stamp;
     once.Do([] {
-#if defined(_WIN32)
-        auto [self, err] = os::Executable();
-#else
-        auto [self, err] = os::Readlink("/proc/self/exe");
-#endif
+        auto [self, err] = files::SelfExecutable();
         if (err) return;
         auto [fi, serr] = os::Stat(self);
         if (serr) return;
@@ -1032,7 +1028,7 @@ std::string DiscoveryFileStamp(const std::string& path) {
     auto stampOf = [](const std::string& p, bool follow) {
         files::Stat_t st;
         if (follow ? files::Stat(p, &st) : files::Lstat(p, &st)) return std::string("-");
-        return std::format("{} {} {} {}", st.Ino, st.Size, st.Mtim.Nano(), st.Mode);
+        return std::format("{} {} {} {}", st.Ino, st.Size, files::ModTimeNs(st), st.Mode);
     };
     return std::format("{}\n {}\n {}\n {}\n", path, stampOf(path, false), util::WeaklyCanonical(path), stampOf(path, true));
 }
@@ -1084,7 +1080,7 @@ std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std:
     for (const auto& d : dirs) {
         if (!seen.insert(d).second) continue;
         files::Stat_t st;
-        out += "dir " + d + " " + (files::Stat(d, &st) ? std::string("-") : std::format("{} {}", st.Ino, st.Mtim.Nano())) + "\n";
+        out += "dir " + d + " " + (files::Stat(d, &st) ? std::string("-") : std::format("{} {}", st.Ino, files::ModTimeNs(st))) + "\n";
     }
     return out;
 }

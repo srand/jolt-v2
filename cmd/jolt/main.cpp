@@ -18,7 +18,7 @@
 #include <gopp/syscall.hpp>
 #include <gopp/term.hpp>
 
-#if !defined(_WIN32)
+#if defined(__linux__)
 #include <mimalloc.h>
 #endif
 
@@ -36,8 +36,9 @@ namespace {
 // initialization, whose constructor's priority is 101, which would
 // otherwise tell the process to refuse huge pages, and so the programs it
 // starts too, and before the static initializers of the default priority.
-// (Windows's programs keep the UCRT's malloc: ADR-0016 is musl's.)
-#if !defined(_WIN32)
+// (Windows's and macOS's programs keep the system's malloc: ADR-0016 is
+// musl's.)
+#if defined(__linux__)
 [[gnu::constructor(102)]] void smallPages() { mi_option_set(mi_option_allow_thp, 0); }
 #endif
 

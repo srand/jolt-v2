@@ -28,7 +28,7 @@
 #   JOLT_TEST_FILTER  the googletest filter of the CTest test ("*"), as
 #                     jolt.verify's parameter filter
 #   JOLT_MIMALLOC     link mimalloc in place of the C library's malloc
-#                     (ADR-0016; on by default, except for Windows)
+#                     (ADR-0016; on by default on Linux only)
 #   JOLT_PROTOC_GEN_GOPP  a protoc-gen-gopp that runs on this machine, for a
 #                     cross build; by default the one this build makes
 #   GOPP_STATIC       go++'s option, which Jolt's programs follow: link fully
@@ -40,6 +40,9 @@ project(jolt LANGUAGES C CXX ASM)
 set(jolt_mimalloc_default ON)
 if(WIN32)
   # The UCRT's malloc: mimalloc replaces musl's, which Windows doesn't have.
+  set(jolt_mimalloc_default OFF)
+elseif(APPLE)
+  # macOS' malloc, for the same reason (docs/macos-port.md).
   set(jolt_mimalloc_default OFF)
 endif()
 option(JOLT_BUILD_TESTS "Build Jolt's test program jolt.tests and register it with CTest" ON)
@@ -124,11 +127,13 @@ endif()
 # ---------------------------------------------------------------------------
 # The official BLAKE3 C implementation, vendored unmodified (ADR-0009), with
 # its x86-64 assembly for the target's calling convention: System V's, or
-# Win64's in the GNU assembler's syntax. Built without Jolt's warnings as
+# Win64's in the GNU assembler's syntax; or its NEON code for arm64. Built without Jolt's warnings as
 # errors, since it isn't Jolt's code.
 
 if(WIN32)
   file(GLOB blake3_assembly CONFIGURE_DEPENDS third_party/blake3/*_x86-64_windows_gnu.S)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+  set(blake3_assembly third_party/blake3/blake3_neon.c)
 else()
   file(GLOB blake3_assembly CONFIGURE_DEPENDS third_party/blake3/*_x86-64_unix.S)
 endif()
@@ -188,13 +193,14 @@ target_link_libraries(jolt_proto PUBLIC gopp::gopp gopp::protobuf gopp::grpc)
 # Everything of Jolt but main(), shared by the client and the tests:
 # libjolt.a. A new source file in src/<area>/ needs no change here.
 #
-# On Windows (docs/windows-port.md) without Linux's sources: the sandbox's
+# On Windows (docs/windows-port.md) and macOS (docs/macos-port.md) without
+# Linux's sources: the sandbox's
 # (linux.cpp, seccomp.cpp, record.cpp) and the files named *_linux.cpp,
 # whose counterparts are named *_windows.cpp, which Linux's builds compile
 # to nothing. src/builtin/builtin.cpp embeds the builtin rules with #embed.
 
 file(GLOB jolt_sources CONFIGURE_DEPENDS src/*/*.cpp)
-if(WIN32)
+if(WIN32 OR APPLE)
   list(FILTER jolt_sources EXCLUDE REGEX "(/(linux|seccomp|record)|_linux)\\.cpp$")
 endif()
 add_library(jolt_lib STATIC ${jolt_sources})
@@ -227,7 +233,7 @@ if(JOLT_BUILD_TESTS)
     LIBS gtest HEADER gtest/gtest.h)
 
   file(GLOB jolt_test_sources CONFIGURE_DEPENDS tests/*/*.cpp)
-  if(WIN32)
+  if(WIN32 OR APPLE)
     # Without the tests of what is Linux's alone: the seccomp filter, the
     # index's benchmark, the shared cache's server and store, the scheduler
     # (which run only on Linux) and Nix (DIST-005).

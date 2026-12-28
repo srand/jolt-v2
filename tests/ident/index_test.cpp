@@ -4,6 +4,7 @@
 #include "dist/tree.hpp"
 #include "dsl/eval.hpp"
 #include "files/paths.hpp"
+#include "files/sys.hpp"
 #include "engine/discover.hpp"
 #include "ident/index.hpp"
 
@@ -355,7 +356,7 @@ TEST_F(IndexTest, DIST001_TheFileIsntWrittenWhenNothingChanged) {
     build();
     ASSERT_FALSE(gopp::syscall::Stat(file, &after));
     EXPECT_EQ(before.Ino, after.Ino);  // replaced by a rename if written
-    EXPECT_EQ(before.Mtim.Nsec, after.Mtim.Nsec);
+    EXPECT_EQ(jolt::files::ModTimeNs(before) % 1000000000, jolt::files::ModTimeNs(after) % 1000000000);
 #endif
 }
 

@@ -627,7 +627,7 @@ PathState examine(const std::string& p, bool follow) {
     gopp::error err = follow ? files::Stat(p, &st) : files::Lstat(p, &st);
     PathState s;
     if (!err) {
-        s.full = std::format("{} {} {}", st.Ino, st.Size, st.Mtim.Nano());
+        s.full = std::format("{} {} {}", st.Ino, st.Size, files::ModTimeNs(st));
         s.dir = (st.Mode & syscall::S_IFMT_) == syscall::S_IFDIR_ ? std::format("dir {}", st.Ino) : s.full;
         return s;
     }

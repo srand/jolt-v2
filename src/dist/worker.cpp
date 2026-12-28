@@ -6,6 +6,7 @@
 #include "cache/local.hpp"
 #include "cxx/primitives.hpp"
 #include "dist/remote_store.hpp"
+#include "files/sys.hpp"
 #include "dist/server.hpp"
 #include "dist/stage.hpp"
 #include "dist/wire.hpp"

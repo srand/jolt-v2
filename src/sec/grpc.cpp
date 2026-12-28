@@ -24,7 +24,7 @@ std::variant<std::shared_ptr<CertificateFiles>, std::string> CertificateFiles::L
 CertificateFiles::Stamp CertificateFiles::stampOf(const std::string& p) const {
     files::Stat_t st;
     if (files::Stat(p, &st)) return std::nullopt;
-    return std::pair{st.Mtim.Nano(), static_cast<std::uint64_t>(st.Ino)};
+    return std::pair{files::ModTimeNs(st), static_cast<std::uint64_t>(st.Ino)};
 }
 
 std::optional<std::string> CertificateFiles::load() {

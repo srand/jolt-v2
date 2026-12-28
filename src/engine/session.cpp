@@ -3,6 +3,7 @@
 #include "files/inputs.hpp"
 #include "files/paths.hpp"
 #include "files/files.hpp"
+#include "files/sys.hpp"
 
 #include "autotools/autotools.hpp"
 #include "builtin/builtin.hpp"

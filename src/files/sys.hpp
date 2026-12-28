@@ -1,5 +1,5 @@
-// The file system calls Jolt makes below go++'s os package, where Linux and
-// Windows differ (docs/windows-port.md): on Linux these are go++'s syscall
+// The file system calls Jolt makes below go++'s os package, where Linux,
+// macOS and Windows differ (docs/macos-port.md, docs/windows-port.md): on Linux and macOS these are go++'s syscall
 // functions and types themselves, so that Linux's code and its cost stay as
 // they were; on Windows (sys_windows.cpp) what go++ offers for them.
 //
@@ -19,6 +19,13 @@
 // - Space: the size of the file system that holds a path and the bytes
 //   free on it for this user, from statfs(2); on Windows from
 //   GetDiskFreeSpaceEx.
+// - ModTimeNs and ChangeTimeNs: a Stat_t's times in nanoseconds, whose
+//   fields macOS names as its struct stat does.
+// - SelfExecutable: the running program's file: /proc/self/exe's target, or
+//   os::Executable where there is no /proc.
+// - MachineMemory: the machine's memory and what of it is available, in
+//   bytes, on macOS alone, which has no /proc/meminfo: what is available is
+//   the share the kernel's memory pressure level gives.
 // - ProcessAlive: whether a process of that id exists, as kill(pid, 0)
 //   tells; on Windows whether os::FindProcess can open it.
 #pragma once
@@ -28,12 +35,15 @@
 #include <gopp/syscall.hpp>
 #if defined(_WIN32)
 #include <gopp/sys/windows.hpp>
+#elif defined(__APPLE__)
+#include <gopp/sys/unix.hpp>
 #endif
 
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace jolt::files {
 
@@ -66,6 +76,22 @@ using gopp::syscall::Lstat;
 inline gopp::error Fstat(gopp::os::File& f, Stat_t* st) { return gopp::syscall::Fstat(static_cast<int>(f.Fd()), st); }
 #endif
 
+#if defined(__APPLE__)
+inline std::int64_t ModTimeNs(const Stat_t& st) { return st.Mtimespec.Nano(); }
+inline std::int64_t ChangeTimeNs(const Stat_t& st) { return st.Ctimespec.Nano(); }
+#else
+inline std::int64_t ModTimeNs(const Stat_t& st) { return st.Mtim.Nano(); }
+inline std::int64_t ChangeTimeNs(const Stat_t& st) { return st.Ctim.Nano(); }
+#endif
+
+inline std::pair<gopp::string, gopp::error> SelfExecutable() {
+#if defined(__linux__)
+    return gopp::os::Readlink("/proc/self/exe");
+#else
+    return gopp::os::Executable();
+#endif
+}
+
 struct Space {
     std::uint64_t total = 0;  // bytes
     std::uint64_t avail = 0;  // bytes free for this user
@@ -80,10 +106,28 @@ inline std::optional<Space> SpaceOf(const std::string& path) {
     gopp::syscall::Statfs_t st;
     if (gopp::syscall::Statfs(path, &st)) return std::nullopt;
     // The size of the blocks the counts count, as statvfs(3)'s f_frsize.
+#if defined(__APPLE__)
+    const auto fragment = static_cast<std::uint64_t>(st.Bsize);
+#else
     const auto fragment = static_cast<std::uint64_t>(st.Frsize > 0 ? st.Frsize : st.Bsize);
+#endif
     return Space{static_cast<std::uint64_t>(st.Blocks) * fragment, static_cast<std::uint64_t>(st.Bavail) * fragment};
 #endif
 }
+
+#if defined(__APPLE__)
+struct Memory {
+    std::uint64_t total = 0;
+    std::uint64_t avail = 0;
+};
+
+inline std::optional<Memory> MachineMemory() {
+    auto [total, err] = gopp::unix::SysctlUint64("hw.memsize");
+    auto [level, lerr] = gopp::unix::SysctlUint32("kern.memorystatus_level");  // per cent
+    if (err || lerr || total == 0) return std::nullopt;
+    return Memory{total, total / 100 * level};
+}
+#endif
 
 inline bool ProcessAlive(long pid) {
     if (pid <= 0 || pid > 0x7fffffff) return false;

@@ -15,7 +15,7 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
-#if defined(__linux__)
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
 #endif
 #include <gopp/syscall.hpp>
@@ -150,8 +150,8 @@ std::optional<Stamp> stampOf(const std::string& p) {
     Stamp s;
     s.ino = st.Ino;
     s.size = static_cast<std::uint64_t>(st.Size);
-    s.mtime = st.Mtim.Nano();
-    s.ctime = st.Ctim.Nano();
+    s.mtime = files::ModTimeNs(st);
+    s.ctime = files::ChangeTimeNs(st);
     return s;
 }
 
@@ -632,10 +632,17 @@ gopp::error cloneFile(const std::string& from, const std::string& to, os::FileMo
     if (auto cerr = out->Close(); !e) e = cerr;
     if (e) (void)os::Remove(to);
     return e;
+#elif defined(__APPLE__)
+    // clonefile(2), which APFS can do; it fails if to exists.
+    if (auto err = unix::Clonefile(from, to, 0)) return err;
+    if (auto err = os::Chmod(to, mode)) {
+        (void)os::Remove(to);
+        return err;
+    }
+    return nullptr;
 #else
-    // TODO: clonefile(2) on APFS and block cloning on ReFS
-    // (FSCTL_DUPLICATE_EXTENTS_TO_FILE), once go++ has them for macOS and
-    // Windows; until then a hard link or a copy (ENGINE-004 rule 15).
+    // TODO: block cloning on ReFS (FSCTL_DUPLICATE_EXTENTS_TO_FILE), once
+    // go++ has it for Windows; until then a hard link or a copy (ENGINE-004 rule 15).
     (void)from, (void)to, (void)mode;
     return syscall::ENOTSUP_;
 #endif
@@ -652,6 +659,16 @@ gopp::error placeFile(const std::string& from, const std::string& to, LocalCache
         (void)os::Remove(to);
         if (!os::Link(from, to)) return nullptr;
     }
+#if defined(__APPLE__)
+    // A job's own copy of a dependency artifact, cloned where the file
+    // system can (SANDBOX-001 rule 17, ADR-0020).
+    if (place == LocalCache::Place::copy) {
+        if (auto [fi, err] = os::Stat(from); !err) {
+            (void)os::Remove(to);
+            if (!cloneFile(from, to, fi->Mode().Perm() | 0200)) return nullptr;
+        }
+    }
+#endif
     if (place == LocalCache::Place::out) {
         (void)os::Remove(to);
         auto [fi, err] = os::Stat(from);
@@ -1163,8 +1180,8 @@ std::optional<Stamp> stampOfFd(gopp::os::File& f) {
     Stamp s;
     s.ino = st.Ino;
     s.size = static_cast<std::uint64_t>(st.Size);
-    s.mtime = st.Mtim.Nano();
-    s.ctime = st.Ctim.Nano();
+    s.mtime = files::ModTimeNs(st);
+    s.ctime = files::ChangeTimeNs(st);
     return s;
 }
 

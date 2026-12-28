@@ -1,6 +1,7 @@
 #include "engine/execute.hpp"
 #include "engine/job_attempt.hpp"
 #include "files/paths.hpp"
+#include "files/sys.hpp"
 
 #include "builtin/builtin.hpp"
 #include "keep/store.hpp"
@@ -445,10 +446,11 @@ namespace {
 
 // How a dependency's file is placed in a job's staging directory where its
 // sandbox can't show the local cache's own (ViewsDependencies): a hard
-// link, which the job only reads; on Windows each job's own copy
-// (SANDBOX-001 rule 17, ADR-0020), as a hard link shares the cache file's
-// ACL, which the job's grant of read access would change for every job.
-#if defined(_WIN32)
+// link, which the job only reads; on macOS and Windows each job's own copy
+// (SANDBOX-001 rule 17, ADR-0020): on Windows a hard link shares the cache
+// file's ACL, which the job's grant of read access would change for every
+// job; macOS clones the files.
+#if defined(_WIN32) || defined(__APPLE__)
 constexpr cache::LocalCache::Place depPlace = cache::LocalCache::Place::copy;
 #else
 constexpr cache::LocalCache::Place depPlace = cache::LocalCache::Place::link;
@@ -10572,7 +10574,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             mounts.insert(gt->exe);
             exes.push_back(gt->exe);
         }
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs go in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10607,7 +10609,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             mounts.insert(canonical(rt->rustdoc));
             exes.push_back(rt->rustdoc);
         }
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs cargo in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10637,7 +10639,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             mounts.insert(zt->exe);
             exes.push_back(zt->exe);
         }
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs zig in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10728,7 +10730,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back(dt->exe);
         }
         if (dotnet::IsPrimitive(job.kind)) {
-            auto [self, serr] = os::Readlink("/proc/self/exe");
+            auto [self, serr] = files::SelfExecutable();
             if (serr) {
                 res.error = std::format("{}: can't find the jolt executable, which runs csc in the job: {}", req.name, util::ErrnoText(serr));
                 return res;
@@ -10780,7 +10782,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back("/bin/sh");
         }
         if (javaJob) {
-            auto [self, serr] = os::Readlink("/proc/self/exe");
+            auto [self, serr] = files::SelfExecutable();
             if (serr) {
                 res.error = std::format("{}: can't find the jolt executable, which runs the JDK in the job: {}", req.name, util::ErrnoText(serr));
                 return res;
@@ -10824,7 +10826,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back(nt->node);
         }
         nodePrefix = parentPath(parentPath(nodeExe));
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs npm in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10837,7 +10839,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (job.kind == "cxx.link" && std::any_of(runArgs.begin(), runArgs.end(), [](const dsl::Value& a) {
             return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::placeholder && a.segments[0].text == cxx::SplitHelperPlaceholder;
         })) {
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which splits the debug information in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10847,7 +10849,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A lint.run job: Jolt's lint helper runs its program (LINT-001).
     if (lintJob) {
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs the linter in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10859,7 +10861,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // its program, and the toolchain's coverage tools convert its data
     // (COVERAGE-001 rule 4).
     if (covJob) {
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which collects the coverage data in the job: {}", req.name, util::ErrnoText(serr));
             return res;
@@ -10960,7 +10962,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         writeText(slash(pc, "path"), dirs);
         for (const auto& m : modules) writeText(slash(slash(pc, "syslib"), m->resolved.module + ".pc"), pkgconfig::Flattened(m->resolved));
-        auto [self, serr] = os::Readlink("/proc/self/exe");
+        auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which is the job's pkg-config: {}", req.name, util::ErrnoText(serr));
             return res;

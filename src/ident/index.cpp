@@ -167,7 +167,7 @@ std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::int64_t mtimeOf(const files::Stat_t& st) { return st.Mtim.Nano(); }
+std::int64_t mtimeOf(const files::Stat_t& st) { return files::ModTimeNs(st); }
 
 bool isRegular(const files::Stat_t& st) { return (st.Mode & syscall::S_IFMT_) == syscall::S_IFREG_; }
 

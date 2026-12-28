@@ -362,7 +362,7 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
     state_->dir = dir_;
     // Jobs are pinned to CPUs this process may run on (SANDBOX-002), which
     // its affinity may make fewer than the limit counts.
-#if !defined(_WIN32)
+#if defined(__linux__)  // macOS has no affinity
     unix::CPUSet set;
     if (!unix::SchedGetaffinity(0, &set)) {
         for (int c = 0; c < static_cast<int>(set.size() * 64); ++c) {
@@ -409,6 +409,8 @@ MachineMemory ReadMachineMemory() {
 #if defined(_WIN32)
     gopp::windows::MemoryStatusEx st;
     if (!gopp::windows::GlobalMemoryStatusEx(&st)) m = {st.TotalPhys, st.AvailPhys};
+#elif defined(__APPLE__)
+    if (auto mem = files::MachineMemory()) m = {mem->total, mem->avail};
 #else
     auto [data, err] = os::ReadFile("/proc/meminfo");
     auto w = words(err ? std::string_view() : gopp::asStringView(data));

@@ -593,7 +593,7 @@ void Verifier::refresh() {
     files::Stat_t st;
     std::optional<std::tuple<std::uintmax_t, std::int64_t, std::uint64_t>> stamp;
     if (!files::Stat(store_, &st)) {
-        stamp = std::tuple{static_cast<std::uintmax_t>(st.Size), st.Mtim.Nano(), static_cast<std::uint64_t>(st.Ino)};
+        stamp = std::tuple{static_cast<std::uintmax_t>(st.Size), files::ModTimeNs(st), static_cast<std::uint64_t>(st.Ino)};
     }
     // A store that couldn't be read is tried again on every request, since
     // what fixes it, such as its permissions, may not change its stamp.
