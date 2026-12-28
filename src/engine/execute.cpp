@@ -6834,7 +6834,7 @@ std::variant<Executor::TaskToolchainReport, std::string> Executor::taskToolchain
     for (const bool c : {false, true}) {
         const std::string& driver = c ? t.spec.cc : t.spec.cxx;
         sandbox::Spec q = spec;
-        q.argv = {inJob(driver), "-E", "-v", "-x", c ? "c" : "c++", "/dev/null", "-o", "/dev/null"};
+        q.argv = {inJob(driver), "-E", "-v", "-x", c ? "c" : "c++", std::string(os::DevNull), "-o", std::string(os::DevNull)};
         q.env = env;
         q.cwd = inJob(slash(stage, "tmp"));
         q.scratch = slash(slash(stage, "scratch"), c ? "report-c" : "report-c++");
@@ -6917,7 +6917,7 @@ std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDi
         std::string list = trimmed(line.substr(10));
         if (list.starts_with("=")) list.erase(0, 1);
         for (std::size_t k = 0; k <= list.size();) {
-            std::size_t end = list.find(':', k);
+            std::size_t end = list.find(gopp::filepath::ListSeparator, k);
             if (end == std::string::npos) end = list.size();
             std::string dir = list.substr(k, end - k);
             k = end + 1;

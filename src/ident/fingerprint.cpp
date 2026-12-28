@@ -2,6 +2,7 @@
 #include "files/inputs.hpp"
 #include "files/paths.hpp"
 
+#include "ident/nix.hpp"
 #include "ident/run.hpp"
 
 #include "files/sys.hpp"
@@ -47,6 +48,20 @@ std::string under(const std::string& a, const std::string& b) {
 std::string absolute(const std::string& p) {
     auto [abs, err] = filepath::Abs(p);
     return err ? util::CleanKeepingSlash(p) : util::CleanKeepingSlash(p.ends_with('/') ? abs.str() + "/" : abs.str());
+}
+
+// What separates the directories of PATH and of a driver's
+// -print-search-dirs: ':', and ';' on Windows, where a directory has a ':'.
+constexpr char listSeparator = gopp::filepath::ListSeparator;
+
+// The program at path p, and on Windows, where a driver names a program
+// without its extension, also at p.exe; nothing if neither is there.
+std::optional<std::string> programAt(const std::string& p) {
+    if (util::IsRegularFile(p)) return p;
+#if defined(_WIN32)
+    if (util::IsRegularFile(p + ".exe")) return p + ".exe";
+#endif
+    return std::nullopt;
 }
 
 // A modification time as std::filesystem::file_time_type counted it, which
@@ -299,8 +314,9 @@ std::string trim(std::string s) {
 // program under the name its callers use (SANDBOX-001).
 std::optional<std::string> resolveProgram(const std::string& prog, const EnvOverlay* env = nullptr) {
     if (prog.find('/') != std::string::npos) {
-        if (!util::IsRegularFile(prog)) return std::nullopt;
-        return absolute(prog);
+        auto found = programAt(prog);
+        if (!found) return std::nullopt;
+        return absolute(*found);
     }
     std::string p;
     bool given = false;
@@ -314,14 +330,9 @@ std::optional<std::string> resolveProgram(const std::string& prog, const EnvOver
         if (!ok) return std::nullopt;
         p = path.str();
     }
-    for (std::size_t k = 0; k <= p.size();) {
-        std::size_t colon = p.find(':', k);
-        if (colon == std::string::npos) colon = p.size();
-        std::string cand = under(p.substr(k, colon - k), prog);
-        if (colon > k && util::IsRegularFile(cand)) return absolute(cand);
-        k = colon + 1;
-    }
-    return std::nullopt;
+    auto found = FindOnPath(prog, p);
+    if (!found) return std::nullopt;
+    return absolute(*found);
 }
 
 namespace {
@@ -411,7 +422,13 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
                 std::string tok = toks[t];
                 while (!tok.empty() && (tok.front() == '(' || tok.front() == '"' || tok.front() == '\'')) tok.erase(0, 1);
                 while (!tok.empty() && (tok.back() == ')' || tok.back() == '"' || tok.back() == '\'' || tok.back() == ':')) tok.pop_back();
+#if defined(_WIN32)
+                tok = filepath::FromOS(tok).str();
+                if (!filepath::IsAbs(tok)) continue;
+                if (auto found = programAt(tok)) tok = *found;
+#else
                 if (!tok.starts_with('/')) continue;
+#endif
                 const std::string p = util::CleanKeepingSlash(tok);
                 if (p == dir || p.starts_with(dir + "/")) continue;  // its own temporary files
                 if (!util::IsRegularFile(p)) continue;
@@ -472,6 +489,7 @@ void CountToolchainDiscovery() { ++discoveries; }
 
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& driver, const EnvOverlay* env,
                                                               const std::string& cc_driver, gopp::ptr<gopp::context::Context> ctx) {
+    const std::string null(os::DevNull);
     // The driver runs with env's variables, and programs are found on its
     // PATH, if it is given (CXX-005, DIST-005).
     OutputOptions with;
@@ -551,13 +569,13 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         if (!to) continue;
         if (rest.starts_with("=")) rest.erase(0, 1);
         for (std::size_t a = 0; a <= rest.size();) {
-            std::size_t c = rest.find(':', a);
+            std::size_t c = rest.find(listSeparator, a);
             if (c == std::string::npos) c = rest.size();
             if (c > a) to->push_back(rest.substr(a, c - a));
             a = c + 1;
         }
     }
-    auto v = Output({cxx, "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"}, with);
+    auto v = Output({cxx, "-E", "-v", "-x", "c++", null, "-o", null}, with);
     if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx);
     for (std::size_t k = 0; k < v->size();) {
         std::size_t nl = v->find('\n', k);
@@ -570,7 +588,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         for (const auto& d : dirs) {
             const std::string p = under(d, prog);
 #if defined(_WIN32)
-            if (util::IsRegularFile(p)) return util::CleanKeepingSlash(p);  // Windows has no execute permission to check
+            if (auto found = programAt(p)) return util::CleanKeepingSlash(*found);  // Windows has no execute permission to check
 #else
             if (util::IsRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) return util::CleanKeepingSlash(p);
 #endif
@@ -717,7 +735,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         for (const auto* dirs : {&spec.program_dirs, &driverDirs}) {
             for (const auto& d : *dirs) {
                 if (auto [fi, err] = os::Stat(d); err || !fi->IsDir()) continue;
-                path += (path.empty() ? "" : ":") + util::CleanKeepingSlash(d);
+                path += (path.empty() ? "" : std::string(1, listSeparator)) + util::CleanKeepingSlash(d);
             }
         }
         std::erase_if(linkEnv, [](const auto& kv) { return kv.first == "PATH"; });
@@ -726,7 +744,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     spec.include_dirs = includeDirs(*v);
     // The C driver's, asked for separately: a C compile's differ from a
     // C++ compile's (IDE-002 rule 7).
-    auto cv = Output({spec.cc, "-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"}, with);
+    auto cv = Output({spec.cc, "-E", "-v", "-x", "c", null, "-o", null}, with);
     if (!cv) return std::format("{}: can't ask the C compiler for its include directories", spec.cc);
     spec.c_include_dirs = includeDirs(*cv);
     // The runtime files, under the names the driver and the linker use.
@@ -749,7 +767,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     if (trial.libcxx) {
         OutputOptions linking;
         linking.env = linkEnv;
-        if (auto lv = Output({cxx, "-stdlib=libc++", "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"}, linking)) {
+        if (auto lv = Output({cxx, "-stdlib=libc++", "-E", "-v", "-x", "c++", null, "-o", null}, linking)) {
             for (const auto& dir : includeDirs(*lv)) {
                 if (std::find(spec.include_dirs.begin(), spec.include_dirs.end(), dir) == spec.include_dirs.end()) spec.include_dirs.push_back(dir);
             }
@@ -968,7 +986,7 @@ std::string DiscoveryPath(const EnvOverlay* env) {
 
 bool PathInStore(const std::string& path) {
     for (std::size_t k = 0; k <= path.size();) {
-        std::size_t colon = path.find(':', k);
+        std::size_t colon = path.find(listSeparator, k);
         if (colon == std::string::npos) colon = path.size();
         if (colon > k && !inStore(path.substr(k, colon - k))) return false;
         k = colon + 1;
@@ -1023,7 +1041,7 @@ std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std:
     // A Nix toolchain finds them on its PATH (CXX-005).
     if (inStore(spec.cxx) || util::WeaklyCanonical(spec.cxx).starts_with("/nix/store/")) {
         for (std::size_t k = 0; k <= path.size();) {
-            std::size_t colon = path.find(':', k);
+            std::size_t colon = path.find(listSeparator, k);
             if (colon == std::string::npos) colon = path.size();
             if (colon > k) dirs.push_back(path.substr(k, colon - k));
             k = colon + 1;
