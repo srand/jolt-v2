@@ -102,6 +102,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   @SANDBOX-001-S13
   Scenario: On macOS, an undeclared path is denied but still fails the job
     Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account is an administrator of the machine
     And the job's command reads "ws/gen/secret.txt", ignores the error and exits with 0
     When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
     Then the command gets a permission error for "ws/gen/secret.txt"
@@ -244,3 +245,13 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build unittests" in "ws"
     Then the program runs in the job's sandbox and the job succeeds
     And the job can't read libbz2.so.1.0 in /usr/lib/x86_64-linux-gnu, which neither the program nor the toolchain's programs load
+
+  @SANDBOX-001-S31
+  Scenario: On macOS, an audit names the program and the port of a blocked connection
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account is an administrator of the machine
+    And the job's command runs "nc" to connect to 93.184.216.34 port 443, ignores the error and exits with 0
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
+    Then the connection fails
+    And the job fails
+    And the error names the job, the program "nc" and the port 443

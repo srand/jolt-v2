@@ -7603,7 +7603,8 @@ requirements:
   # executor's. The test program's builds audit unless a test says
   # (tests/main.cpp, JOLT_TEST_AUDIT=0 turns that off); AuditTest and the
   # cluster test of S08 run with jolt's default. Rule 7's macOS has no
-  # sandbox yet; Windows reports nothing in any build.
+  # sandbox yet, so neither do rule 9, S11 and S12 (docs/macos-port.md,
+  # milestone 2); Windows reports nothing in any build.
   - id: SANDBOX-011
     implementation:
       - src/cli/main.cpp

@@ -186,10 +186,10 @@ fails with an error naming the missing facility and how to enable it.
 | Rule | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | Undeclared paths look as if they don't exist | yes | no: `EPERM` | no: `ACCESS_DENIED` |
-| Touching an existing undeclared path fails the job | yes | yes, if the unified log can be read without administrator rights (spike) | **no**: blocked, not detected |
+| Touching an existing undeclared path fails the job | yes | yes, for an administrator's account; an audit is refused for others | **no**: blocked, not detected |
 | Readable set limited to the declared one | yes | yes, plus system frameworks and the dyld cache | **no**: also everything readable by `ALL APPLICATION PACKAGES` |
 | Private loopback | yes | no: the host's loopback is shared | **no**: loopback is blocked |
-| Outside connections and DNS fail the job, naming the target | yes | yes, if the unified log can be read (spike) | blocked, not detected |
+| Outside connections and DNS fail the job, naming the target | yes | yes, for an administrator's account, naming the program and the port | blocked, not detected |
 | Synthetic user `jolt`, uid 1000 | yes | no: the real user | no: the real user |
 | `/tmp` is the private temp directory | yes | no: writing `/tmp` is a violation | n/a |
 | `/etc/hosts` holds only localhost | yes | no: the machine's file | n/a |
@@ -240,7 +240,7 @@ fails with an error naming the missing facility and how to enable it.
   unsandboxed in the reference workspace, this decision is wrong for O1. The
   fallback then is to drop detection and keep enforcement, which needs a
   requirement change.
-- **Spike first on macOS.** SANDBOX-001 requires macOS to detect violations
+- **Spike first on macOS** (done, see the amendment of 2026-12-28). SANDBOX-001 requires macOS to detect violations
   (S13). Before implementing it, verify that Seatbelt denials for the user's
   own processes can be read from the unified log without administrator
   rights, and how quickly. If they can't, SANDBOX-001 must change so that
@@ -402,3 +402,22 @@ directory with a file system of Jolt's own mounted there (FUSE), which
 would see only the lookups of what the sandbox hides. It needs `/dev/fuse`
 on every machine that runs jobs and a second mechanism beside the first.
 It stays open as a way to make audits themselves cheaper.
+
+## Amendment (2026-12-28): the macOS spike
+
+The spike that "Consequences" asks for ran on macOS 15.8 (Apple silicon):
+
+- An account in the group `admin` reads its processes' Seatbelt denials with
+  `log stream`, without `sudo` or a password. A stream started before the
+  job had all of them 0.1 s after the last command ended, with the program,
+  its process ID, the access and the path.
+- A standard account can read neither the stream ("Must be admin to run
+  'stream' command") nor the stored log.
+- An outside connection's denial has the port and not the address
+  (`network-outbound remote:*:80`).
+
+So macOS detects violations for administrators. For other accounts Jolt
+refuses the audit instead of running one that would report nothing
+(SANDBOX-011 rule 9), and a blocked connection is named by its program and
+port (SANDBOX-001 rule 14). Both were approved by the user on 2026-12-28.
+Builds that don't audit need no administrator.

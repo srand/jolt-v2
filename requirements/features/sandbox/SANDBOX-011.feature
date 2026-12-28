@@ -85,3 +85,21 @@ Feature: Check jobs for sandbox violations only in a build that audits
     When the user runs "jolt build gen" in "ws"
     Then the command fails with an error naming "audit", its location in "ws/jolt.workspace" and the value "yes"
     And no job runs
+
+  @SANDBOX-011-S11
+  Scenario: On macOS, an audit is refused for an account that isn't an administrator
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account isn't an administrator of the machine
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
+    Then the command fails with an error saying that an audit on macOS needs an administrator's account
+    And no job runs
+
+  @SANDBOX-011-S12
+  Scenario: On macOS, an account that isn't an administrator builds without an audit
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account isn't an administrator of the machine
+    And the workspace block of "ws/jolt.workspace" sets audit = true
+    When the user runs "jolt build --no-audit gen@macos-arm64-clang" in "ws"
+    Then the command gets a permission error for "ws/gen/secret.txt"
+    And the job succeeds
+    And the build reports no sandbox violation

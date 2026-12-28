@@ -47,8 +47,9 @@ serves every OS but Linux. Small differences inside a portable file use
    no sandbox pass. Until milestone 2 `sandbox::Unavailable()` fails every
    job, as a job never runs without a sandbox (SANDBOX-001 rule 1).
 2. The sandbox (ADR-0008, "macOS (partial)"): Seatbelt, process groups, the
-   time limit. ADR-0008's spike is done, see below: what an audit does for a
-   user who isn't an administrator is open.
+   time limit. ADR-0008's spike is done, see below. An audit needs an
+   administrator's account and is refused for others (SANDBOX-011 rule 9),
+   and names a blocked connection by program and port (SANDBOX-001 rule 14).
 3. Toolchains and builds end to end: Apple's clang, the SDK, frameworks,
    dSYM bundles (CXX-015 S08), `compdb`.
 4. The worker and the client against a Linux scheduler and cache.
@@ -69,3 +70,15 @@ serves every OS but Linux. Small differences inside a portable file use
   neither the access nor the path.
 - A path that doesn't exist gives "No such file or directory" and no denial
   where the profile allows reading metadata, as `system.sb`'s does.
+
+## Open questions for the requirements
+
+To be answered before milestone 2 implements them:
+
+- What an audit reports for a blocked DNS lookup (SANDBOX-001 rules 8 and
+  14). A lookup goes through a system service, and what its denial names
+  hasn't been tried.
+- What happens to a job of a build that audits on a worker whose account
+  isn't an administrator's (SANDBOX-011 rules 6 and 9), and whether such an
+  account may start an audit whose jobs all run on workers
+  (`jolt build --remote-only --audit`).
