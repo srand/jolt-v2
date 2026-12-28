@@ -124,7 +124,10 @@ the jobserver as a named semaphore, no devices) is another branch's.
   `Grants`): read and execute on each read-only mount (inputs, the job's
   copies of its dependency artifacts and tools, toolchain, host programs),
   inherited below a directory; write on its output, temp and home
-  directories; on its working directory only the right to enter it. A path
+  directories; on its working directory, and on the directories above all
+  of these within the workspace, the cache and the user's home, only the
+  right to see that they are there and to enter them (gcc drops an include
+  directory that it can't see). A path
   that ALL APPLICATION PACKAGES may read already gets none (SANDBOX-001
   rule 15). The entries are removed when the command ends. A DACL is read,
   changed and written under a lock (this process's mutex and
@@ -191,7 +194,10 @@ leftovers' (ADR-0008), and SANDBOX-007 S06 with BUILTIN\Users (under wine
 the decision is unit-tested; `MachineTest.SANDBOX007_S06...` skips when the
 file system keeps no such entry).
 
-Still open: block cloning; processor groups beyond 64 CPUs; toolchains
+Still open: a link among a job's staged inputs to a directory that is
+staged after it, which Windows makes a link to a file (the caches and the
+worker's trees make the directory first); block cloning; processor groups
+beyond 64 CPUs; toolchains
 outside `C:\Program Files` get an inherited entry on their whole tree per
 command, which costs time on large trees.
 

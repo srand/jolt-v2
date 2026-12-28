@@ -33,6 +33,16 @@ bool within(const std::string& p, const std::string& dir) {
     return kd.ends_with("/") || kp[kd.size()] == '/';
 }
 
+// The directory that holds p, or nothing for a drive's root or a name
+// without a directory.
+std::string above(const std::string& p) {
+    std::size_t end = p.size();
+    while (end > 0 && sep(p[end - 1])) --end;
+    while (end > 0 && !sep(p[end - 1])) --end;
+    while (end > 0 && sep(p[end - 1])) --end;
+    return end <= 2 ? std::string() : p.substr(0, end);
+}
+
 int rank(Access a) { return a == Access::write ? 2 : a == Access::read ? 1 : 0; }
 
 std::string valueOf(const std::vector<std::pair<std::string, std::string>>& env, std::string_view name) {
@@ -107,6 +117,19 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     if (!spec.cwd.empty()) {
         const bool covered = std::any_of(out.begin(), out.end(), [&](const Grant& g) { return within(spec.cwd, g.path); });
         if (!covered) add(spec.cwd, Access::enter);
+    }
+    // The directories above all of these, up to the watched directory that
+    // holds them. A grant isn't inherited upwards, and a program asks
+    // whether a directory exists before it uses one: gcc drops an include
+    // directory it can't see, though it may read the headers in it.
+    const std::size_t granted = out.size();
+    for (std::size_t i = 0; i < granted; ++i) {
+        const std::string path = out[i].path;
+        for (std::string d = above(path); !d.empty(); d = above(d)) {
+            if (std::none_of(spec.watched.begin(), spec.watched.end(), [&](const std::string& w) { return !w.empty() && within(d, w); })) break;
+            if (auto it = at.find(key(d)); it != at.end() && it->second >= granted) break;  // and so are those above it
+            add(d, Access::enter);
+        }
     }
     return out;
 }

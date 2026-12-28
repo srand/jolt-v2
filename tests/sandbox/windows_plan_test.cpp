@@ -92,6 +92,37 @@ TEST(SANDBOX001, WindowsGrantsEachPathOnceWithItsStrongestAccess) {
     EXPECT_EQ(grantsOf(s).back(), (win::Grant{"C:\\t\\binary", win::Access::enter}));
 }
 
+TEST(SANDBOX001, WindowsLetsAJobSeeTheDirectoriesAboveWhatItReads) {
+    // As on Linux: gcc drops an include directory that it can't see.
+    Spec s;
+    s.watched = {"C:/ws", "C:/Users/u/.cache/jolt", "C:/Users/u"};
+    s.mounts = {{"C:/ws/lib/include/lib/lib.h", false}, {"C:/ws/lib/include/lib/more.h", false}, {"C:/tools/gcc", false},
+                {"C:/Users/u/.cache/jolt/jobs/j/out", true}};
+    s.tmp = "C:/Users/u/.cache/jolt/jobs/j/tmp";
+    s.home = "C:/Users/u/.cache/jolt/jobs/j/home";
+    s.cwd = "C:/ws/lib";
+    const std::vector<win::Grant> want = {
+        {"C:/ws/lib/include/lib/lib.h", win::Access::read},
+        {"C:/ws/lib/include/lib/more.h", win::Access::read},
+        {"C:/tools/gcc", win::Access::read},
+        {"C:/Users/u/.cache/jolt/jobs/j/out", win::Access::write},
+        {"C:/Users/u/.cache/jolt/jobs/j/tmp", win::Access::write},
+        {"C:/Users/u/.cache/jolt/jobs/j/home", win::Access::write},
+        {"C:/ws/lib", win::Access::enter},
+        // Each once, none above a watched directory, none above the
+        // toolchain, which lies in none.
+        {"C:/ws/lib/include/lib", win::Access::enter},
+        {"C:/ws/lib/include", win::Access::enter},
+        {"C:/ws", win::Access::enter},
+        {"C:/Users/u/.cache/jolt/jobs/j", win::Access::enter},
+        {"C:/Users/u/.cache/jolt/jobs", win::Access::enter},
+        {"C:/Users/u/.cache/jolt", win::Access::enter},
+        {"C:/Users/u/.cache", win::Access::enter},
+        {"C:/Users/u", win::Access::enter},
+    };
+    EXPECT_EQ(grantsOf(s), want);
+}
+
 TEST(SANDBOX001, WindowsShowsEveryPathAtItsOwn) {
     // SANDBOX-001 rule 18's exception: no fixed paths on Windows.
     Spec s;

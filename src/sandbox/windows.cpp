@@ -172,9 +172,49 @@ windows::ACCESS_MASK maskOf(win::Access a) {
     return 0;
 }
 
+// changeAcl for enter, whose entry nothing below the directory inherits:
+// through a handle, as a kernel object's, which changes this directory
+// alone. SetNamedSecurityInfo goes through the whole tree below, which
+// takes a second and a half for 20,000 files.
+gopp::error changeEnter(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode) {
+    AclLock lock;
+    auto [h, oerr] = windows::CreateFile(path, windows::READ_CONTROL_ | windows::WRITE_DAC_,
+                                         windows::FILE_SHARE_READ_ | windows::FILE_SHARE_WRITE_ | windows::FILE_SHARE_DELETE_, nullptr,
+                                         windows::OPEN_EXISTING_, static_cast<uint32>(syscall::FILE_FLAG_BACKUP_SEMANTICS_), 0);
+    if (oerr) return oerr;
+    struct Closer {
+        windows::Handle h;
+        ~Closer() { (void)windows::CloseHandle(h); }
+    } closer{h};
+    auto [sd, err] = windows::GetSecurityInfo(h, windows::SE_KERNEL_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
+    if (err) return err;
+    auto [dacl, def, derr] = sd->DACL();
+    (void)def;
+    // A null DACL grants everyone everything already.
+    if (derr == windows::ERROR_OBJECT_NOT_FOUND_ || (!derr && !dacl)) return nullptr;
+    if (derr) return derr;
+    auto [control, revision, cerr] = sd->Control();
+    (void)revision;
+    if (cerr) return cerr;
+    windows::EXPLICIT_ACCESS_ ea;
+    ea.AccessPermissions = mode == windows::REVOKE_ACCESS_ ? 0 : maskOf(win::Access::enter);
+    ea.AccessMode = mode;
+    ea.Inheritance = windows::NO_INHERITANCE_;
+    ea.Trustee.TrusteeForm = windows::TRUSTEE_IS_SID_;
+    ea.Trustee.TrusteeType = windows::TRUSTEE_IS_UNKNOWN_;
+    ea.Trustee.TrusteeValue = windows::TrusteeValueFromSID(sid);
+    auto [acl, aerr] = windows::ACLFromEntries(std::span<const windows::EXPLICIT_ACCESS_>(&ea, 1), dacl);
+    if (aerr) return aerr;
+    // A protected DACL, as a home directory's, stays protected.
+    windows::SECURITY_INFORMATION what = windows::DACL_SECURITY_INFORMATION_;
+    if (control & windows::SE_DACL_PROTECTED_) what |= windows::PROTECTED_DACL_SECURITY_INFORMATION_;
+    return windows::SetSecurityInfo(h, windows::SE_KERNEL_OBJECT_, what, nullptr, nullptr, acl, nullptr);
+}
+
 // Adds (mode GRANT_ACCESS_) or removes (REVOKE_ACCESS_) the entry of sid on
 // path; a directory's entry, but enter's, is inherited by all it holds.
 gopp::error changeAcl(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode, win::Access access, bool dir) {
+    if (access == win::Access::enter) return changeEnter(path, sid, mode);
     AclLock lock;
     auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
     if (err) return err;
@@ -184,7 +224,7 @@ gopp::error changeAcl(const std::string& path, const ptr<windows::SID>& sid, win
     windows::EXPLICIT_ACCESS_ ea;
     ea.AccessPermissions = mode == windows::REVOKE_ACCESS_ ? 0 : maskOf(access);
     ea.AccessMode = mode;
-    ea.Inheritance = dir && access != win::Access::enter ? windows::SUB_CONTAINERS_AND_OBJECTS_INHERIT_ : windows::NO_INHERITANCE_;
+    ea.Inheritance = dir ? windows::SUB_CONTAINERS_AND_OBJECTS_INHERIT_ : windows::NO_INHERITANCE_;
     ea.Trustee.TrusteeForm = windows::TRUSTEE_IS_SID_;
     ea.Trustee.TrusteeType = windows::TRUSTEE_IS_UNKNOWN_;
     ea.Trustee.TrusteeValue = windows::TrusteeValueFromSID(sid);
@@ -209,12 +249,15 @@ public:
     std::optional<std::string> Grant(const win::Grant& g) {
         auto [fi, serr] = os::Stat(g.path);
         if (serr) return std::nullopt;
-        if (g.access == win::Access::read) {
+        if (g.access != win::Access::write) {
             auto d = files::ReadDacl(g.path);
             if (auto* dacl = std::get_if<files::Dacl>(&d); dacl && files::AllPackagesRead(*dacl)) return std::nullopt;
         }
         const bool dir = fi->IsDir();
         if (auto err = changeAcl(g.path, sid_, windows::GRANT_ACCESS_, g.access, dir)) {
+            // A directory above, whose DACL the user may not change: the
+            // job may read what it was granted below it all the same.
+            if (g.access == win::Access::enter) return std::nullopt;
             return std::format("{}: can't grant the job access: {}", g.path, errText(err));
         }
         done_.push_back({g.path, g.access, dir});

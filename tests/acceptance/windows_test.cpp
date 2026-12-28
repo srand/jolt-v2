@@ -12,6 +12,9 @@
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -54,6 +57,57 @@ TEST(WindowsBuild, CXX004_ACxxProgramBuildsWithMingwAndRunsOnWindows) {
 #endif
 }
 
+// The directories above what a job reads are entered by it while it runs,
+// and have their access as before when it has ended: a protected DACL, as a
+// home directory's, is still protected (ADR-0008, "Windows (partial)").
+TEST(WindowsBuild, SANDBOX001_TheDirectoriesAboveAJobsFilesKeepTheirAccess) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: ACLs are Windows'";
+#else
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    namespace windows = gopp::windows;
+    std::string home(gopp::os::Getenv("USERPROFILE").view());
+    const std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "acl-" + std::to_string(gopp::os::Getpid()));
+    RemoveAll(base);
+    WriteFile(Join(base, "own/dir/in.txt"), "in\n");
+    MkdirAll(Join(base, "tmp"));
+    MkdirAll(Join(base, "home"));
+    auto sddl = [](const std::string& path) {
+        auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
+        return err ? std::string("error: ") + err->Error().str() : sd->String().str();
+    };
+    const std::string own = Join(base, "own");
+    {
+        auto [sd, err] = windows::GetNamedSecurityInfo(own, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
+        ASSERT_FALSE(err);
+        auto [dacl, def, derr] = sd->DACL();
+        (void)def;
+        ASSERT_FALSE(derr);
+        ASSERT_FALSE(windows::SetNamedSecurityInfo(own, windows::SE_FILE_OBJECT_,
+                                                   windows::DACL_SECURITY_INFORMATION_ | windows::PROTECTED_DACL_SECURITY_INFORMATION_, nullptr,
+                                                   nullptr, dacl, nullptr));
+    }
+    const std::string before = sddl(own), dirBefore = sddl(Join(own, "dir")), baseBefore = sddl(base);
+    ASSERT_TRUE(before.starts_with("D:P")) << before;
+    jolt::sandbox::Spec spec;
+    const std::string root(gopp::os::Getenv("SystemRoot").view());
+    spec.argv = {root + "\\System32\\cmd.exe", "/d", "/c", "exit", "0"};
+    spec.env = {{"SystemRoot", root}, {"PATH", root + "\\System32"}};
+    spec.cwd = own;
+    spec.mounts = {{Join(own, "dir/in.txt"), false}};
+    spec.tmp = Join(base, "tmp");
+    spec.home = Join(base, "home");
+    spec.watched = {base};
+    auto r = jolt::sandbox::Run(spec);
+    EXPECT_FALSE(r.error) << r.error.value_or("");
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(sddl(own), before);
+    EXPECT_EQ(sddl(Join(own, "dir")), dirBefore);
+    EXPECT_EQ(sddl(base), baseBefore);
+    RemoveAll(base);
+#endif
+}
+
 // A rule of a workspace runs a command line with cmd.exe, Windows' own
 // shell, as a host program (DSL-015): sh isn't part of Windows.
 TEST(WindowsBuild, DSL015_ARuleRunsCmdInTheSandbox) {
@@ -65,7 +119,7 @@ TEST(WindowsBuild, DSL015_ARuleRunsCmdInTheSandbox) {
     const std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cmd-" + std::to_string(gopp::os::Getpid()));
     RemoveAll(base);
     const std::string ws = Join(base, "ws");
-    WriteFile(Join(ws, "jolt.workspace"), "workspace {\n  default_config = w\n  rules = \"rules\"\n}\n\nconfig w {\n  os        = \"windows\"\n"
+    WriteFile(Join(ws, "jolt.workspace"), "workspace {\n  default_config = w\n  rules          = \"rules\"\n}\n\nconfig w {\n  os        = \"windows\"\n"
                                           "  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
     WriteFile(Join(ws, "rules/hello.rules"), "host cmd\n\nrule hello {\n  use host.cmd\n  job {\n    outputs = [\"hello.txt\"]\n"
                                              "    run     = [\"${host.cmd}\", \"/d\", \"/c\", \"echo\", \"hello>${out}/hello.txt\"]\n  }\n"
