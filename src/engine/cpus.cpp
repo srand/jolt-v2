@@ -404,27 +404,29 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
 
 int CpuSlots::Limit() const { return readLimit(dir_).value_or(configured_); }
 
-bool EnoughMemory() {
+MachineMemory ReadMachineMemory() {
+    MachineMemory m;
 #if defined(_WIN32)
-    // As on Linux: the memory available is a tenth of the machine's at least.
-    gopp::windows::MemoryStatusEx m;
-    if (gopp::windows::GlobalMemoryStatusEx(&m) || m.TotalPhys == 0) return true;
-    return m.AvailPhys * 10 >= m.TotalPhys;
+    gopp::windows::MemoryStatusEx st;
+    if (!gopp::windows::GlobalMemoryStatusEx(&st)) m = {st.TotalPhys, st.AvailPhys};
 #else
     auto [data, err] = os::ReadFile("/proc/meminfo");
     auto w = words(err ? std::string_view() : gopp::asStringView(data));
-    long long total = -1, avail = -1;
     // A key, a number and a unit at a time, while they are.
     for (std::size_t k = 0; k + 2 < w.size(); k += 3) {
-        long long value = 0;
+        std::uint64_t value = 0;
         const char* end = w[k + 1].data() + w[k + 1].size();
         if (auto [p, ec] = std::from_chars(w[k + 1].data(), end, value); ec != std::errc{} || p != end) break;
-        if (w[k] == "MemTotal:") total = value;
-        if (w[k] == "MemAvailable:") avail = value;
+        if (w[k] == "MemTotal:") m.total = value * 1024;
+        if (w[k] == "MemAvailable:") m.available = value * 1024;
     }
-    if (total <= 0 || avail < 0) return true;
-    return avail * 10 >= total;
 #endif
+    return m;
+}
+
+bool EnoughMemory() {
+    const MachineMemory m = ReadMachineMemory();
+    return m.total == 0 || m.available == 0 || m.available * 10 >= m.total;
 }
 
 BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation, const std::function<bool()>& abandoned,

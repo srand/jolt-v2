@@ -355,4 +355,12 @@ private:
 // (ENGINE-005).
 bool EnoughMemory();
 
+// This machine's memory and what of it is available, in bytes; 0 for one
+// that can't be read.
+struct MachineMemory {
+    std::uint64_t total = 0;
+    std::uint64_t available = 0;
+};
+MachineMemory ReadMachineMemory();
+
 }  // namespace jolt::engine

@@ -3412,22 +3412,8 @@ private:
     // the memory threshold, 10% of its total (ENGINE-005); or the test's.
     std::int64_t freeMemory() const {
         if (opts_.offer_memory) return static_cast<std::int64_t>(*opts_.offer_memory);
-        auto [data, err] = os::ReadFile("/proc/meminfo");
-        if (err) return 0;
-        std::int64_t total = 0, avail = 0;
-        std::string_view text = gopp::asStringView(data);
-        auto field = [&](std::string_view key) -> std::int64_t {
-            auto at = text.find(key);
-            if (at == std::string_view::npos) return 0;
-            at += key.size();
-            while (at < text.size() && text[at] == ' ') ++at;
-            std::int64_t v = 0;
-            while (at < text.size() && text[at] >= '0' && text[at] <= '9') v = v * 10 + (text[at++] - '0');
-            return v * 1024;
-        };
-        total = field("MemTotal:");
-        avail = field("MemAvailable:");
-        return std::max<std::int64_t>(0, avail - total / 10);
+        const auto m = ReadMachineMemory();
+        return std::max<std::int64_t>(0, static_cast<std::int64_t>(m.available) - static_cast<std::int64_t>(m.total) / 10);
     }
 
     // The identity of the client's own toolchain that a toolchain request

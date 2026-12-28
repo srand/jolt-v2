@@ -38,7 +38,6 @@
 #include <memory>
 #include <mutex>
 #include <set>
-#include <sstream>
 
 namespace jolt::dist {
 
@@ -150,19 +149,6 @@ constexpr std::chrono::milliseconds DeregisterWait{5000};
 
 std::uint64_t millis(std::chrono::steady_clock::duration d) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
-}
-
-// MemTotal and MemAvailable of /proc/meminfo, in bytes.
-std::pair<std::uint64_t, std::uint64_t> memory() {
-    auto [data, err] = os::ReadFile("/proc/meminfo");
-    std::istringstream f(std::string(gopp::asStringView(data)));
-    std::string key, unit;
-    std::uint64_t v = 0, total = 0, avail = 0;
-    while (f >> key >> v >> unit) {
-        if (key == "MemTotal:") total = v * 1024;
-        if (key == "MemAvailable:") avail = v * 1024;
-    }
-    return {total, avail};
 }
 
 std::string archName() {
@@ -348,7 +334,7 @@ pb::WorkerEvent Worker::registration(bool* complete) {
     r->Platform->Os = osName();
     r->Platform->Arch = archName();
     r->LogicalCpus = static_cast<gopp::uint32>(engine::LogicalCpus());
-    auto [total, avail] = memory();
+    auto [total, avail] = engine::ReadMachineMemory();
     r->TotalMemory = total;
     // The machine's recorded CPU limit, if it isn't this worker's own
     // (ENGINE-005).
@@ -420,7 +406,7 @@ pb::WorkerEvent Worker::registration(bool* complete) {
 
 std::vector<pb::WorkerEvent> Worker::heartbeat() {
     auto h = make_ptr<pb::Heartbeat>();
-    auto [total, avail] = memory();
+    auto [total, avail] = engine::ReadMachineMemory();
     std::uint64_t threshold = o_.memory_threshold.value_or(total / 10);
     h->FreeMemory = avail > threshold ? avail - threshold : 0;
     std::vector<std::string> names = roots_ ? roots_->Names() : std::vector<std::string>{};
