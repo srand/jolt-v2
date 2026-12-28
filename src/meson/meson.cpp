@@ -2,6 +2,7 @@
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
+#include "cxx/fields.hpp"
 
 #include <algorithm>
 #include <format>
@@ -10,6 +11,8 @@
 #include <sstream>
 
 namespace jolt::meson {
+
+using namespace rulefields;  // cxx/fields.hpp
 
 using cxx::Command;
 using cxx::Context;
@@ -20,26 +23,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-
-// srcdir: a directory, in the workspace or in a job's output (DSL-002).
-FieldDecl srcdirField() {
-    FieldDecl d = field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true);
-    d.directory = true;
-    return d;
-}
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
 
 const std::vector<std::string> buildtypes = {"plain", "debug", "debugoptimized", "release", "minsize"};
 
@@ -87,36 +70,6 @@ const std::vector<FieldDecl> installFields = {
 };
 
 const std::vector<FieldDecl> noFields;
-
-// An argument built from text, placeholders and paths.
-struct arg {
-    Value v = Value::String("");
-    arg& text(std::string s) {
-        if (!s.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(s)});
-        return *this;
-    }
-    arg& placeholder(std::string name) {
-        v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
-        return *this;
-    }
-    arg& path(const Value& p) {
-        v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-        return *this;
-    }
-};
-
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    if (it == f.end()) return {};
-    return it->second.items;
-}
-
-bool getBool(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it != f.end() && it->second.b;
-}
-
-Value text(std::string s) { return Value::String(std::move(s)); }
 
 // <lang>_args with the prefix maps of CXX-001: the job's machine-specific
 // directories appear under fixed paths in what it builds.

@@ -1,6 +1,8 @@
 #include "ninja/ninja.hpp"
 
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
+#include "util/prefixed.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +11,8 @@
 #include <sstream>
 
 namespace jolt::ninja {
+
+using namespace rulefields;  // cxx/fields.hpp
 
 using cxx::Command;
 using cxx::Context;
@@ -20,17 +24,10 @@ using dsl::ValueType;
 
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
+using prefixed::put;
+using prefixed::Reader;
+
 namespace {
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> importFields = {
     field("file", ValueType::Of(ValueType::Kind::path), true),
@@ -41,63 +38,12 @@ const std::vector<FieldDecl> importFields = {
 
 const std::vector<FieldDecl> noFields;
 
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    if (it == f.end()) return {};
-    return it->second.items;
-}
-
 bool opaqueOf(const FieldValues& f) {
     auto it = f.find("opaque");
     return it != f.end() && it->second.b;
 }
 
-Value placeholder(const std::string& name) {
-    Value v = Value::String("");
-    v.segments.push_back(Segment{Segment::Kind::placeholder, name});
-    return v;
-}
-
 // ---- the import job's result: length-prefixed strings, as cmake.edges
-
-void put(std::ostringstream& o, const std::string& s) { o << s.size() << ' ' << s << '\n'; }
-
-struct Reader {
-    const std::string& s;
-    std::size_t i = 0;
-    bool bad = false;
-    std::string get() {
-        std::size_t space = s.find(' ', i);
-        if (bad || space == std::string::npos) {
-            bad = true;
-            return {};
-        }
-        std::size_t n = 0;
-        for (std::size_t k = i; k < space; ++k) {
-            if (s[k] < '0' || s[k] > '9') {
-                bad = true;
-                return {};
-            }
-            n = n * 10 + static_cast<std::size_t>(s[k] - '0');
-        }
-        if (space + 1 + n + 1 > s.size()) {
-            bad = true;
-            return {};
-        }
-        std::string out = s.substr(space + 1, n);
-        i = space + 1 + n + 1;
-        return out;
-    }
-    std::size_t count() {
-        std::string t = get();
-        if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) {
-            bad = true;
-            return 0;
-        }
-        return std::stoul(t);
-    }
-};
-
 const char* header = "jolt ninja.edges 4";
 
 std::string parentOf(const std::string& p) {

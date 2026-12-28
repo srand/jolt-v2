@@ -1,5 +1,6 @@
 #include "k8s/k8s.hpp"
 
+#include "cxx/fields.hpp"
 #include "k8s/helm.hpp"
 #include "k8s/manifests.hpp"
 #include "oci/oci.hpp"
@@ -12,6 +13,9 @@
 
 namespace jolt::k8s {
 
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
+
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;
@@ -22,21 +26,8 @@ using dsl::ValueType;
 
 namespace {
 
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 ValueType strs() { return ValueType::ListOf(str()); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType paths() { return ValueType::ListOf(path()); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
 ValueType strMap() { return ValueType::MapOf(str()); }
-
-FieldDecl field(std::string name, ValueType type, bool required = false, bool directory = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    d.directory = directory;
-    return d;
-}
 
 const std::vector<FieldDecl> manifestsFields = {field("files", paths(), true)};
 const std::vector<FieldDecl> imagesFields = {field("manifests", paths(), true), field("repositories", strMap()), field("strict", boolean())};
@@ -54,38 +45,10 @@ const Value* get(const FieldValues& f, const std::string& name) {
     auto it = f.find(name);
     return it == f.end() || it->second.IsNone() ? nullptr : &it->second;
 }
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v) return {};
-    if (v->kind == Value::Kind::list) return std::vector<Value>(v->items.begin(), v->items.end());
-    return {*v};
-}
-std::string getString(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v ? v->Plain() : std::string();
-}
 bool getBool(const FieldValues& f, const std::string& name, bool otherwise) {
     const Value* v = get(f, name);
     return v ? v->b : otherwise;
 }
-
-Value text(std::string s) { return Value::String(std::move(s)); }
-
-struct arg {
-    Value v = Value::String("");
-    arg& text(std::string s) {
-        if (!s.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(s)});
-        return *this;
-    }
-    arg& placeholder(std::string name) {
-        v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
-        return *this;
-    }
-    arg& path(const Value& p) {
-        v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-        return *this;
-    }
-};
 
 // The files of a path: a workspace directory's files, or the path itself.
 void addTree(Command& c, const Value& dir, const Context& ctx) {

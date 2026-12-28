@@ -13,16 +13,6 @@
 
 namespace jolt::codegen {
 
-cxx::FieldDecl Field(std::string name, dsl::ValueType type, bool required = false, std::vector<std::string> allowed = {});
-
-const dsl::Value* Get(const cxx::FieldValues& f, const std::string& name);
-std::vector<dsl::Value> GetList(const cxx::FieldValues& f, const std::string& name);
-bool GetBool(const cxx::FieldValues& f, const std::string& name);
-
-// An argument of plain text.
-dsl::Value Text(std::string s);
-// prefix followed by a path, as -I<dir>.
-dsl::Value WithPath(std::string prefix, const dsl::Value& p);
 // prefix followed by a program's placeholder, as --plugin=protoc-gen-go=${...}.
 dsl::Value WithProgram(std::string prefix, const dsl::Value& program);
 // prefix followed by ${out} and, unless empty, /dir.

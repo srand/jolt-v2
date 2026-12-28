@@ -1,12 +1,15 @@
 #include "cmake/cmake.hpp"
 
 #include "cmake/native.hpp"
+#include "cxx/fields.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 
 #include <algorithm>
 #include <format>
 
 namespace jolt::cmake {
+
+using namespace rulefields;  // cxx/fields.hpp
 
 using cxx::Command;
 using cxx::Context;
@@ -17,24 +20,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-
-// srcdir: a directory, in the workspace or in a job's output (DSL-002).
-FieldDecl srcdirField() {
-    FieldDecl d = field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true);
-    d.directory = true;
-    return d;
-}
 
 const std::vector<FieldDecl> fields = {
     srcdirField(),
@@ -52,34 +37,6 @@ const std::vector<FieldDecl> fields = {
     // Those whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001).
     field("pkgconfig_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
 };
-
-// An argument built from text, placeholders and paths.
-struct arg {
-    Value v = Value::String("");
-    arg& text(std::string s) {
-        if (!s.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(s)});
-        return *this;
-    }
-    arg& placeholder(std::string name) {
-        v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
-        return *this;
-    }
-    arg& path(const Value& p) {
-        v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-        return *this;
-    }
-};
-
-std::string getString(const FieldValues& f, const std::string& name, std::string fallback) {
-    auto it = f.find(name);
-    return it == f.end() ? fallback : it->second.Plain();
-}
-
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    if (it == f.end()) return {};
-    return it->second.items;
-}
 
 // A library or program name: one file name.
 bool plainName(const std::string& n) { return !n.empty() && n != "." && n != ".." && n.find('/') == std::string::npos && n.find('\\') == std::string::npos; }

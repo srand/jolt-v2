@@ -1,4 +1,5 @@
 #include "oci/oci.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "oci/build.hpp"
@@ -35,6 +36,8 @@
 
 namespace jolt::oci {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 namespace json = gopp::json;
@@ -50,16 +53,6 @@ std::string errorText(const gopp::error& err) {
     if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
     return err.Error().str();
 }
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> pullFields = {
     field("image", str(), true),
@@ -120,11 +113,6 @@ bool isRegistry(const std::string& s) {
     if (s.empty()) return false;
     if (s != "localhost" && s.find('.') == std::string::npos && s.find(':') == std::string::npos) return false;
     return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':' || c == '[' || c == ']'; });
-}
-
-std::string getString(const cxx::FieldValues& f, const char* name) {
-    auto it = f.find(name);
-    return it == f.end() ? std::string() : it->second.Plain();
 }
 
 // ---- the registry's HTTP API

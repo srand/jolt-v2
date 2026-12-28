@@ -1,5 +1,6 @@
 #include "cxx/primitives.hpp"
 #include "cxx/check.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cmake/cmake.hpp"
@@ -47,6 +48,9 @@
 #include <gopp/path/filepath.hpp>
 
 namespace jolt::cxx {
+
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
 
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
@@ -175,21 +179,6 @@ dsl::ValueList CandidateHeaders::InputsOf(const Value& source, const std::vector
 
 namespace {
 
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType strings() { return ValueType::ListOf(str()); }
-ValueType paths() { return ValueType::ListOf(path()); }
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
 const std::vector<FieldDecl> compileFields = {
     field("source", path(), {}, true),
     field("language", str(), {"", "c", "c++", "asm"}),  // "": by the source's extension
@@ -290,17 +279,6 @@ const std::vector<FieldDecl> coverageReportFields = {
 
 const std::vector<FieldDecl> noFields;
 
-// An argument of plain text.
-Value text(std::string s) { return Value::String(std::move(s)); }
-
-// An argument made of a text prefix and a path, staged on the machine that
-// runs the job.
-Value withPath(std::string prefix, const Value& p) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-    return v;
-}
-
 // An argument made of a text prefix and a placeholder, then a text suffix.
 Value withPlaceholder(std::string prefix, std::string name, std::string suffix = {}) {
     Value v = Value::String(std::move(prefix));
@@ -309,25 +287,9 @@ Value withPlaceholder(std::string prefix, std::string name, std::string suffix =
     return v;
 }
 
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-
 std::string getString(const FieldValues& f, const std::string& name, std::string fallback = {}) {
     const Value* v = get(f, name);
     return v ? v->Plain() : fallback;
-}
-
-bool getBool(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v && v->b;
-}
-
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v) return {};
-    return v->items;
 }
 
 // The sanitizers a compile or link is built with (CXX-011), in order.

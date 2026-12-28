@@ -1,4 +1,5 @@
 #include "sbom/sbom.hpp"
+#include "cxx/fields.hpp"
 
 #include <gopp/crypto/sha1.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -11,22 +12,13 @@
 
 namespace jolt::sbom {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace {
 
 using cxx::FieldDecl;
 using dsl::ValueType;
 namespace json = gopp::json;
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl f;
-    f.name = std::move(name);
-    f.type = std::move(type);
-    f.allowed = std::move(allowed);
-    f.required = required;
-    return f;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> sbomFields = {
     field("format", ValueType::EnumOf({"cyclonedx", "spdx"})),

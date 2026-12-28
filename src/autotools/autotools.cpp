@@ -1,4 +1,5 @@
 #include "autotools/autotools.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cmake/cmake.hpp"
@@ -16,6 +17,8 @@
 
 namespace jolt::autotools {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;
@@ -28,25 +31,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
-
-// srcdir: a directory, in the workspace or in a job's output (DSL-002).
-FieldDecl srcdirField() {
-    FieldDecl d = field("srcdir", path(), true);
-    d.directory = true;
-    return d;
-}
 
 // What both jobs read of the task's dependencies (AUTOTOOLS-001 rules 5
 // and 12): the files and include directories of their headers artifacts,
@@ -77,36 +61,6 @@ const std::vector<FieldDecl> buildFields = withDependencies({
 });
 
 const std::vector<FieldDecl> noFields;
-
-// An argument built from text, placeholders and paths.
-struct arg {
-    Value v = Value::String("");
-    arg& text(std::string s) {
-        if (!s.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(s)});
-        return *this;
-    }
-    arg& placeholder(std::string name) {
-        v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
-        return *this;
-    }
-    arg& path(const Value& p) {
-        v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-        return *this;
-    }
-};
-
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    if (it == f.end()) return {};
-    return it->second.items;
-}
-
-bool getBool(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it != f.end() && it->second.b;
-}
-
-Value text(std::string s) { return Value::String(std::move(s)); }
 
 // Text between the parts of a variable's value: nothing before the first,
 // a space before each other.

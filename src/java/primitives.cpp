@@ -1,4 +1,5 @@
 #include "java/primitives.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cxx/googletest.hpp"
@@ -12,6 +13,9 @@
 
 namespace jolt::java {
 
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::Command;
 using cxx::Context;
@@ -22,21 +26,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType integer() { return ValueType::Of(ValueType::Kind::integer); }
-ValueType strings() { return ValueType::ListOf(str()); }
-ValueType paths() { return ValueType::ListOf(path()); }
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
 
 // The params of rule.java.library (JAVA-003 rule 1), with the jars and Maven
 // artifacts of the dependencies' java artifacts, and the class path the
@@ -68,20 +57,9 @@ const std::vector<FieldDecl> reportFields = {field("reports", paths())};
 
 const std::vector<FieldDecl> noFields;
 
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
 std::string getString(const FieldValues& f, const std::string& name, std::string fallback = {}) {
     const Value* v = get(f, name);
     return v && !v->IsNone() ? v->Plain() : fallback;
-}
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v) return {};
-    if (v->kind == Value::Kind::list) return v->items;
-    if (v->IsNone()) return {};
-    return {*v};
 }
 std::vector<std::string> getStrings(const FieldValues& f, const std::string& name) {
     std::vector<std::string> out;
@@ -89,12 +67,6 @@ std::vector<std::string> getStrings(const FieldValues& f, const std::string& nam
     return out;
 }
 
-Value text(std::string s) { return Value::String(std::move(s)); }
-Value withPath(std::string prefix, const Value& p) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-    return v;
-}
 Value withPlaceholder(std::string prefix, std::string name, std::string suffix = {}) {
     Value v = Value::String(std::move(prefix));
     v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});

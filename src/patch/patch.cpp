@@ -1,4 +1,5 @@
 #include "patch/patch.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include <algorithm>
@@ -16,6 +17,8 @@
 
 namespace jolt::patch {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
@@ -23,14 +26,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
 
 const std::vector<FieldDecl> fields = {
     field("dir", ValueType::Of(ValueType::Kind::path), true),

@@ -1,4 +1,5 @@
 #include "python/pytest.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cxx/googletest.hpp"
@@ -14,6 +15,9 @@
 
 namespace jolt::python {
 
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::Command;
 using cxx::Context;
@@ -24,17 +28,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType paths() { return ValueType::ListOf(ValueType::Of(ValueType::Kind::path)); }
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
 
 const std::vector<FieldDecl> runFields = {field("sources", paths()), field("data", paths()), field("paths", paths()), field("filter", str()),
                                           field("markers", str()), field("file", str())};
@@ -71,23 +64,6 @@ code = int(pytest.main(args, plugins=plugins))
 sys.exit(0 if code == 5 else code)
 )py";
 
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-std::string getString(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v ? v->Plain() : std::string();
-}
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v) return {};
-    if (v->kind == Value::Kind::list) return std::vector<Value>(v->items.begin(), v->items.end());
-    return {*v};
-}
-
-Value text(std::string s) { return Value::String(std::move(s)); }
-
 // before${name}after, as one argument.
 Value withPlaceholder(const std::string& before, const std::string& name, const std::string& after = {}) {
     Value v = Value::String("");
@@ -95,17 +71,6 @@ Value withPlaceholder(const std::string& before, const std::string& name, const 
     v.segments.push_back(Segment{Segment::Kind::placeholder, name});
     if (!after.empty()) v.segments.push_back(Segment{Segment::Kind::text, after});
     return v;
-}
-
-std::vector<Value> linesOf(std::string_view s) {
-    std::vector<Value> out;
-    for (std::size_t at = 0; at < s.size();) {
-        std::size_t nl = s.find('\n', at);
-        if (nl == std::string_view::npos) nl = s.size();
-        out.push_back(text(std::string(s.substr(at, nl - at))));
-        at = nl + 1;
-    }
-    return out;
 }
 
 // The arguments of every pytest job: the interpreter, the runner and

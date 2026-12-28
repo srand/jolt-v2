@@ -1,4 +1,5 @@
 #include "flatbuffers/primitives.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "protobuf/codegen.hpp"
@@ -9,13 +10,10 @@
 
 namespace jolt::flatbuffers {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
-using codegen::Get;
-using codegen::GetBool;
-using codegen::GetList;
-using codegen::Text;
 using codegen::WithOut;
-using codegen::WithPath;
 using codegen::WithProgram;
 using cxx::Command;
 using cxx::Context;
@@ -30,15 +28,15 @@ const std::vector<FieldDecl> fields = [] {
     auto str = ValueType::Of(ValueType::Kind::string);
     auto paths = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
     return std::vector<FieldDecl>{
-        codegen::Field("language", str, true, {"cpp", "go", "rust"}),
-        codegen::Field("schemas", paths, true),
-        codegen::Field("include_paths", paths),
-        codegen::Field("dep_schemas", paths),
-        codegen::Field("grpc", ValueType::Of(ValueType::Kind::boolean)),
-        codegen::Field("flags", ValueType::ListOf(str)),
-        codegen::Field("flatc", str, true),
-        codegen::Field("package", ValueType::Of(ValueType::Kind::path)),
-        codegen::Field("module", ValueType::Of(ValueType::Kind::path)),
+        field("language", str, true, {"cpp", "go", "rust"}),
+        field("schemas", paths, true),
+        field("include_paths", paths),
+        field("dep_schemas", paths),
+        field("grpc", ValueType::Of(ValueType::Kind::boolean)),
+        field("flags", ValueType::ListOf(str)),
+        field("flatc", str, true),
+        field("package", ValueType::Of(ValueType::Kind::path)),
+        field("module", ValueType::Of(ValueType::Kind::path)),
     };
 }();
 
@@ -59,11 +57,11 @@ std::vector<Value> includePaths(const FieldValues& f) { return codegen::IncludeD
 // (FLATBUF-001 rule 8).
 std::string goPackageName(const FieldValues& f) {
     std::string name;
-    if (const Value* p = Get(f, "package")) {
+    if (const Value* p = get(f, "package")) {
         std::string dir = codegen::DirText(*p);
         if (!dir.empty()) name = filepath::Base(dir).str();
     }
-    const auto flags = GetList(f, "flags");
+    const auto flags = getList(f, "flags");
     for (std::size_t k = 0; k < flags.size(); ++k) {
         std::string flag = flags[k].IsPlainString() ? flags[k].Plain() : std::string();
         if (flag == "--go-namespace" && k + 1 < flags.size() && flags[k + 1].IsPlainString()) {
@@ -110,17 +108,17 @@ std::optional<FieldError> Check(const FieldValues& f, const std::string& task, c
                                 const std::function<std::string(const std::string&)>& names,
                                 const std::function<std::optional<std::string>(const std::string&)>& read_file) {
     auto n = [&](const std::string& name) { return names ? names(name) : name; };
-    const auto schemas = GetList(f, "schemas");
+    const auto schemas = getList(f, "schemas");
     if (schemas.empty()) {
         return FieldError{"schemas", std::format("the task \"{}\" sets {} to an empty list: flatc needs at least one .fbs file", task, n("schemas"))};
     }
-    const Value* l = Get(f, "language");
+    const Value* l = get(f, "language");
     const std::string language = l ? l->Plain() : std::string();
     if (language == "go") {
         auto pkg = codegen::GoPackage(f, task_dir, "flatbuffers.generate");
         if (auto* e = std::get_if<1>(&pkg)) return FieldError{"package", std::format("the task \"{}\": {} ({})", task, *e, n("package"))};
     }
-    if (!GetBool(f, "grpc") || (language != "cpp" && language != "go")) return std::nullopt;
+    if (!getBool(f, "grpc") || (language != "cpp" && language != "go")) return std::nullopt;
     // With grpc, the rpc_service declarations of each schema are read when
     // the task is evaluated, to know the files flatc writes for it: a
     // schema a job produces can't be read then (FLATBUF-001 rule 6).
@@ -157,16 +155,16 @@ std::optional<FieldError> Check(const FieldValues& f, const std::string& task, c
 
 std::variant<Command, std::string> Translate(const FieldValues& f, const Context& ctx) {
     if (auto e = Check(f, ctx.task_name, ctx.task_dir, {}, ctx.read_file)) return e->message;
-    const std::string language = Get(f, "language")->Plain();
-    const bool grpc = GetBool(f, "grpc");
-    const auto schemas = GetList(f, "schemas");
+    const std::string language = get(f, "language")->Plain();
+    const bool grpc = getBool(f, "grpc");
+    const auto schemas = getList(f, "schemas");
     const auto ips = includePaths(f);
     Command c;
 
     // Its inputs: its schemas, those of its dependencies' flatbuffers
     // artifacts, and those below its include paths, which they may include
     // (FLATBUF-001 rules 3, 7).
-    codegen::AddInputs(c.inputs.Own(), schemas, GetList(f, "dep_schemas"), ips, ".fbs", ctx);
+    codegen::AddInputs(c.inputs.Own(), schemas, getList(f, "dep_schemas"), ips, ".fbs", ctx);
 
     // The services of each schema, which with grpc have files of their own
     // for C++ and Go: flatc writes none for a schema without one. Each is a
@@ -188,32 +186,32 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
         outDir = std::get<0>(pkg);
         // The Go package's name: the last element of its directory, as Go
         // packages are named.
-        std::string dir = codegen::DirText(*Get(f, "package"));
+        std::string dir = codegen::DirText(*get(f, "package"));
         if (!dir.empty()) goName = filepath::Base(dir).str();
     }
     auto under = [&](const std::string& rel) { return outDir.empty() ? rel : outDir + "/" + rel; };
 
-    c.run.push_back(*Get(f, "flatc"));
-    c.run.push_back(Text("--" + language));
-    if (grpc) c.run.push_back(Text("--grpc"));
+    c.run.push_back(*get(f, "flatc"));
+    c.run.push_back(text("--" + language));
+    if (grpc) c.run.push_back(text("--grpc"));
     if (language == "go") {
         // One file per schema, <name>_generated.go, in the package named
         // after the last element of package, rather than a file per type in
         // a directory per namespace (FLATBUF-001 rule 8); --go-namespace in
         // flags, which come after, overrides the name.
-        c.run.push_back(Text("--gen-onefile"));
+        c.run.push_back(text("--gen-onefile"));
         if (!goName.empty()) {
-            c.run.push_back(Text("--go-namespace"));
-            c.run.push_back(Text(goName));
+            c.run.push_back(text("--go-namespace"));
+            c.run.push_back(text(goName));
         }
     }
-    c.run.push_back(Text("-o"));
+    c.run.push_back(text("-o"));
     c.run.push_back(WithOut("", outDir));
     for (const auto& ip : ips) {
-        c.run.push_back(Text("-I"));
-        c.run.push_back(WithPath("", ip));
+        c.run.push_back(text("-I"));
+        c.run.push_back(withPath("", ip));
     }
-    for (const auto& flag : GetList(f, "flags")) c.run.push_back(flag);
+    for (const auto& flag : getList(f, "flags")) c.run.push_back(flag);
 
     if (language == "cpp") c.outputs.push_back("cpp/");
     if (language == "rust") c.outputs.push_back("rust/");
@@ -231,7 +229,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
             c.outputs.push_back(under(s + "_generated.go"));
             for (const auto& svc : svcs) c.outputs.push_back(under(svc + "_grpc.go"));
         }
-        c.run.push_back(WithPath("", schema));
+        c.run.push_back(withPath("", schema));
     }
     return c;
 }
@@ -240,7 +238,7 @@ std::string Failure(const FieldValues& f, int exit_code, const std::string& outp
     // The workspace files flatc may name, by their absolute paths.
     std::vector<std::string> known;
     for (const char* list : {"schemas", "dep_schemas"}) {
-        for (const auto& p : GetList(f, list)) {
+        for (const auto& p : getList(f, list)) {
             if (p.producer.empty() && !p.text.empty()) known.push_back(p.text);
         }
     }

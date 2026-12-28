@@ -1,5 +1,6 @@
 #include "docs/docs.hpp"
 
+#include "cxx/fields.hpp"
 #include "python/packages.hpp"
 
 #include <algorithm>
@@ -8,6 +9,9 @@
 #include <set>
 
 namespace jolt::docs {
+
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
 
 using cxx::Command;
 using cxx::Context;
@@ -18,20 +22,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType paths() { return ValueType::ListOf(path()); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
-
-FieldDecl field(std::string name, ValueType type, bool required = false, bool directory = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    d.directory = directory;
-    return d;
-}
 
 const std::vector<FieldDecl> mkdocsFields = {field("config", path(), true), field("docs", path(), true, true), field("data", paths())};
 const std::vector<FieldDecl> doxygenFields = {field("doxyfile", path(), true),
@@ -70,51 +60,6 @@ from mkdocs.__main__ import cli
 
 cli(args=args, prog_name="mkdocs")
 )py";
-
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v) return {};
-    if (v->kind == Value::Kind::list) return std::vector<Value>(v->items.begin(), v->items.end());
-    return {*v};
-}
-bool getBool(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v && v->b;
-}
-
-Value text(std::string s) { return Value::String(std::move(s)); }
-
-// An argument or line built from text, placeholders and paths.
-struct arg {
-    Value v = Value::String("");
-    arg& text(std::string s) {
-        if (!s.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(s)});
-        return *this;
-    }
-    arg& placeholder(std::string name) {
-        v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
-        return *this;
-    }
-    arg& path(const Value& p) {
-        v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-        return *this;
-    }
-};
-
-std::vector<Value> linesOf(std::string_view s) {
-    std::vector<Value> out;
-    for (std::size_t at = 0; at < s.size();) {
-        std::size_t nl = s.find('\n', at);
-        if (nl == std::string_view::npos) nl = s.size();
-        out.push_back(text(std::string(s.substr(at, nl - at))));
-        at = nl + 1;
-    }
-    return out;
-}
 
 // The tags rule.doxygen sets (DOCS-002 rule 3), but HAVE_DOT.
 const std::set<std::string>& joltTags() {

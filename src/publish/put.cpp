@@ -1,4 +1,5 @@
 #include "publish/put.hpp"
+#include "cxx/fields.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/encoding/base64.hpp>
@@ -17,22 +18,13 @@
 
 namespace jolt::publish {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 using cxx::FieldDecl;
 using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> fields = {
     field("file", ValueType::Of(ValueType::Kind::path), {}, true),

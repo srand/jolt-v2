@@ -1,4 +1,5 @@
 #include "protobuf/codegen.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include <gopp/path/filepath.hpp>
@@ -8,45 +9,14 @@
 
 namespace jolt::codegen {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::FieldDecl;
 using cxx::FieldValues;
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
-
-FieldDecl Field(std::string name, ValueType type, bool required, std::vector<std::string> allowed) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    d.allowed = std::move(allowed);
-    return d;
-}
-
-const Value* Get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-
-std::vector<Value> GetList(const FieldValues& f, const std::string& name) {
-    const Value* v = Get(f, name);
-    if (!v) return {};
-    return v->items;
-}
-
-bool GetBool(const FieldValues& f, const std::string& name) {
-    const Value* v = Get(f, name);
-    return v && v->b;
-}
-
-Value Text(std::string s) { return Value::String(std::move(s)); }
-
-Value WithPath(std::string prefix, const Value& p) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-    return v;
-}
 
 Value WithProgram(std::string prefix, const Value& program) {
     Value v = Value::String(std::move(prefix));
@@ -74,9 +44,9 @@ std::vector<Value> IncludeDirs(const FieldValues& f, const std::string& dirs, co
         p.text = DirText(p);
         if (seen.insert({p.producer, p.text}).second) out.push_back(std::move(p));
     };
-    for (const auto& p : GetList(f, dirs)) add(p);
+    for (const auto& p : getList(f, dirs)) add(p);
     if (out.empty()) {
-        for (const auto& p : GetList(f, files)) {
+        for (const auto& p : getList(f, files)) {
             Value d = p;
             d.text = p.text.find('/') == std::string::npos ? std::string() : filepath::Dir(p.text).str();
             add(std::move(d));
@@ -119,13 +89,13 @@ void AddInputs(std::vector<Value>& inputs, const std::vector<Value>& files, cons
 
 std::variant<std::string, std::string> GoPackage(const FieldValues& f, const std::string& task_dir, const std::string& kind) {
     using R = std::variant<std::string, std::string>;
-    const Value* p = Get(f, "package");
+    const Value* p = get(f, "package");
     if (!p) return R(std::in_place_index<1>, std::format("a {} job for Go needs the field \"package\"", kind));
     if (!p->producer.empty()) return R(std::in_place_index<1>, std::string("the package is a directory of the workspace, not a generated one"));
     std::string pkg = DirText(*p);
     // The module's directory, with the field module (PROTO-002), else the
     // task's recipe directory.
-    const Value* m = Get(f, "module");
+    const Value* m = get(f, "module");
     if (m && !m->producer.empty()) return R(std::in_place_index<1>, std::string("the module is a directory of the workspace, not a generated one"));
     std::string base = m ? DirText(*m) : (task_dir == "." ? std::string() : task_dir);
     if (base.empty()) return R(std::in_place_index<0>, pkg);

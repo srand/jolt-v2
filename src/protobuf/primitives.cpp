@@ -1,10 +1,13 @@
 #include "protobuf/primitives.hpp"
 
+#include "cxx/fields.hpp"
 #include "protobuf/codegen.hpp"
 
 #include <format>
 
 namespace jolt::protobuf {
+
+using namespace rulefields;  // cxx/fields.hpp
 
 using cxx::Command;
 using cxx::Context;
@@ -16,13 +19,7 @@ using dsl::ValueType;
 namespace {
 
 using codegen::DirText;
-using codegen::Field;
 
-const Value* get(const FieldValues& f, const std::string& name) { return codegen::Get(f, name); }
-std::vector<Value> getList(const FieldValues& f, const std::string& name) { return codegen::GetList(f, name); }
-bool getBool(const FieldValues& f, const std::string& name) { return codegen::GetBool(f, name); }
-Value text(std::string s) { return codegen::Text(std::move(s)); }
-Value withPath(std::string prefix, const Value& p) { return codegen::WithPath(std::move(prefix), p); }
 Value withProgram(std::string prefix, const Value& program) { return codegen::WithProgram(std::move(prefix), program); }
 Value withOut(std::string prefix, const std::string& dir) { return codegen::WithOut(std::move(prefix), dir); }
 
@@ -30,16 +27,16 @@ const std::vector<FieldDecl> fields = [] {
     auto str = ValueType::Of(ValueType::Kind::string);
     auto paths = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
     return std::vector<FieldDecl>{
-        Field("language", str, true, {"cpp", "go", "rust"}),
-        Field("protos", paths, true),
-        Field("import_paths", paths),
-        Field("dep_protos", paths),
-        Field("grpc", ValueType::Of(ValueType::Kind::boolean)),
-        Field("protoc", str, true),
-        Field("plugin", str),
-        Field("grpc_plugin", str),
-        Field("module", ValueType::Of(ValueType::Kind::path)),
-        Field("package", ValueType::Of(ValueType::Kind::path)),
+        field("language", str, true, {"cpp", "go", "rust"}),
+        field("protos", paths, true),
+        field("import_paths", paths),
+        field("dep_protos", paths),
+        field("grpc", ValueType::Of(ValueType::Kind::boolean)),
+        field("protoc", str, true),
+        field("plugin", str),
+        field("grpc_plugin", str),
+        field("module", ValueType::Of(ValueType::Kind::path)),
+        field("package", ValueType::Of(ValueType::Kind::path)),
     };
 }();
 

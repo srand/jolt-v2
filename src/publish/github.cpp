@@ -1,4 +1,5 @@
 #include "publish/github.hpp"
+#include "cxx/fields.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -21,6 +22,8 @@
 
 namespace jolt::publish {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 using cxx::FieldDecl;
 using dsl::Value;
 using dsl::ValueType;
@@ -28,17 +31,6 @@ namespace http = gopp::http;
 namespace json = gopp::json;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
 
 const std::vector<FieldDecl> releaseFields = {
     field("repo", str(), true),

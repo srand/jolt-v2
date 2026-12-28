@@ -1,6 +1,7 @@
 #include "cxx/googletest.hpp"
 
 #include "coverage/helper.hpp"
+#include "cxx/fields.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -12,24 +13,13 @@
 
 namespace jolt::cxx::googletest {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
-ValueType integer() { return ValueType::Of(ValueType::Kind::integer); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
 
 // googletest.run: googletest's options, as rule.googletest.run's params
 // name them (CXX-007).
@@ -75,8 +65,6 @@ const std::vector<FieldDecl> noFields;
 
 constexpr const char* listingExt = ".list";
 
-Value text(std::string s) { return Value::String(std::move(s)); }
-
 Value withPlaceholder(std::string prefix, std::string name, std::string suffix = {}) {
     Value v = Value::String(std::move(prefix));
     v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
@@ -84,19 +72,9 @@ Value withPlaceholder(std::string prefix, std::string name, std::string suffix =
     return v;
 }
 
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-
 std::string getString(const FieldValues& f, const std::string& name, std::string fallback = {}) {
     const Value* v = get(f, name);
     return v ? v->Plain() : fallback;
-}
-
-bool getBool(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v && v->b;
 }
 
 std::int64_t getInt(const FieldValues& f, const std::string& name, std::int64_t fallback) {
@@ -285,14 +263,6 @@ std::string signalName(int sig) {
     case gopp::syscall::SIGHUP_.value: return "SIGHUP";
     default: return std::format("signal {}", sig);
     }
-}
-
-// The task of the job that produces a generated path: its job ids are
-// <instance>/<rule>#<n>, and an instance is
-// <task>[:<param>=<value>[,...]]@<config>.
-std::string producerTask(const std::string& producer) {
-    std::string inst = producer.substr(0, producer.rfind('/'));
-    return inst.substr(0, inst.find_first_of(":@"));
 }
 
 // With coverage = true, the command runs the program through Jolt's

@@ -2,12 +2,16 @@
 
 #include "cmake/cmake.hpp"
 #include "cmake/testrun.hpp"
+#include "cxx/fields.hpp"
+#include "util/prefixed.hpp"
 
 #include <algorithm>
 #include <format>
 #include <sstream>
 
 namespace jolt::cmake::native {
+
+using namespace rulefields;  // cxx/fields.hpp
 
 using cxx::Command;
 using cxx::Context;
@@ -17,26 +21,10 @@ using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
 
+using prefixed::put;
+using prefixed::Reader;
+
 namespace {
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-
-// srcdir: a directory, in the workspace or in a job's output (DSL-002).
-FieldDecl srcdirField() {
-    FieldDecl d = field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true);
-    d.directory = true;
-    return d;
-}
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
 
 const std::vector<FieldDecl> configureFields = {
     srcdirField(),
@@ -74,58 +62,6 @@ const std::vector<FieldDecl> installFields = {
 };
 
 const std::vector<FieldDecl> noFields;
-
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    if (it == f.end()) return {};
-    return it->second.items;
-}
-
-Value placeholder(const std::string& name) {
-    Value v = Value::String("");
-    v.segments.push_back(Segment{Segment::Kind::placeholder, name});
-    return v;
-}
-
-// ---- the import job's result: length-prefixed strings
-
-void put(std::ostringstream& o, const std::string& s) { o << s.size() << ' ' << s << '\n'; }
-
-struct Reader {
-    const std::string& s;
-    std::size_t i = 0;
-    bool bad = false;
-    std::string get() {
-        std::size_t space = s.find(' ', i);
-        if (bad || space == std::string::npos) {
-            bad = true;
-            return {};
-        }
-        std::size_t n = 0;
-        for (std::size_t k = i; k < space; ++k) {
-            if (s[k] < '0' || s[k] > '9') {
-                bad = true;
-                return {};
-            }
-            n = n * 10 + static_cast<std::size_t>(s[k] - '0');
-        }
-        if (space + 1 + n + 1 > s.size()) {
-            bad = true;
-            return {};
-        }
-        std::string out = s.substr(space + 1, n);
-        i = space + 1 + n + 1;
-        return out;
-    }
-    std::size_t count() {
-        std::string t = get();
-        if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) {
-            bad = true;
-            return 0;
-        }
-        return std::stoul(t);
-    }
-};
 
 // The tool a primitive of a native mode belongs to: cmake or meson.
 std::string toolOf(const std::string& kind) { return kind.substr(0, kind.find('.')); }

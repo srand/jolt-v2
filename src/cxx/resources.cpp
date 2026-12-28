@@ -1,4 +1,5 @@
 #include "cxx/resources.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include <algorithm>
@@ -9,23 +10,14 @@
 
 namespace jolt::cxx {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    return d;
-}
 
 const std::vector<FieldDecl> resourceFields = {
     // The resource script; none for the script Jolt generates (rules 6
@@ -44,14 +36,6 @@ const std::vector<FieldDecl> resourceFields = {
     field("manifest", ValueType::ListOf(path())),
 };
 
-Value text(std::string s) { return Value::String(std::move(s)); }
-
-Value withPath(std::string prefix, const Value& p) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-    return v;
-}
-
 Value withPlaceholder(std::string prefix, std::string name, std::string suffix = {}) {
     Value v = Value::String(std::move(prefix));
     v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
@@ -69,11 +53,6 @@ Value only(const char* name, const Value& v) {
         out.segments.push_back(s);
     }
     return out;
-}
-
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
 }
 
 std::string getString(const FieldValues& f, const std::string& name) {

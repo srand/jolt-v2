@@ -1,6 +1,7 @@
 #include "cmake/testrun.hpp"
 
 #include "cmake/native.hpp"
+#include "cxx/fields.hpp"
 
 #include <gopp/encoding/json.hpp>
 #include <gopp/regexp.hpp>
@@ -14,6 +15,9 @@
 
 namespace jolt::cmake::testrun {
 
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
+
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;
@@ -24,19 +28,6 @@ using dsl::ValueType;
 namespace json = gopp::json;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, bool required = false, bool directory = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    d.directory = directory;
-    return d;
-}
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType path() { return ValueType::Of(ValueType::Kind::path); }
-ValueType paths() { return ValueType::ListOf(path()); }
-ValueType strings() { return ValueType::ListOf(str()); }
 
 // The fields the list and test_all jobs share: the build of the earlier use
 // line (CMAKE-003 rule 1) and the params of rule 2.
@@ -61,26 +52,11 @@ const std::vector<FieldDecl> mesonListFields = mesonFields();
 const std::vector<FieldDecl> reportFields = {field("reports", paths(), true)};
 const std::vector<FieldDecl> noFields;
 
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-std::string getString(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v ? v->Plain() : std::string();
-}
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v) return {};
-    if (v->kind == Value::Kind::list) return std::vector<Value>(v->items.begin(), v->items.end());
-    return {*v};
-}
 std::int64_t getInt(const FieldValues& f, const std::string& name, std::int64_t def) {
     const Value* v = get(f, name);
     return v && v->kind == Value::Kind::integer ? v->i : def;
 }
 
-Value text(std::string s) { return Value::String(std::move(s)); }
 // before${name}after, as one argument.
 Value withPlaceholder(const std::string& before, const std::string& name, const std::string& after = {}) {
     Value v = Value::String("");
@@ -119,7 +95,7 @@ std::string jsonText(const json::Value& v) {
     auto [b, err] = json::Marshal(v);
     return std::string(gopp::asStringView(b));
 }
-std::string str(const json::Value& v) { return v.IsString() ? std::string(v.AsString()) : std::string(); }
+std::string jsonString(const json::Value& v) { return v.IsString() ? std::string(v.AsString()) : std::string(); }
 std::vector<std::string> strs(const json::Value& v) {
     std::vector<std::string> out;
     if (v.IsString()) out.push_back(std::string(v.AsString()));
@@ -194,7 +170,7 @@ std::variant<std::vector<Listed>, std::string> readCtest(const std::string& text
     std::vector<Listed> out;
     for (const auto& t : v["tests"].AsArray()) {
         Listed l;
-        l.name = str(t["name"]);
+        l.name = jsonString(t["name"]);
         l.label = l.name;
         l.step.name = l.name;
         if (t["command"].IsArray()) {
@@ -203,24 +179,24 @@ std::variant<std::vector<Listed>, std::string> readCtest(const std::string& text
         }
         if (t["properties"].IsArray()) {
             for (const auto& p : t["properties"].AsArray()) {
-                const std::string n = str(p["name"]);
+                const std::string n = jsonString(p["name"]);
                 const json::Value& val = p["value"];
                 auto truthy = [&] {
                     if (val.IsBool()) return val.AsBool();
                     if (val.IsNumber()) return val.AsNumber() != 0;
-                    std::string s = str(val);
+                    std::string s = jsonString(val);
                     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
                     return s == "1" || s == "ON" || s == "YES" || s == "TRUE" || s == "Y";
                 };
                 auto number = [&]() -> double {
                     if (val.IsNumber()) return val.AsNumber();
                     try {
-                        return std::stod(str(val));
+                        return std::stod(jsonString(val));
                     } catch (...) {
                         return 0;
                     }
                 };
-                if (n == "WORKING_DIRECTORY") l.step.cwd = str(val);
+                if (n == "WORKING_DIRECTORY") l.step.cwd = jsonString(val);
                 else if (n == "ENVIRONMENT") l.step.env = strs(val);
                 else if (n == "ENVIRONMENT_MODIFICATION") l.step.env_mod = strs(val);
                 else if (n == "WILL_FAIL") l.step.will_fail = truthy();
@@ -270,23 +246,23 @@ std::variant<std::vector<Listed>, std::string> readMeson(const std::string& text
     }
     json::Value t;
     if (!targetsText.empty() && !json::Unmarshal(targetsText, &t) && t.IsArray()) {
-        for (const auto& x : t.AsArray()) files[str(x["id"])] = strs(x["filename"]);
+        for (const auto& x : t.AsArray()) files[jsonString(x["id"])] = strs(x["filename"]);
     }
     json::Value fails;
     if (failsText.empty() || json::Unmarshal(failsText, &fails) || !fails.IsArray()) fails = json::Value();
     std::vector<Listed> out;
     for (const auto& x : v.AsArray()) {
         Listed l;
-        l.name = str(x["name"]);
+        l.name = jsonString(x["name"]);
         l.label = l.name;
         l.step.name = l.name;
         l.has_command = x["cmd"].IsArray() && x["cmd"].size() > 0;
         l.command = strs(x["cmd"]);
         if (x["env"].IsObject()) {
-            for (const auto& [k, val] : x["env"].AsObject()) l.step.env.push_back(std::string(k) + "=" + str(val));
+            for (const auto& [k, val] : x["env"].AsObject()) l.step.env.push_back(std::string(k) + "=" + jsonString(val));
         }
-        l.step.cwd = str(x["workdir"]);
-        l.step.protocol = x["protocol"].IsString() ? str(x["protocol"]) : std::string("exitcode");
+        l.step.cwd = jsonString(x["workdir"]);
+        l.step.protocol = x["protocol"].IsString() ? jsonString(x["protocol"]) : std::string("exitcode");
         l.step.should_fail = x["should_fail"].IsBool() && x["should_fail"].AsBool();
         if (fails.IsArray() && out.size() < fails.size() && fails[out.size()].IsBool()) l.step.should_fail = fails[out.size()].AsBool();
         l.timeout = x["timeout"].IsNumber() ? x["timeout"].AsNumber() : 30;
@@ -737,15 +713,15 @@ std::variant<Spec, std::string> DecodeSpec(const std::string& text) {
     if (auto err = json::Unmarshal(text, &v)) return std::format("it isn't JSON: {}", std::string(err.Error()));
     if (!v.IsObject()) return std::string("it isn't an object");
     Spec s;
-    s.tool = str(v["tool"]);
-    s.test = str(v["test"]);
-    s.error = str(v["error"]);
+    s.tool = jsonString(v["tool"]);
+    s.test = jsonString(v["test"]);
+    s.error = jsonString(v["error"]);
     if (v["steps"].IsArray()) {
         for (const auto& x : v["steps"].AsArray()) {
             Step st;
-            st.name = str(x["name"]);
-            st.role = str(x["role"]);
-            st.cwd = str(x["cwd"]);
+            st.name = jsonString(x["name"]);
+            st.role = jsonString(x["role"]);
+            st.cwd = jsonString(x["cwd"]);
             st.env = strs(x["env"]);
             st.env_mod = strs(x["env_mod"]);
             st.will_fail = x["will_fail"].IsBool() && x["will_fail"].AsBool();
@@ -753,7 +729,7 @@ std::variant<Spec, std::string> DecodeSpec(const std::string& text) {
             st.fail_regex = strs(x["fail_regex"]);
             st.skip_regex = strs(x["skip_regex"]);
             if (x["skip_code"].IsNumber()) st.skip_code = static_cast<int>(x["skip_code"].AsNumber());
-            st.protocol = str(x["protocol"]);
+            st.protocol = jsonString(x["protocol"]);
             st.should_fail = x["should_fail"].IsBool() && x["should_fail"].AsBool();
             s.steps.push_back(std::move(st));
         }

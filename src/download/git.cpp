@@ -1,4 +1,5 @@
 #include "download/git.hpp"
+#include "cxx/fields.hpp"
 #include "download/credentials.hpp"
 #include "files/paths.hpp"
 
@@ -21,6 +22,8 @@
 
 namespace jolt::git {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
@@ -34,16 +37,6 @@ std::string errorText(const gopp::error& err) {
     if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
     return err.Error().str();
 }
-
-FieldDecl field(std::string name, ValueType type, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> fields = {
     field("url", str(), true),

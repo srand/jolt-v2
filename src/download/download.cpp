@@ -1,4 +1,5 @@
 #include "download/download.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cache/links.hpp"
@@ -34,6 +35,8 @@
 
 namespace jolt::download {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
@@ -48,17 +51,6 @@ std::string errorText(const gopp::error& err) {
     if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
     return err.Error().str();
 }
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> fields = {
     field("method", str(), {"GET", "POST"}, true),

@@ -1,4 +1,5 @@
 #include "lint/lint.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cxx/googletest.hpp"
@@ -10,6 +11,9 @@
 
 namespace jolt::lint {
 
+using namespace rulefields;  // cxx/fields.hpp
+using rulefields::paths;       // not the namespace jolt::paths
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::Command;
 using cxx::Context;
@@ -20,18 +24,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
-ValueType paths() { return ValueType::ListOf(ValueType::Of(ValueType::Kind::path)); }
-
-FieldDecl field(std::string name, ValueType type, bool required = false, std::vector<std::string> allowed = {}) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    d.allowed = std::move(allowed);
-    return d;
-}
 
 const std::vector<FieldDecl> runFields = {
     field("files", paths(), true),
@@ -46,42 +38,9 @@ const std::vector<FieldDecl> runFields = {
 const std::vector<FieldDecl> reportFields = {field("reports", paths(), true)};
 const std::vector<FieldDecl> noFields;
 
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
 std::string getString(const FieldValues& f, const std::string& name, const std::string& def = {}) {
     const Value* v = get(f, name);
     return v && v->kind != Value::Kind::none ? v->Plain() : def;
-}
-bool getBool(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v && v->b;
-}
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    if (!v || v->kind == Value::Kind::none) return {};
-    if (v->kind != Value::Kind::list) return {*v};
-    return {v->items.begin(), v->items.end()};
-}
-
-Value text(std::string s) { return Value::String(std::move(s)); }
-Value withPath(std::string prefix, const Value& p) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-    return v;
-}
-Value withPlaceholder(std::string prefix, std::string name) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
-    return v;
-}
-
-// The task a job's id names: ids are <instance>/<rule>#<n>, and an instance
-// is <task>[:<param>=<value>[,...]]@<config>.
-std::string producerTask(const std::string& producer) {
-    std::string inst = producer.substr(0, producer.rfind('/'));
-    return inst.substr(0, inst.find_first_of(":@"));
 }
 
 // A file as rule 7 describes it, for errors: "the file x of the workspace"

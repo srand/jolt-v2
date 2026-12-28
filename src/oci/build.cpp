@@ -1,4 +1,5 @@
 #include "oci/build.hpp"
+#include "cxx/fields.hpp"
 #include "files/paths.hpp"
 
 #include "cache/links.hpp"
@@ -28,6 +29,8 @@
 
 namespace jolt::oci {
 
+using namespace rulefields;  // cxx/fields.hpp
+
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 namespace json = gopp::json;
@@ -36,17 +39,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.allowed = std::move(allowed);
-    d.required = required;
-    return d;
-}
-
-ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> buildFields = {
     field("source", str()),
