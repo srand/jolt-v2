@@ -337,7 +337,7 @@ TEST_F(JoltImageTest, DIST009_S01_TheImageHoldsOnlyJoltAndTheTrustedRootCertific
     // Its labels (rule 4): the version is JoltVersion by default.
     EXPECT_EQ(c["Labels"]["org.opencontainers.image.version"].AsString().str(), "0.0.0-dev");
     EXPECT_EQ(c["Labels"]["org.opencontainers.image.revision"].AsString().str(), "0123456789abcdef0123456789abcdef01234567");
-    EXPECT_EQ(c["Labels"]["org.opencontainers.image.source"].AsString().str(), "https://github.com/srand/jolt-next");
+    EXPECT_EQ(c["Labels"]["org.opencontainers.image.source"].AsString().str(), "https://github.com/srand/jolt-v2");
     EXPECT_EQ(c["Labels"]["org.opencontainers.image.licenses"].AsString().str(), "GPL-3.0-or-later");
     EXPECT_EQ(p.config["os"].AsString().str(), "linux");
     EXPECT_EQ(p.config["architecture"].AsString().str(), "amd64");

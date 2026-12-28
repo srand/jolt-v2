@@ -33,7 +33,7 @@ task jolt.image {
     tags      = ["ghcr.io/srand/jolt:${version}"]
     labels    = {
       "org.opencontainers.image.version" = version,
-      "org.opencontainers.image.source" = "https://github.com/srand/jolt-next",
+      "org.opencontainers.image.source" = "https://github.com/srand/jolt-v2",
       "org.opencontainers.image.revision" = revision,
       "org.opencontainers.image.licenses" = "GPL-3.0-or-later",
     }
