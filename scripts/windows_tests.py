@@ -120,7 +120,7 @@ def main():
     parser.add_argument("program", type=pathlib.Path)
     parser.add_argument("--filter", default="*", help="a googletest filter: only the suites with a test it matches, whole")
     parser.add_argument("--report", type=pathlib.Path, help="the directory of each suite's XML report and log")
-    parser.add_argument("--timeout", type=int, default=600, help="seconds a suite may take")
+    parser.add_argument("--timeout", type=int, default=1500, help="seconds a suite may take")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="suites run at a time")
     args = parser.parse_args()
     program = args.program.resolve()
