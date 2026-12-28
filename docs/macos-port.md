@@ -47,10 +47,25 @@ serves every OS but Linux. Small differences inside a portable file use
    no sandbox pass. Until milestone 2 `sandbox::Unavailable()` fails every
    job, as a job never runs without a sandbox (SANDBOX-001 rule 1).
 2. The sandbox (ADR-0008, "macOS (partial)"): Seatbelt, process groups, the
-   time limit. ADR-0008 asks for a spike first: whether denials can be read
-   from the unified log without administrator rights. If they can't,
-   SANDBOX-001 has to change before S13 can be met.
+   time limit. ADR-0008's spike is done, see below: what an audit does for a
+   user who isn't an administrator is open.
 3. Toolchains and builds end to end: Apple's clang, the SDK, frameworks,
    dSYM bundles (CXX-015 S08), `compdb`.
 4. The worker and the client against a Linux scheduler and cache.
 5. Releases for macOS.
+
+## Reading Seatbelt's denials (ADR-0008's spike, 2026-12-28, macOS 15.8)
+
+- **An account in the group `admin`** reads them without `sudo` or a
+  password: `log stream`, started before the job, had every denial 0.1 s
+  after the last job ended, as `Sandbox: cat(1229) deny(1) file-read-data
+  /private/tmp/.../secret`, with the process, the access and the path. An
+  outside connection is `network-outbound remote:*:80`: the port, without
+  the address. `log show` has the same afterwards, in 4 s.
+- **A standard account** can't: "Must be admin to run 'stream' command" and
+  "Could not open local log store".
+- A profile can send the process that is denied a signal
+  (`with send-signal`), for any account. It ends the process, and names
+  neither the access nor the path.
+- A path that doesn't exist gives "No such file or directory" and no denial
+  where the profile allows reading metadata, as `system.sb`'s does.
