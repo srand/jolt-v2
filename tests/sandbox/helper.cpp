@@ -1926,7 +1926,7 @@ std::vector<std::string> WalkTree(std::string_view dir) {
         if (err) return err;
         if (path == top) return nullptr;
         auto [rel, rerr] = filepath::Rel(top, path);
-        if (!rerr) out.emplace_back(rel.view());
+        if (!rerr) out.emplace_back(filepath::ToSlash(rel).view());
         return nullptr;
     });
     return out;

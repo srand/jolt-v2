@@ -767,6 +767,12 @@ namespace {
 // A toolchain outside the store, in dir: its drivers in bin, which is also
 // its first program directory, and its as, ld and ar in libexec, its
 // second.
+#if defined(_WIN32)
+constexpr const char* Exe = ".exe";
+#else
+constexpr const char* Exe = "";
+#endif
+
 struct OutsideToolchain {
     std::string dir, bin, libexec;
     EnvOverlay env;
@@ -828,8 +834,8 @@ TEST_F(FingerprintTest, IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas
     // A driver named g++ found elsewhere on PATH.
     changes("another g++ first on PATH", [&] {
         ASSERT_FALSE(os::MkdirAll(dir + "/first", 0777));
-        ASSERT_FALSE(os::WriteFile(dir + "/first/g++", "g++\n", 0777));
-        tc.env[0].second = dir + "/first:" + tc.env[0].second;
+        ASSERT_FALSE(os::WriteFile(dir + "/first/g++" + Exe, "g++\n", 0777));
+        tc.env[0].second = dir + "/first" + gopp::filepath::ListSeparator + tc.env[0].second;
     });
     // --probe-toolchains discovers again though nothing changed (rule 6).
     const int before = d.calls;
