@@ -26,13 +26,13 @@ protected:
         // pkg/bin/jtprog, the test program, beside pkg/share/data-1; on PATH
         // through the link links/jtprog.
         MkdirAll(Join(base, "pkg/bin"));
-        if (gopp::os::Link(jolt::testing::HelperProgram(), Join(base, "pkg/bin/jtprog"))) CopyFile(jolt::testing::HelperProgram(), Join(base, "pkg/bin/jtprog"));
+        if (gopp::os::Link(jolt::testing::HelperProgram(), Join(base, std::string("pkg/bin/jtprog") + jolt::testing::ExeSuffix))) CopyFile(jolt::testing::HelperProgram(), Join(base, std::string("pkg/bin/jtprog") + jolt::testing::ExeSuffix));
         MkdirAll(Join(base, "pkg/share/data-1"));
         WriteFile(Join(base, "pkg/share/data-1/marker.txt"), "found\n");
         MkdirAll(Join(base, "links"));
-        Symlink(Join(base, "pkg/bin/jtprog"), Join(base, "links/jtprog"));
+        Symlink(Join(base, std::string("pkg/bin/jtprog") + jolt::testing::ExeSuffix), Join(base, std::string("links/jtprog") + jolt::testing::ExeSuffix));
         savedPath = gopp::os::Getenv("PATH").view();
-        gopp::os::Setenv("PATH", Join(base, "links") + ":" + savedPath);
+        gopp::os::Setenv("PATH", Join(base, "links") + jolt::testing::PathSep + savedPath);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"

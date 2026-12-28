@@ -1205,7 +1205,7 @@ namespace {
 // Sets PATH for a test, and restores it.
 struct PathFirst {
     std::string old;
-    explicit PathFirst(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) { gopp::os::Setenv("PATH", dir + ":" + old); }
+    explicit PathFirst(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) { gopp::os::Setenv("PATH", dir + jolt::testing::PathSep + old); }
     ~PathFirst() { gopp::os::Setenv("PATH", old); }
 };
 

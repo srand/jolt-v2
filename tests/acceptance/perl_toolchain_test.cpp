@@ -205,7 +205,7 @@ config linux-amd64-nix {
         EXPECT_TRUE(Chmod(copy, 0755));
         std::string path(gopp::os::Getenv("PATH").view());
         if (!savedPath) savedPath = path;
-        gopp::os::Setenv("PATH", dir + ":" + path);
+        gopp::os::Setenv("PATH", dir + jolt::testing::PathSep + path);
         return copy;
     }
     SessionResult run(std::vector<std::string> requests) {

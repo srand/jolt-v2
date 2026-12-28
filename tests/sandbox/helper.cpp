@@ -1649,9 +1649,9 @@ std::string HelperOnPath() {
         helperOnPathDir = Join(home.empty() ? std::string(".") : home, ".cache/jolt-tests", "bin-" + std::to_string(os::Getpid()));
         RemoveAll(helperOnPathDir);
         MkdirAll(helperOnPathDir);
-        Symlink(HelperProgram(), Join(helperOnPathDir, "jolttest"));
+        Symlink(HelperProgram(), Join(helperOnPathDir, std::string("jolttest") + ExeSuffix));
         std::string path(os::Getenv("PATH").view());
-        os::Setenv("PATH", helperOnPathDir + (path.empty() ? std::string() : ":" + path));
+        os::Setenv("PATH", helperOnPathDir + (path.empty() ? std::string() : PathSep + path));
     });
     return helperOnPathDir;
 }

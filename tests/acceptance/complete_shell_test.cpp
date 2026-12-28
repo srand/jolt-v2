@@ -146,7 +146,7 @@ rule levels {
         auto cmd = gopp::os::exec::Command(bash, std::span<const gopp::string>(args));
         cmd->Dir = ws;
         cmd->Env = gopp::os::Environ();
-        for (std::string v : {"PATH=" + bin + ":" + std::string(gopp::os::Getenv("PATH").view()), "BASH_COMPLETION_FILE=" + bashCompletion,
+        for (std::string v : {"PATH=" + bin + jolt::testing::PathSep + std::string(gopp::os::Getenv("PATH").view()), "BASH_COMPLETION_FILE=" + bashCompletion,
                               "JOLT_SCRIPT=" + Join(base, "jolt.bash"), "WORDBREAKS=" + wordbreaks, "LINE=" + line,
                               "XDG_CACHE_HOME=" + Join(base, "xdg-cache")}) {
             cmd->Env = gopp::append(cmd->Env, gopp::string(v));

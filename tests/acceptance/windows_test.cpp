@@ -53,3 +53,36 @@ TEST(WindowsBuild, CXX004_ACxxProgramBuildsWithMingwAndRunsOnWindows) {
     EXPECT_EQ(text, "hello\n");
 #endif
 }
+
+// A rule of a workspace runs a command line with cmd.exe, Windows' own
+// shell, as a host program (DSL-015): sh isn't part of Windows.
+TEST(WindowsBuild, DSL015_ARuleRunsCmdInTheSandbox) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: cmd.exe is Windows' shell";
+#else
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    std::string home(gopp::os::Getenv("USERPROFILE").view());
+    const std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cmd-" + std::to_string(gopp::os::Getpid()));
+    RemoveAll(base);
+    const std::string ws = Join(base, "ws");
+    WriteFile(Join(ws, "jolt.workspace"), "workspace {\n  default_config = w\n  rules = \"rules\"\n}\n\nconfig w {\n  os        = \"windows\"\n"
+                                          "  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    WriteFile(Join(ws, "rules/hello.rules"), "host cmd\n\nrule hello {\n  use host.cmd\n  job {\n    outputs = [\"hello.txt\"]\n"
+                                             "    run     = [\"${host.cmd}\", \"/d\", \"/c\", \"echo\", \"hello>${out}/hello.txt\"]\n  }\n"
+                                             "  export file {\n    files = outputs(\".txt\")\n  }\n}\n");
+    WriteFile(Join(ws, "t/jolt.build"), "task t {\n  use rule.hello\n}\n");
+    std::string printed;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"t"};
+    o.cache_dir = Join(base, "cache");
+    o.run_jobs = true;
+    o.print = [&printed](const std::string& s) { printed += s; };
+    SessionResult r = RunSession(o);
+    std::string errors;
+    for (const auto& e : r.errors) errors += e + "\n";
+    EXPECT_EQ(r.exit_code, 0) << errors << printed;
+    EXPECT_EQ(jolt::testing::ReadFile(Join(ws, ".jolt/out/w/t/file/hello.txt")), "hello\r\n");
+    RemoveAll(base);
+#endif
+}

@@ -224,6 +224,16 @@ std::optional<std::string> OnPath(const std::string& name);
 // can be realised or rooted in it.
 bool NixStoreReadOnly();
 
+// What a program's file name ends with, and what separates the directories
+// of PATH.
+#if defined(_WIN32)
+inline constexpr const char* ExeSuffix = ".exe";
+inline constexpr const char* PathSep = ";";
+#else
+inline constexpr const char* ExeSuffix = "";
+inline constexpr const char* PathSep = ":";
+#endif
+
 // Puts the test program on PATH as "jolttest", for recipes that declare
 // host jolttest (DSL-015), and returns the directory it is in.
 std::string HelperOnPath();

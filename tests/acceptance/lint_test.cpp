@@ -432,7 +432,7 @@ TEST_F(LintTest, LINT001_S12_ReplacingTheToolChecksTheFilesAgain) {
     ASSERT_TRUE(CopyFile(*found, Join(base, "bin/shellcheck")));
     Chmod(Join(base, "bin/shellcheck"), 0755);
     savedPath = gopp::os::Getenv("PATH").view();
-    gopp::os::Setenv("PATH", Join(base, "bin") + ":" + savedPath);
+    gopp::os::Setenv("PATH", Join(base, "bin") + jolt::testing::PathSep + savedPath);
     ASSERT_EQ(run({"lint.sh"}).exit_code, 0) << printed;
     EXPECT_TRUE(ran(run({"lint.sh"})).empty()) << printed;
     ASSERT_TRUE(AppendFile(Join(base, "bin/shellcheck"), "\n# another version\n"));

@@ -415,7 +415,7 @@ TEST_F(MonitorTest, ENGINE017_S12_AnInputOutsideTheWorkspaceIsntWatched) {
     ASSERT_TRUE(Symlink(*gxx, Join(tools, "g++")));
     ASSERT_TRUE(Symlink(*gcc, Join(tools, "gcc")));
     std::string path(gopp::os::Getenv("PATH").view());
-    gopp::os::Setenv("PATH", tools + ":" + path);
+    gopp::os::Setenv("PATH", tools + jolt::testing::PathSep + path);
     start({"monitor", "app"});
     gopp::os::Setenv("PATH", path);
     watching(1);

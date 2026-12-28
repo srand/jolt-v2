@@ -496,7 +496,7 @@ TEST_F(KeptEvaluationTest, ENGINE020_AProgramReplacedWhereItIsRunsItsJobsAgainFr
     ASSERT_TRUE(CopyFile(real.str(), Join(bin, "jtsh")));
     ASSERT_TRUE(Chmod(Join(bin, "jtsh"), 0755));
     const std::string savedPath(gopp::os::Getenv("PATH").view());
-    gopp::os::Setenv("PATH", bin + ":" + savedPath);
+    gopp::os::Setenv("PATH", bin + jolt::testing::PathSep + savedPath);
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -514,7 +514,7 @@ config linux-amd64-gcc {
     gopp::os::Setenv("PATH", savedPath);
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     ASSERT_EQ(executed(first, "say@"), 1u) << printed;
-    gopp::os::Setenv("PATH", bin + ":" + savedPath);
+    gopp::os::Setenv("PATH", bin + jolt::testing::PathSep + savedPath);
     auto second = run({"say"}, true);
     EXPECT_TRUE(used("say")) << printed;
     EXPECT_EQ(executed(second, "say@"), 0u) << printed;

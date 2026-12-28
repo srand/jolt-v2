@@ -132,7 +132,7 @@ protected:
         MkdirAll(Join(base, "bin"));
         Symlink(HelperProgram(), Join(base, "bin/jtcopy"));
         savedPath = gopp::os::Getenv("PATH").view();
-        gopp::os::Setenv("PATH", Join(base, "bin") + ":" + savedPath);
+        gopp::os::Setenv("PATH", Join(base, "bin") + jolt::testing::PathSep + savedPath);
         write("jolt.workspace", workspaceText);
         write("build/rules/system.rules", rulesText);
         write("api/jolt.build", apiBuild);

@@ -58,10 +58,10 @@ protected:
         // idlc on PATH: a copy of the test program, so that a test can
         // change it.
         MkdirAll(Join(base, "bin"));
-        CopyFile(HelperProgram(), Join(base, "bin/idlc"));
-        Chmod(Join(base, "bin/idlc"), 0755);
+        CopyFile(HelperProgram(), Join(base, std::string("bin/idlc") + jolt::testing::ExeSuffix));
+        Chmod(Join(base, std::string("bin/idlc") + jolt::testing::ExeSuffix), 0755);
         savedPath = gopp::os::Getenv("PATH").view();
-        gopp::os::Setenv("PATH", Join(base, "bin") + ":" + savedPath);
+        gopp::os::Setenv("PATH", Join(base, "bin") + jolt::testing::PathSep + savedPath);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -119,7 +119,7 @@ TEST_F(ToolParamsTest, DSL008_S52_AToolParamDefaultsToAHostProgram) {
     // The identity of the host program idlc is part of the job's
     // fingerprint: another idlc runs the job again (DSL-015).
     EXPECT_TRUE(ran(run({"api"}), "api@").empty()) << printed;
-    ASSERT_TRUE(AppendFile(Join(base, "bin/idlc"), "another build"));
+    ASSERT_TRUE(AppendFile(Join(base, std::string("bin/idlc") + jolt::testing::ExeSuffix), "another build"));
     auto again = run({"api"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
     EXPECT_EQ(ran(again, "api@").size(), 1u) << printed;

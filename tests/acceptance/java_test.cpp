@@ -385,7 +385,7 @@ TEST_F(JavaTest, JAVA001_S07_TheJdksIdentityChangesTheFingerprintsOfTheJobsThatU
     }
     std::string path(gopp::os::Getenv("PATH").view());
     savedPath = path;
-    gopp::os::Setenv("PATH", Join(copy, "bin") + ":" + path);
+    gopp::os::Setenv("PATH", Join(copy, "bin") + jolt::testing::PathSep + path);
     auto first = run({"text"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     // Another file in the home: another JDK.

@@ -132,7 +132,7 @@ protected:
         write("app/main.cpp", "#include <iostream>\n#include \"a.h\"\nint main() { std::cout << greeting() << \"\\n\"; }\n");
         const std::string fake = FakeBinutils(Join(Dir(ws), "nixshell"));
         const std::string path(gopp::os::Getenv("PATH").view());
-        gopp::os::Setenv("PATH", fake + ":" + path);
+        gopp::os::Setenv("PATH", fake + jolt::testing::PathSep + path);
         auto r = run({"app@linux-amd64"});
         gopp::os::Setenv("PATH", path);
         ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

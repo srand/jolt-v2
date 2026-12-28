@@ -102,9 +102,11 @@ TEST(ProcessInterrupts, ENGINE003_EachInterruptReachesTheBuildNotTheDefaultHandl
         if (lerr) break;
         got.push_back(line.str());
     }
-    stop->Stop();
-    (void)c->Process->Kill();
+    // After the second it exits by itself: killed, it would exit with 1 on
+    // Windows if that came first.
+    if (got.size() < 2) (void)c->Process->Kill();
     (void)cmd->Wait();
+    stop->Stop();
 #if defined(_WIN32)
     if (!why.empty()) GTEST_SKIP() << why;
     if (got.empty()) GTEST_SKIP() << "Ctrl-Break (CTRL_BREAK_EVENT) didn't reach the child's process group in 15 s, as wine doesn't deliver it";

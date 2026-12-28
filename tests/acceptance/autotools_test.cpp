@@ -254,7 +254,7 @@ protected:
         Chmod(Join(bin, name), 0755);
         if (savedPath.empty()) {
             savedPath = gopp::os::Getenv("PATH").view();
-            gopp::os::Setenv("PATH", bin + ":" + savedPath);
+            gopp::os::Setenv("PATH", bin + jolt::testing::PathSep + savedPath);
         }
         return Join(bin, name);
     }

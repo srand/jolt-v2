@@ -123,7 +123,7 @@ protected:
         MkdirAll(Join(base, "bin"));
         Symlink(HelperProgram(), Join(base, "bin/jtcopy"));
         savedPath = gopp::os::Getenv("PATH").view();
-        gopp::os::Setenv("PATH", Join(base, "bin") + ":" + savedPath);
+        gopp::os::Setenv("PATH", Join(base, "bin") + jolt::testing::PathSep + savedPath);
     }
     void TearDown() override {
         if (!savedPath.empty()) gopp::os::Setenv("PATH", savedPath);

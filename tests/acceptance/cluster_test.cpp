@@ -538,7 +538,7 @@ protected:
         WriteFile(Join(base, "fake-rust/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker"), "\n");
         RemoveAll(Join(ws, "image"));
         std::string path(gopp::os::Getenv("PATH").view());
-        setEnv("PATH", Join(base, "fake-go/bin") + ":" + Join(base, "fake-rust/bin") + ":" + path);
+        setEnv("PATH", Join(base, "fake-go/bin") + jolt::testing::PathSep + Join(base, "fake-rust/bin") + jolt::testing::PathSep + path);
     }
     // worker.conf's toolchain block of a kind and driver (DIST-002).
     static std::string toolchainBlock(const std::string& kind, const std::string& driver) {
@@ -1387,7 +1387,7 @@ TEST_F(ClusterTest, DSL015_AHostProgramsDirsAreReadableOnTheWorker) {
     Chmod(Join(tool, "bin", "greet"), 0755);
     WriteFile(Join(tool, "share", "greet", "msg"), "from the data directory\n");
     std::string saved(gopp::os::Getenv("PATH").view());
-    gopp::os::Setenv("PATH", Join(tool, "bin") + ":" + saved);
+    gopp::os::Setenv("PATH", Join(tool, "bin") + jolt::testing::PathSep + saved);
     struct Restore {
         std::string p;
         ~Restore() { gopp::os::Setenv("PATH", p); }
