@@ -475,7 +475,9 @@ std::optional<std::string> RelocateDirs(std::vector<std::string>& flags, const s
 }
 
 std::string InSysroot(const std::string& dir, const std::string& sysroot) {
-    if (sysroot.empty() || !filepath::IsAbs(dir)) return dir.empty() ? dir : filepath::Clean(dir).str();
+    // A sysroot's modules name /usr/include, on a Windows client too, where a
+    // path without a drive isn't absolute.
+    if (sysroot.empty() || !(filepath::IsAbs(dir) || dir.starts_with('/'))) return dir.empty() ? dir : filepath::Clean(dir).str();
     return filepath::Clean(sysroot + "/" + dir).str();
 }
 

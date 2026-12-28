@@ -127,7 +127,7 @@ bool readEntry(Reader& r, bool outside, IndexEntry& e) {
     std::string_view s;
     if (!r.U32(len) || !r.Bytes(len, s)) return false;
     e.path.assign(s);
-    if (outside ? (!filepath::IsAbs(e.path) || e.path.find('\0') != std::string::npos) : !validRelative(e.path)) return false;
+    if (outside ? ((!filepath::IsAbs(e.path) && !e.path.starts_with('/')) || e.path.find('\0') != std::string::npos) : !validRelative(e.path)) return false;
     std::uint8_t type, flags;
     if (!r.U8(type) || !r.U8(flags)) return false;
     if (type < 1 || type > 3 || (flags & ~(flagExecutable | flagUnverified | flagUnreadable))) return false;
