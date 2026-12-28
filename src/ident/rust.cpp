@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
@@ -248,66 +249,26 @@ bool IsRustupProxy(const std::string& exe) {
 
 namespace {
 
-constexpr std::string_view rustHeader = "jolt rust toolchain 1";
-
 // QueryRust, kept in dir between runs (IDENT-003, DiscoverRust).
 std::variant<RustInfo, std::string> cachedQueryRust(const std::string& rustc, const std::string& cargo, const EnvOverlay& env,
                                                     const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return QueryRust(rustc, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
     // rustup's proxy picks the toolchain by settings the key doesn't
     // hold: never kept (rule 8).
-    if (IsRustupProxy(rustc) || IsRustupProxy(cargo)) return query();
+    const bool proxy = IsRustupProxy(rustc) || IsRustupProxy(cargo);
     // rustup's proxies and cargo read RUSTUP_ and CARGO_ variables, rustc
     // RUSTC_ and RUSTFLAGS (rule 2).
-    const std::string key = std::format("{}\nrust\n{}\n{}\n", program, rustc, cargo) +
-                            DiscoveryEnvironmentKey(&env, [](std::string_view n) { return n.starts_with("RUST") || n.starts_with("CARGO"); });
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(rustc) || !InNixStore(cargo) || !PathInStore(DiscoveryPath(&env))) {
-        stamps = DiscoveryFileStamp(rustc) + "\n" + DiscoveryFileStamp(cargo);
-    }
-    auto encode = [&](const RustInfo& r) {
-        std::string out;
-        for (std::string_view f : {rustHeader, std::string_view(Hex(HashBytes(key))), std::string_view(r.version), std::string_view(r.host),
-                                   std::string_view(r.sysroot)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
+    return KeptQuery<RustInfo>(
+        KeptAnswer("rust", {rustc, cargo}, env, proxy ? std::string() : dir, [](std::string_view n) { return n.starts_with("RUST") || n.starts_with("CARGO"); }), probe, ran, [&] { return QueryRust(rustc, env); }, 3,
+        [](const RustInfo& a) { return std::vector<std::string>{a.version, a.host, a.sysroot}; },
+        [](const std::vector<std::string>& f) -> std::optional<RustInfo> {
+            // While its sysroot exists too (rule 3).
+            if (f[0].empty() || f[1].empty() || f[2].empty() || !isDirectory(f[2])) return std::nullopt;
             RustInfo r;
-            if (fields.size() >= 5) {
-                r.version = std::string(fields[2]);
-                r.host = std::string(fields[3]);
-                r.sysroot = std::string(fields[4]);
-            }
-            // One in the Nix store while its programs and sysroot exist
-            // (rule 3); any other while its stamps are as they were (rule 4).
-            if (!r.version.empty() && !r.host.empty() && !r.sysroot.empty() && encode(r) == text && isDirectory(r.sysroot) &&
-                (stamps || (isRegular(rustc) && isRegular(cargo)))) {
-                return r;
-            }
-        }
-    }
-    auto q = query();
-    if (auto* r = std::get_if<RustInfo>(&q)) WriteCacheFile(file, encode(*r));
-    return q;
+            r.version = f[0];
+            r.host = f[1];
+            r.sysroot = f[2];
+            return r;
+        });
 }
 
 }  // namespace

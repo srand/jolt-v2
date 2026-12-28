@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
@@ -28,50 +29,17 @@ std::string trimmed(std::string s) {
 // What zig reads of the environment that changes what zig env reports.
 bool zigVariable(std::string_view n) { return n.starts_with("ZIG_") || n == "HOME" || n == "XDG_CACHE_HOME"; }
 
-constexpr std::string_view zigHeader = "jolt zig toolchain 1";
-
 // QueryZig, kept in dir between runs (IDENT-003), as cachedQueryGo keeps
 // go env's answer: under this program, exe and the variables zig reads,
 // with exe's DiscoveryFileStamp for a zig outside the Nix store.
 std::variant<ZigEnv, std::string> cachedQueryZig(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return QueryZig(exe, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\nzig\n{}\n", program, exe) + DiscoveryEnvironmentKey(&env, zigVariable);
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(exe) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(exe);
-    auto encode = [&](const ZigEnv& z) {
-        std::string out;
-        for (std::string_view f : {zigHeader, std::string_view(Hex(HashBytes(key))), std::string_view(z.version), std::string_view(z.lib_dir)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            if (fields.size() >= 4) {
-                ZigEnv z{std::string(fields[2]), std::string(fields[3])};
-                if (!z.version.empty() && !z.lib_dir.empty() && encode(z) == text && (stamps || !os::Stat(exe).second)) return z;
-            }
-        }
-    }
-    auto q = query();
-    if (auto* z = std::get_if<ZigEnv>(&q)) WriteCacheFile(file, encode(*z));
-    return q;
+    return KeptQuery<ZigEnv>(
+        KeptAnswer("zig", {exe}, env, dir, zigVariable), probe, ran, [&] { return QueryZig(exe, env); }, 2,
+        [](const ZigEnv& a) { return std::vector<std::string>{a.version, a.lib_dir}; },
+        [](const std::vector<std::string>& f) -> std::optional<ZigEnv> {
+            if (f[0].empty() || f[1].empty()) return std::nullopt;
+            return ZigEnv{f[0], f[1]};
+        });
 }
 
 }  // namespace

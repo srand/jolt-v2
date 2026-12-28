@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
@@ -39,52 +40,18 @@ std::vector<std::string> linesOf(const std::string& s) {
     return out;
 }
 
-constexpr std::string_view pythonHeader = "jolt python toolchain 1";
-
 // QueryPython, kept in dir between runs (IDENT-003), as cachedQueryGo keeps
 // go env's answer: under this program, exe and the variables the
 // interpreter reads, with exe's DiscoveryFileStamp for one outside the Nix
 // store.
 std::variant<PythonInfo, std::string> cachedQueryPython(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return QueryPython(exe, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\npython\n{}\n", program, exe) + DiscoveryEnvironmentKey(&env, [](std::string_view n) { return n.starts_with("PYTHON"); });
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(exe) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(exe);
-    auto encode = [&](const PythonInfo& p) {
-        std::string out;
-        for (std::string_view f : {pythonHeader, std::string_view(Hex(HashBytes(key))), std::string_view(p.version), std::string_view(p.stdlib),
-                                   std::string_view(p.platstdlib)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            if (fields.size() >= 5) {
-                PythonInfo p{std::string(fields[2]), std::string(fields[3]), std::string(fields[4])};
-                if (!p.version.empty() && encode(p) == text && (stamps || !os::Stat(exe).second)) return p;
-            }
-        }
-    }
-    auto q = query();
-    if (auto* p = std::get_if<PythonInfo>(&q)) WriteCacheFile(file, encode(*p));
-    return q;
+    return KeptQuery<PythonInfo>(
+        KeptAnswer("python", {exe}, env, dir, [](std::string_view n) { return n.starts_with("PYTHON"); }), probe, ran, [&] { return QueryPython(exe, env); }, 3,
+        [](const PythonInfo& a) { return std::vector<std::string>{a.version, a.stdlib, a.platstdlib}; },
+        [](const std::vector<std::string>& f) -> std::optional<PythonInfo> {
+            if (f[0].empty()) return std::nullopt;
+            return PythonInfo{f[0], f[1], f[2]};
+        });
 }
 
 }  // namespace

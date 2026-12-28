@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
@@ -79,54 +80,18 @@ Digest GoNixIdentity(const std::string& version, const std::vector<std::string>&
 
 namespace {
 
-constexpr std::string_view goHeader = "jolt go toolchain 1";
-
 // QueryGo, kept in dir between runs (IDENT-003): under this program, exe
 // and the variables go and the drivers read (rule 2); for a go outside the
 // Nix store, or found on a PATH outside it, with exe's DiscoveryFileStamp
 // (rule 4), and for one in it while exe exists (rule 3).
 std::variant<GoEnv, std::string> cachedQueryGo(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return QueryGo(exe, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\ngo\n{}\n", program, exe) +
-                            DiscoveryEnvironmentKey(&env, [](std::string_view n) { return n.starts_with("GO") || n.starts_with("CGO_"); });
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(exe) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(exe);
-    auto encode = [&](const GoEnv& g) {
-        std::string out;
-        for (std::string_view f : {goHeader, std::string_view(Hex(HashBytes(key))), std::string_view(g.goroot), std::string_view(g.version)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            GoEnv g;
-            if (fields.size() >= 4) g = GoEnv{std::string(fields[2]), std::string(fields[3])};
-            if (fields.size() >= 4 && !g.goroot.empty() && !g.version.empty() && encode(g) == text &&
-                (stamps || !os::Stat(exe).second)) {
-                return g;
-            }
-        }
-    }
-    auto q = query();
-    if (auto* g = std::get_if<GoEnv>(&q)) WriteCacheFile(file, encode(*g));
-    return q;
+    return KeptQuery<GoEnv>(
+        KeptAnswer("go", {exe}, env, dir, [](std::string_view n) { return n.starts_with("GO") || n.starts_with("CGO_"); }), probe, ran, [&] { return QueryGo(exe, env); }, 2,
+        [](const GoEnv& a) { return std::vector<std::string>{a.goroot, a.version}; },
+        [](const std::vector<std::string>& f) -> std::optional<GoEnv> {
+            if (f[0].empty() || f[1].empty()) return std::nullopt;
+            return GoEnv{f[0], f[1]};
+        });
 }
 
 }  // namespace

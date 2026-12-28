@@ -2421,6 +2421,8 @@ requirements:
       - src/cli/main.cpp
       - src/dist/worker_toolchains.cpp
       - src/dist/worker.cpp
+      - src/ident/kept.hpp
+      - src/ident/kept.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S01_ASecondBuildWithAnUnchangedToolchainRunsNoneOfItsDrivers

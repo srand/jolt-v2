@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
@@ -60,52 +61,16 @@ std::string joinTabs(const std::vector<std::string>& v) {
     return s;
 }
 
-constexpr std::string_view perlHeader = "jolt perl toolchain 1";
-
 // QueryPerl, kept in dir between runs (IDENT-003), as cachedQueryPython
 // keeps the interpreter's answer.
 std::variant<PerlInfo, std::string> cachedQueryPerl(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return QueryPerl(exe, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\nperl\n{}\n", program, exe) + DiscoveryEnvironmentKey(&env, [](std::string_view) { return false; });
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(exe) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(exe);
-    auto encode = [&](const PerlInfo& p) {
-        std::string out;
-        const std::string vs = joinTabs(p.vendor_site);
-        for (std::string_view f : {perlHeader, std::string_view(Hex(HashBytes(key))), std::string_view(p.version), std::string_view(p.privlib),
-                                   std::string_view(p.archlib), std::string_view(vs), std::string_view(p.configdir)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            if (fields.size() >= 7) {
-                PerlInfo p{std::string(fields[2]), std::string(fields[3]), std::string(fields[4]), splitTabs(std::string(fields[5])),
-                           std::string(fields[6])};
-                if (!p.version.empty() && encode(p) == text && (stamps || !os::Stat(exe).second)) return p;
-            }
-        }
-    }
-    auto q = query();
-    if (auto* p = std::get_if<PerlInfo>(&q)) WriteCacheFile(file, encode(*p));
-    return q;
+    return KeptQuery<PerlInfo>(
+        KeptAnswer("perl", {exe}, env, dir, [](std::string_view) { return false; }), probe, ran, [&] { return QueryPerl(exe, env); }, 5,
+        [](const PerlInfo& a) { return std::vector<std::string>{a.version, a.privlib, a.archlib, joinTabs(a.vendor_site), a.configdir}; },
+        [](const std::vector<std::string>& f) -> std::optional<PerlInfo> {
+            if (f[0].empty()) return std::nullopt;
+            return PerlInfo{f[0], f[1], f[2], splitTabs(f[3]), f[4]};
+        });
 }
 
 }  // namespace

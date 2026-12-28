@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
@@ -24,8 +25,6 @@ bool javaVariable(std::string_view n) {
     return std::find(v.begin(), v.end(), n) != v.end();
 }
 
-constexpr std::string_view javaHeader = "jolt java toolchain 1";
-
 std::variant<std::string, std::string> queryJavac(const std::string& javac, const EnvOverlay& env) {
     using R = std::variant<std::string, std::string>;
     CountToolchainDiscovery();
@@ -47,44 +46,7 @@ std::variant<std::string, std::string> queryJavac(const std::string& javac, cons
 
 // queryJavac, kept in dir between runs (IDENT-003), as zig's answer is.
 std::variant<std::string, std::string> cachedQueryJavac(const std::string& javac, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return queryJavac(javac, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\njava\n{}\n", program, javac) + DiscoveryEnvironmentKey(&env, javaVariable);
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(javac) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(javac);
-    auto encode = [&](const std::string& version) {
-        std::string out;
-        for (std::string_view f : {javaHeader, std::string_view(Hex(HashBytes(key))), std::string_view(version)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            if (fields.size() >= 3) {
-                std::string v(fields[2]);
-                if (!v.empty() && encode(v) == text && (stamps || !os::Stat(javac).second)) return std::variant<std::string, std::string>(std::in_place_index<0>, v);
-            }
-        }
-    }
-    auto q = query();
-    if (q.index() == 0) WriteCacheFile(file, encode(std::get<0>(q)));
-    return q;
+    return KeptVersion(KeptAnswer("java", {javac}, env, dir, javaVariable), probe, ran, [&] { return queryJavac(javac, env); });
 }
 
 }  // namespace

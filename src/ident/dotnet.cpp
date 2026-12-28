@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
@@ -29,8 +30,6 @@ std::string trimmed(std::string s) {
 // prints.
 bool dotnetVariable(std::string_view n) { return DotnetMachineVariable(n) || n == "HOME"; }
 
-constexpr std::string_view dotnetHeader = "jolt dotnet toolchain 1";
-
 // The directories of dir, by name.
 std::vector<std::string> subdirs(const std::string& dir) {
     std::vector<std::string> out;
@@ -50,44 +49,7 @@ bool isDir(const std::string& p) {
 
 // QueryDotnet, kept in dir between runs (IDENT-003), as zig's answer is.
 std::variant<std::string, std::string> cachedQueryDotnet(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return QueryDotnet(exe, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\ndotnet\n{}\n", program, exe) + DiscoveryEnvironmentKey(&env, dotnetVariable);
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(exe) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(exe);
-    auto encode = [&](const std::string& version) {
-        std::string out;
-        for (std::string_view f : {dotnetHeader, std::string_view(Hex(HashBytes(key))), std::string_view(version)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            if (fields.size() >= 3) {
-                std::string version(fields[2]);
-                if (!version.empty() && encode(version) == text && (stamps || !os::Stat(exe).second)) return std::variant<std::string, std::string>(std::in_place_index<0>, version);
-            }
-        }
-    }
-    auto q = query();
-    if (auto* v = std::get_if<0>(&q)) WriteCacheFile(file, encode(*v));
-    return q;
+    return KeptVersion(KeptAnswer("dotnet", {exe}, env, dir, dotnetVariable), probe, ran, [&] { return QueryDotnet(exe, env); });
 }
 
 }  // namespace

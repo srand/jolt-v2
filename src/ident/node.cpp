@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
@@ -16,8 +17,6 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace os = gopp::os;
 
 namespace {
-
-constexpr std::string_view nodeHeader = "jolt node toolchain 1";
 
 bool exists(const std::string& p) { return !os::Stat(p).second; }
 
@@ -52,44 +51,7 @@ std::variant<std::string, std::string> queryNode(const std::string& node, const 
 
 // queryNode, kept in dir between runs (IDENT-003), as java's answer is.
 std::variant<std::string, std::string> cachedQueryNode(const std::string& node, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
-    auto query = [&] {
-        if (ran) *ran = true;
-        return queryNode(node, env);
-    };
-    const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return query();
-    const std::string key = std::format("{}\nnode\n{}\n", program, node) + DiscoveryEnvironmentKey(&env, NodeEnvironmentVariable);
-    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    std::optional<std::string> stamps;
-    if (!InNixStore(node) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(node);
-    auto encode = [&](const std::string& version) {
-        std::string out;
-        for (std::string_view f : {nodeHeader, std::string_view(Hex(HashBytes(key))), std::string_view(version)}) {
-            out += f;
-            out += '\0';
-        }
-        if (stamps) out += *stamps + '\0';
-        return out;
-    };
-    if (!probe) {
-        if (auto [data, err] = os::ReadFile(file); !err) {
-            std::string_view text = gopp::asStringView(data);
-            std::vector<std::string_view> fields;
-            for (std::size_t k = 0; k < text.size();) {
-                std::size_t end = text.find('\0', k);
-                if (end == std::string_view::npos) break;
-                fields.push_back(text.substr(k, end - k));
-                k = end + 1;
-            }
-            if (fields.size() >= 3) {
-                std::string v(fields[2]);
-                if (!v.empty() && encode(v) == text && (stamps || exists(node))) return std::variant<std::string, std::string>(std::in_place_index<0>, v);
-            }
-        }
-    }
-    auto q = query();
-    if (q.index() == 0) WriteCacheFile(file, encode(std::get<0>(q)));
-    return q;
+    return KeptVersion(KeptAnswer("node", {node}, env, dir, NodeEnvironmentVariable), probe, ran, [&] { return queryNode(node, env); });
 }
 
 }  // namespace
