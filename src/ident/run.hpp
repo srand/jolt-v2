@@ -92,6 +92,10 @@ std::vector<std::string> SharedLibrariesWith(const std::string& loader, const st
 // nothing for a static executable or a file that isn't ELF.
 std::vector<std::string> NeededLibraries(const std::string& file);
 
+// The DLLs a Windows program or DLL names as imported, in order, as written
+// (libwinpthread-1.dll, KERNEL32.dll); nothing for a file that isn't PE.
+std::vector<std::string> ImportedDlls(const std::string& file);
+
 // The DT_SONAME of an ELF shared library, if it has one (AUTOTOOLS-001
 // rule 9); nothing for a file that isn't ELF.
 std::optional<std::string> Soname(const std::string& file);

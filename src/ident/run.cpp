@@ -369,6 +369,64 @@ std::vector<std::string> SharedLibrariesWith(const std::string& loader, const st
 
 std::vector<std::string> NeededLibraries(const std::string& file) { return ElfReader(file).Needed(); }
 
+std::vector<std::string> ImportedDlls(const std::string& file) {
+    std::vector<std::string> out;
+    auto [f, err] = os::Open(file);
+    if (err) return out;
+    struct Close {
+        ptr<os::File> f;
+        ~Close() { (void)f->Close(); }
+    } close{f};
+    // The n bytes at off; empty on an error or past the file's end.
+    auto read = [&](std::uint64_t off, std::size_t n) {
+        std::vector<unsigned char> b(n);
+        if (f->ReadAt(std::span<byte>(reinterpret_cast<byte*>(b.data()), n), static_cast<int64>(off)).second) b.clear();
+        return b;
+    };
+    auto u16 = [](const std::vector<unsigned char>& b, std::size_t at) { return static_cast<std::uint32_t>(b[at] | b[at + 1] << 8); };
+    auto u32 = [&](const std::vector<unsigned char>& b, std::size_t at) { return u16(b, at) | u16(b, at + 2) << 16; };
+    const auto dos = read(0, 64);
+    if (dos.empty() || dos[0] != 'M' || dos[1] != 'Z') return out;
+    // The signature and the COFF header, the optional header, whose data
+    // directory 1 is the import table, and the section table.
+    const std::uint64_t pe = u32(dos, 0x3c);
+    const auto coff = read(pe, 24);
+    if (coff.empty() || std::memcmp(coff.data(), "PE\0\0", 4) != 0) return out;
+    const std::uint32_t sections = u16(coff, 6), optional = u16(coff, 20);
+    const auto opt = read(pe + 24, optional);
+    if (opt.size() < 2) return out;
+    const std::size_t dirs = u16(opt, 0) == 0x20b ? 112 : 96;  // PE32+, PE32
+    if (opt.size() < dirs + 16) return out;
+    const std::uint32_t imports = u32(opt, dirs + 8);
+    if (imports == 0) return out;
+    const auto table = read(pe + 24 + optional, std::size_t(sections) * 40);
+    if (table.empty()) return out;
+    // The place in the file of an address, from the section that has it.
+    auto offsetOf = [&](std::uint32_t rva) -> std::optional<std::uint64_t> {
+        for (std::size_t at = 0; at < table.size(); at += 40) {
+            const std::uint32_t va = u32(table, at + 12), size = u32(table, at + 16);
+            if (rva >= va && rva - va < size) return std::uint64_t(u32(table, at + 20)) + (rva - va);
+        }
+        return std::nullopt;
+    };
+    const auto first = offsetOf(imports);
+    if (!first) return out;
+    for (std::uint64_t k = 0; k < 4096; ++k) {  // ends with an empty descriptor
+        const auto d = read(*first + k * 20, 20);
+        if (d.empty() || u32(d, 12) == 0) break;
+        const auto at = offsetOf(u32(d, 12));
+        if (!at) break;
+        std::string name;
+        while (name.size() < 260) {
+            const auto c = read(*at + name.size(), 1);
+            if (c.empty() || c[0] == 0) break;
+            name += static_cast<char>(c[0]);
+        }
+        if (!name.empty()) out.push_back(std::move(name));
+    }
+    return out;
+}
+
 std::optional<std::string> Soname(const std::string& file) { return ElfReader(file).Soname(); }
 
 }  // namespace jolt::ident

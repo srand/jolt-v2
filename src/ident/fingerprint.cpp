@@ -54,6 +54,13 @@ std::string absolute(const std::string& p) {
 // -print-search-dirs: ':', and ';' on Windows, where a directory has a ':'.
 constexpr char listSeparator = gopp::filepath::ListSeparator;
 
+// The plugin gcc's linker loads for LTO, in its program directories.
+#if defined(_WIN32)
+constexpr const char* LtoPlugin = "liblto_plugin.dll";
+#else
+constexpr const char* LtoPlugin = "liblto_plugin.so";
+#endif
+
 // The program at path p, and on Windows, where a driver names a program
 // without its extension, also at p.exe; nothing if neither is there.
 std::optional<std::string> programAt(const std::string& p) {
@@ -601,7 +608,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // -print-prog-name: its program directories, then <target>-<prog> and
     // <prog> where the driver runs a program it doesn't find there from.
     std::vector<const char*> progs = {"as", "ld"};
-    if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
+    if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", LtoPlugin};
     auto lookUp = [&](const std::string& prog) {
         std::optional<std::string> found = findIn(spec.program_dirs, prog);
         if (!found && !spec.target.empty()) found = byName(spec.target + "-" + prog);
@@ -725,6 +732,32 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             if (auto path = findIn({d}, prog)) addProgram(*path);
         }
     }
+#if defined(_WIN32)
+    // The DLLs those programs load that aren't Windows' own, such as MinGW's
+    // libwinpthread-1.dll, which are the toolchain's (IDENT-001 rule 9), as
+    // Windows finds them: in the program's directory, then on the job's
+    // PATH, the toolchain's directories. So are those of the C and C++
+    // runtime that the drivers link programs with.
+    auto dllOf = [&](const std::string& name, const std::string& dir) -> std::optional<std::string> {
+        std::vector<std::string> in = {dir};
+        in.insert(in.end(), spec.program_dirs.begin(), spec.program_dirs.end());
+        in.insert(in.end(), driverDirs.begin(), driverDirs.end());
+        for (const auto& d : in) {
+            if (const std::string p = under(d, name); util::IsRegularFile(p)) return util::CleanKeepingSlash(p);
+        }
+        return std::nullopt;
+    };
+    for (const char* dll : {"libstdc++-6.dll", "libgcc_s_seh-1.dll", "libgcc_s_dw2-1.dll", "libc++.dll", "libunwind.dll"}) {
+        if (auto found = dllOf(dll, driverDirs.front())) addProgram(*found);
+    }
+    // The list grows by what the DLLs import in turn.
+    for (std::size_t k = 0; k < spec.programs.size(); ++k) {
+        const std::string from = spec.programs[k];
+        for (const auto& dll : ImportedDlls(from)) {
+            if (auto found = dllOf(dll, filepath::Dir(from).str())) addProgram(*found);
+        }
+    }
+#endif
     // The environment the drivers link the trial programs in: for a
     // toolchain outside the store, with its program and drivers'
     // directories as PATH, as the job's PATH has them (SANDBOX-001 rule 9).

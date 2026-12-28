@@ -767,12 +767,6 @@ namespace {
 // A toolchain outside the store, in dir: its drivers in bin, which is also
 // its first program directory, and its as, ld and ar in libexec, its
 // second.
-#if defined(_WIN32)
-constexpr const char* Exe = ".exe";
-#else
-constexpr const char* Exe = "";
-#endif
-
 struct OutsideToolchain {
     std::string dir, bin, libexec;
     EnvOverlay env;
@@ -798,6 +792,39 @@ struct OutsideToolchain {
 };
 
 }  // namespace
+
+// The DLLs that MinGW's programs load are its toolchain's (IDENT-001 rule 9).
+TEST_F(FingerprintTest, IDENT001_TheDllsAWindowsProgramImportsAreRead) {
+    // A PE32+ file with one section, at address 0x1000 and offset 0x200,
+    // that has the import table and the names.
+    std::string pe(0x400, '\0');
+    auto put = [&](std::size_t at, std::uint32_t v, int bytes) {
+        for (int k = 0; k < bytes; ++k) pe[at + static_cast<std::size_t>(k)] = static_cast<char>(v >> (8 * k));
+    };
+    pe.replace(0, 2, "MZ");
+    put(0x3c, 0x80, 4);
+    pe.replace(0x80, 2, "PE");
+    put(0x86, 1, 2);      // sections
+    put(0x94, 240, 2);    // the optional header's size
+    put(0x98, 0x20b, 2);
+    put(0x98 + 120, 0x1000, 4);  // the import table
+    const std::size_t section = 0x98 + 240;
+    put(section + 12, 0x1000, 4);
+    put(section + 16, 0x200, 4);
+    put(section + 20, 0x200, 4);
+    put(0x200 + 12, 0x1080, 4);
+    put(0x214 + 12, 0x10a0, 4);
+    pe.replace(0x280, 19, "libwinpthread-1.dll");
+    pe.replace(0x2a0, 12, "KERNEL32.dll");
+    ASSERT_FALSE(os::WriteFile(dir + "/a.exe", pe, 0666));
+    EXPECT_EQ(jolt::ident::ImportedDlls(dir + "/a.exe"), (std::vector<std::string>{"libwinpthread-1.dll", "KERNEL32.dll"}));
+    // Cut short, not PE, and missing.
+    ASSERT_FALSE(os::WriteFile(dir + "/cut.exe", pe.substr(0, 0x100), 0666));
+    EXPECT_TRUE(jolt::ident::ImportedDlls(dir + "/cut.exe").empty());
+    ASSERT_FALSE(os::WriteFile(dir + "/text", "MZ", 0666));
+    EXPECT_TRUE(jolt::ident::ImportedDlls(dir + "/text").empty());
+    EXPECT_TRUE(jolt::ident::ImportedDlls(dir + "/missing").empty());
+}
 
 TEST_F(FingerprintTest, IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas) {
     OutsideToolchain tc(dir + "/tc");
@@ -834,8 +861,8 @@ TEST_F(FingerprintTest, IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas
     // A driver named g++ found elsewhere on PATH.
     changes("another g++ first on PATH", [&] {
         ASSERT_FALSE(os::MkdirAll(dir + "/first", 0777));
-        ASSERT_FALSE(os::WriteFile(dir + "/first/g++" + Exe, "g++\n", 0777));
-        tc.env[0].second = dir + "/first" + gopp::filepath::ListSeparator + tc.env[0].second;
+        ASSERT_FALSE(os::WriteFile(dir + "/first/g++" + jolt::testing::ExeSuffix, "g++\n", 0777));
+        tc.env[0].second = dir + "/first" + jolt::testing::PathSep + tc.env[0].second;
     });
     // --probe-toolchains discovers again though nothing changed (rule 6).
     const int before = d.calls;
