@@ -4,13 +4,14 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/errors.hpp"
+#include "util/text.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <format>
 #include <map>
 #include <set>
-#include <system_error>
 
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
@@ -31,13 +32,6 @@ using dsl::ValueType;
 
 namespace {
 
-// An error's text as std::error_code's message gives it for a system
-// call's errno ("Permission denied"), or as the error gives it.
-std::string errorText(const gopp::error& err) {
-    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
-    return err.Error().str();
-}
-
 const std::vector<FieldDecl> fields = {
     field("url", str(), true),
     field("rev", str(), true),
@@ -47,11 +41,6 @@ const std::vector<FieldDecl> fields = {
     field("lfs", ValueType::Of(ValueType::Kind::boolean)),
     field("sparse", ValueType::ListOf(str())),
 };
-
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
 
 bool isCommitId(const std::string& s) {
     return (s.size() == 40 || s.size() == 64) && std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
@@ -155,7 +144,7 @@ std::optional<std::string> UrlProblem(const std::string& url) {
     for (char c : url) {
         if (static_cast<unsigned char>(c) < 0x21 || c == 0x7f) return "holds a space or control character";
     }
-    std::string l = lower(url);
+    std::string l = util::Lower(url);
     // ssh://[user@]host[:port]/path and [user@]host:path, for a host with an
     // ssh entry in the credentials of the machine that runs the job
     // (DOWNLOAD-003 rule 3); the job fails on a machine without one.
@@ -172,7 +161,7 @@ std::optional<std::string> UrlProblem(const std::string& url) {
     if (auto at = authority.rfind('@'); at != std::string::npos) {
         return std::format("holds a user name or password for the host {}, which a recipe can't give: add an entry for the host to the credentials "
                            "block of client.conf or worker.conf",
-                           lower(authority.substr(at + 1)));
+                           util::Lower(authority.substr(at + 1)));
     }
     std::string host = authority.starts_with("[") ? authority.substr(0, authority.find(']') + 1) : authority.substr(0, authority.rfind(':'));
     if (host.empty() || host == "[]") return "names no host";
@@ -268,7 +257,7 @@ std::optional<std::string> SubmodulePathProblem(const std::string& path) {
     if (path.starts_with("/") || path.find('\\') != std::string::npos) return "is absolute or holds a backslash";
     for (const auto& p : parts(path)) {
         if (p.empty() || p == "." || p == "..") return "has an empty, . or .. part";
-        if (lower(p) == ".git") return "has a .git part";
+        if (util::Lower(p) == ".git") return "has a .git part";
     }
     return std::nullopt;
 }
@@ -417,7 +406,7 @@ struct Checkouter {
     };
     std::variant<Access, std::string> accessOf(const std::string& url) {
         Access a;
-        const bool ssh = download::IsSshUrl(url) && !lower(url).starts_with("https://");
+        const bool ssh = download::IsSshUrl(url) && !util::Lower(url).starts_with("https://");
         auto endpoint = download::EndpointOf(url);
         const std::string host = endpoint ? endpoint->host + (endpoint->port.empty() ? "" : ":" + endpoint->port) : url;
         if (!credentials) {
@@ -450,7 +439,7 @@ struct Checkouter {
         // The key and the known host, in a directory only the owner can
         // read (DOWNLOAD-003 rule 3).
         const std::string dir = filepath::Join(tmp, std::format("ssh-{}", sshFiles++)).str();
-        if (auto err = gos::MkdirAll(dir, 0700)) return std::format("can't create {}: {}", dir, errorText(err));
+        if (auto err = gos::MkdirAll(dir, 0700)) return std::format("can't create {}: {}", dir, util::ErrnoText(err));
         (void)gos::Chmod(dir, 0700);
         const std::string key = filepath::Join(dir, "key").str(), known = filepath::Join(dir, "known_hosts").str();
         std::string value = r.value;
@@ -500,7 +489,7 @@ struct Checkouter {
     // label: the submodule's path from the top, or "" for the repository itself.
     std::optional<std::string> repo(const std::string& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
         auto where = [&] { return label.empty() ? std::format("{} at {}", url, rev) : std::format("the submodule \"{}\" ({} at {})", label, url, rev); };
-        if (auto err = gos::MkdirAll(dir, 0777)) return std::format("{}: can't create {}: {}", where(), dir, errorText(err));
+        if (auto err = gos::MkdirAll(dir, 0777)) return std::format("{}: can't create {}: {}", where(), dir, util::ErrnoText(err));
         std::vector<std::string> init = {"init", "-q", "--template="};
         if (rev.size() == 64) init.push_back("--object-format=sha256");
         init.push_back(dir);
@@ -630,7 +619,7 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::
     // As before, the last one's error is the one that counts.
     gopp::error err;
     for (const auto& d : {home, work}) err = gos::MkdirAll(d, 0777);
-    if (err) return std::format("can't create {}: {}", tmp, errorText(err));
+    if (err) return std::format("can't create {}: {}", tmp, util::ErrnoText(err));
     if (j.lfs && !p.lfs) return "git-lfs isn't available";
     Git git(p, Environment(p, home, work, env, o), j.lfs, o.ctx);
     Checkouter c{j, git, o.progress.get(), &p, o.credentials.get(), work};
@@ -649,12 +638,12 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::
         dotGit.emplace_back(path);
         return d->IsDir() ? filepath::SkipDir : nullptr;
     });
-    if (err) return std::format("can't read the checkout: {}", errorText(err));
+    if (err) return std::format("can't read the checkout: {}", util::ErrnoText(err));
     for (const auto& d : dotGit) {
-        if (auto rerr = gos::RemoveAll(d)) return std::format("can't remove {}: {}", d, errorText(rerr));
+        if (auto rerr = gos::RemoveAll(d)) return std::format("can't remove {}: {}", d, util::ErrnoText(rerr));
     }
     (void)gos::MkdirAll(filepath::Dir(tree), 0777);
-    if (auto rerr = gos::Rename(repo, tree)) return std::format("can't keep the checkout: {}", errorText(rerr));
+    if (auto rerr = gos::Rename(repo, tree)) return std::format("can't keep the checkout: {}", util::ErrnoText(rerr));
     return std::nullopt;
 }
 

@@ -1,4 +1,5 @@
 #include "rust/report.hpp"
+#include "util/text.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -10,11 +11,6 @@ namespace {
 
 std::string_view trimLeft(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-    return s;
-}
-
-std::string_view trimRight(std::string_view s) {
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
     return s;
 }
 
@@ -80,7 +76,7 @@ std::vector<golang::PackageResult> ParseCargoTest(std::string_view output, const
         std::size_t nl = output.find('\n', k);
         std::string_view raw = output.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k);
         k = nl == std::string_view::npos ? output.size() : nl + 1;
-        std::string_view line = trimRight(raw);
+        std::string_view line = util::TrimRightBlanks(raw);
         std::string_view t = trimLeft(line);
         if (t.starts_with("Running ") && t.ends_with(")") && t.find(" (") != std::string_view::npos) {
             endRun();

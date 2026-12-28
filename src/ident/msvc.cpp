@@ -4,6 +4,7 @@
 #include "dsl/config.hpp"
 #include "files/sys.hpp"
 #include "ident/run.hpp"
+#include "util/files.hpp"
 
 #include <gopp/encoding/json.hpp>
 #include <gopp/os.hpp>
@@ -28,11 +29,6 @@ std::string trimmed(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
     return std::string(s);
-}
-
-bool isDir(const std::string& p) {
-    auto [fi, err] = os::Stat(p);
-    return !err && fi->IsDir();
 }
 
 bool isFile(const std::string& p) {
@@ -430,7 +426,7 @@ std::variant<ToolchainSpec, std::string> discoverMsvc(const MsvcMachine& m, cons
     // Its tools for the configuration's architecture (rule 2).
     const std::string bin = binDir(i, host, target);
     const std::string hostBin = binDir(i, host, host);
-    if (!isDir(bin)) {
+    if (!util::IsDirectory(bin)) {
         return std::format("{}: {} has no Host{}\\{} tools directory {}, which builds for {}{}", name, where, host, target, bin, r.arch, Provides);
     }
     for (auto [program, to] : {std::pair{"cl.exe", &spec.cc}, std::pair{"link.exe", &spec.link}, std::pair{"lib.exe", &spec.ar}}) {
@@ -457,7 +453,7 @@ std::variant<ToolchainSpec, std::string> discoverMsvc(const MsvcMachine& m, cons
     const std::string include = filepath::Join(toolsDir(i), "include").str();
     const std::string lib = filepath::Join(toolsDir(i), "lib", target).str();
     for (const auto& d : {include, lib}) {
-        if (!isDir(d)) return std::format("{}: {} has no directory {}{}", name, where, d, Provides);
+        if (!util::IsDirectory(d)) return std::format("{}: {} has no directory {}{}", name, where, d, Provides);
     }
     spec.include_dirs.push_back(include);
     spec.library_dirs.push_back(lib);
@@ -470,11 +466,11 @@ std::variant<ToolchainSpec, std::string> discoverMsvc(const MsvcMachine& m, cons
     if (!sdk) return std::format("{}: there is no Windows SDK: {} has no version with um/windows.h{}", name, filepath::Join(kits, "Include").str(), Provides);
     for (const char* d : {"ucrt", "um", "shared", "winrt", "cppwinrt"}) {
         const std::string p = filepath::Join(kits, "Include", *sdk, d).str();
-        if (isDir(p)) spec.include_dirs.push_back(p);
+        if (util::IsDirectory(p)) spec.include_dirs.push_back(p);
     }
     for (const char* d : {"ucrt", "um"}) {
         const std::string p = filepath::Join(kits, "Lib", *sdk, d, target).str();
-        if (!isDir(p)) return std::format("{}: the Windows SDK {} has no directory {}{}", name, *sdk, p, Provides);
+        if (!util::IsDirectory(p)) return std::format("{}: the Windows SDK {} has no directory {}{}", name, *sdk, p, Provides);
         spec.library_dirs.push_back(p);
     }
     // Its resource compiler (CXX-017), if it has one.

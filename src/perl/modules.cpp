@@ -1,5 +1,6 @@
 #include "perl/modules.hpp"
 #include "files/paths.hpp"
+#include "util/text.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/os.hpp>
@@ -16,12 +17,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-    return s;
-}
 
 std::vector<std::string> words(std::string_view s) {
     std::vector<std::string> out;
@@ -63,20 +58,10 @@ bool validPath(const std::string& p) {
     return true;
 }
 
-std::string hexOf(const std::array<gopp::byte, 32>& sum) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    for (auto b : sum) {
-        out += digits[static_cast<unsigned>(b) >> 4];
-        out += digits[static_cast<unsigned>(b) & 0xf];
-    }
-    return out;
-}
-
 std::optional<std::string> sha256Of(const std::string& file) {
     auto [data, err] = os::ReadFile(file);
     if (err) return std::nullopt;
-    return hexOf(gopp::sha256::Sum256(gopp::asStringView(data)));
+    return util::Hex(gopp::sha256::Sum256(gopp::asStringView(data)));
 }
 
 }  // namespace
@@ -101,11 +86,11 @@ std::variant<std::vector<Module>, ModulesError> ParseModules(std::string_view te
         std::string_view raw = text.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at);
         at = nl == std::string_view::npos ? text.size() + 1 : nl + 1;
         ++line;
-        std::string_view l = trim(raw);
+        std::string_view l = util::TrimBlanks(raw);
         if (l.empty() || l.starts_with("#")) continue;
         // A comment after the entry.
-        if (auto hash = l.find(" #"); hash != std::string_view::npos) l = trim(l.substr(0, hash));
-        if (auto hash = l.find("\t#"); hash != std::string_view::npos) l = trim(l.substr(0, hash));
+        if (auto hash = l.find(" #"); hash != std::string_view::npos) l = util::TrimBlanks(l.substr(0, hash));
+        if (auto hash = l.find("\t#"); hash != std::string_view::npos) l = util::TrimBlanks(l.substr(0, hash));
         const std::string entry(l);
         auto w = words(l);
         auto fail = [&](std::string message) { return ModulesError{line, entry, std::move(message)}; };
@@ -140,7 +125,7 @@ std::variant<std::vector<Module>, ModulesError> ParseModules(std::string_view te
 }
 
 std::string MirrorOf(const std::string& cpan_mirror) {
-    std::string v(trim(cpan_mirror));
+    std::string v(util::TrimBlanks(cpan_mirror));
     if (v.empty()) return DefaultMirror;
     while (v.size() > 1 && v.ends_with("/")) v.pop_back();
     return v;

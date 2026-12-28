@@ -11,6 +11,7 @@
 #include "sec/client.hpp"
 #include "sec/join.hpp"
 #include "sec/token.hpp"
+#include "util/files.hpp"
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
@@ -239,8 +240,6 @@ int ClusterLs(const ClusterLsOptions& o, io::Writer& out, io::Writer& err) {
 
 namespace {
 
-bool exists(const std::string& p) { return !os::Stat(p).second; }
-
 std::string dirOf(const std::string& p) { return filepath::Dir(p).str(); }
 
 // Whether client.conf names a scheduler or a shared cache; an error if it
@@ -291,7 +290,7 @@ std::string workerConf(const sec::JoinString& j) {
 }
 
 std::optional<std::string> ensureDir(const std::string& dir, os::FileMode mode) {
-    if (exists(dir)) return std::nullopt;
+    if (util::Exists(dir)) return std::nullopt;
     if (auto err = os::MkdirAll(dir, mode)) return std::format("can't create {}: {}", dir, err.Error().str());
     (void)os::Chmod(dir, mode);
     return std::nullopt;
@@ -332,7 +331,7 @@ int ClusterJoin(const ClusterJoinOptions& o, io::Writer& out, io::Writer& err) {
         return 1;
     };
     if (worker) {
-        if (!o.force && exists(workerFile)) return refuse(workerFile, "exists");
+        if (!o.force && util::Exists(workerFile)) return refuse(workerFile, "exists");
         // DIST-002's startup checks, without enrolling if one fails (rule 15).
         auto why = o.sandbox_unavailable ? o.sandbox_unavailable() : sandbox::Unavailable();
         if (why) {
@@ -340,7 +339,7 @@ int ClusterJoin(const ClusterJoinOptions& o, io::Writer& out, io::Writer& err) {
             return 1;
         }
     } else if (!o.force) {
-        if (exists(tokenFile)) return refuse(tokenFile, "exists");
+        if (util::Exists(tokenFile)) return refuse(tokenFile, "exists");
         auto names = namesServers(clientFile);
         if (auto* e = std::get_if<std::string>(&names)) {
             fmt::Println(err, "jolt cluster join: {}", *e);

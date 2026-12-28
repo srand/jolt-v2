@@ -4,6 +4,7 @@
 #include "engine/sigexit.hpp"
 
 #include "files/sys.hpp"
+#include "util/errors.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
@@ -604,12 +605,6 @@ void giveBackAll() {
 
 gopp::sync::Once giveBackOnSignals;
 
-// The C library's text for the error's errno, as strerror writes it.
-[[maybe_unused]] std::string errnoText(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<syscall::Errno>(err)) return std::strerror(e->Code);
-    return err ? std::string(err.Error().view()) : std::string();
-}
-
 }  // namespace
 
 #if defined(_WIN32)
@@ -701,7 +696,7 @@ std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const std:
     if (auto why = NotAJobserver(path)) return *why;
     // Non-blocking, on the poller: reads and writes park the fiber.
     auto [f, err] = os::OpenFile(path, os::O_RDWR_ | syscall::O_NONBLOCK_, 0);
-    if (err) return std::format("can't open \"{}\": {}", path, errnoText(err));
+    if (err) return std::format("can't open \"{}\": {}", path, util::ErrnoText(err));
     int fd = -1;
     if (auto [rc, rerr] = f->SyscallConn(); !rerr) rc->Control([&](gopp::uintptr d) { fd = static_cast<int>(d); });
     return std::unique_ptr<Jobserver>(new Jobserver(path, f, fd));

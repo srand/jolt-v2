@@ -17,15 +17,6 @@ struct Fail {
     Error err;
 };
 
-std::string dottedName(const Expr& e) {
-    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
-    if (e.kind == Expr::Kind::member) {
-        std::string base = dottedName(*e.args[0]);
-        return base.empty() ? base : base + "." + e.text;
-    }
-    return {};
-}
-
 std::string joined(const std::vector<std::string>& parts, std::size_t from = 0) {
     std::string s;
     for (std::size_t k = from; k < parts.size(); ++k) s += (k > from ? "." : "") + parts[k];
@@ -57,7 +48,7 @@ using LoopVars = std::vector<std::pair<std::string, Value>>;
 void namesIn(const Expr& e, std::set<std::string>& out) {
     if (e.kind == Expr::Kind::name && e.parts.empty()) out.insert(e.text);
     if (e.kind == Expr::Kind::member) {
-        if (std::string d = dottedName(e); !d.empty()) out.insert(d);
+        if (std::string d = DottedName(e); !d.empty()) out.insert(d);
     }
     for (const auto& p : e.parts) {
         if (p.expr) namesIn(*p.expr, out);
@@ -529,7 +520,7 @@ std::variant<std::vector<ClassDef>, Error> CollectClasses(std::shared_ptr<const 
         if (s.kind != Stmt::Kind::block || s.keyword != "class") {
             return Error{f->path, s.pos, "a .classes file may contain only class blocks"};
         }
-        std::string name = s.label ? dottedName(*s.label) : std::string();
+        std::string name = s.label ? DottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a class needs a name: class <name> { ... }"};
         if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("class", name, *bad)};  // DSL-004
         out.push_back(ClassDef{name, f->path, s.pos, &s, f});
@@ -541,7 +532,7 @@ std::variant<std::vector<ComponentDef>, Error> CollectComponents(std::shared_ptr
     std::vector<ComponentDef> out;
     for (const auto& s : f->stmts) {
         if (s.kind != Stmt::Kind::block || s.keyword != "component") continue;
-        std::string name = s.label ? dottedName(*s.label) : std::string();
+        std::string name = s.label ? DottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a component needs a name: component <name> { ... }"};
         out.push_back(ComponentDef{name, f->path, s.pos, &s, f});
     }

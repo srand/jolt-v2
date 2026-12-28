@@ -10,6 +10,7 @@
 #include "engine/machine.hpp"
 #include "java/maven.hpp"
 #include "java/resolve.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 
@@ -23,16 +24,10 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
-std::optional<std::string> readText(const std::string& path) {
-    auto [data, err] = os::ReadFile(path);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
 // The toolchains of the workspace root's rules (DSL-023, DSL-011), as the
 // build reads them; an error is printed as jolt build prints it.
 std::variant<dsl::Toolchains, std::string> toolchainsOf(const std::string& root) {
-    auto wsText = readText(filepath::Join(root, "jolt.workspace").str());
+    auto wsText = util::ReadFile(filepath::Join(root, "jolt.workspace").str());
     if (!wsText) return std::string("jolt.workspace: can't read the file");
     auto parsed = dsl::Parse(dsl::SourceFile{"jolt.workspace", *wsText, dsl::FileKind::workspace});
     if (parsed.error) return parsed.error->String();
@@ -48,7 +43,7 @@ std::variant<dsl::Toolchains, std::string> toolchainsOf(const std::string& root)
     }
     std::vector<dsl::ToolchainDef> defs;
     for (const auto& rel : files) {
-        auto text = readText(filepath::Join(root, rel).str());
+        auto text = util::ReadFile(filepath::Join(root, rel).str());
         if (!text) return rel + ": can't read the file";
         auto r = dsl::Parse(dsl::SourceFile{rel, *text, dsl::FileKind::rules});
         if (r.error) return r.error->String();
@@ -133,7 +128,7 @@ MavenLockResult MavenLock(const MavenLockOptions& opts) {
         }
         const std::string path = filepath::Join(root, t->lock).str();
         const std::string text = java::WriteLock(std::get<java::Lock>(lock));
-        auto oldText = readText(path);
+        auto oldText = util::ReadFile(path);
         std::optional<java::Lock> old;
         if (oldText) {
             if (auto parsed = java::ParseLock(*oldText); std::holds_alternative<java::Lock>(parsed)) old = std::get<java::Lock>(parsed);

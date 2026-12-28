@@ -21,6 +21,8 @@
 #include "rust/report.hpp"
 
 #include "ident/run.hpp"
+#include "util/files.hpp"
+#include "util/process.hpp"
 
 #include <gopp/encoding/json.hpp>
 #include <gopp/fmt.hpp>
@@ -53,12 +55,6 @@ struct Options {
     std::vector<std::string> cflags, archives, shared, libs, args, link_args;
 };
 
-std::string readText(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return {};
-    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
-}
-
 bool writeText(const std::string& p, const std::string& text, gos::FileMode mode = 0666) {
     (void)gos::MkdirAll(filepath::Dir(p), 0777);
     return !gos::WriteFile(p, text, mode);
@@ -67,13 +63,6 @@ bool writeText(const std::string& p, const std::string& text, gos::FileMode mode
 // The helper's own errors, and cargo's stderr when the helper prints it
 // once cargo is done, on its stderr (ENGINE-006 rules 7 and 28).
 void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
-
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
 
 // A TOML literal string.
 std::string tomlLiteral(const std::string& s) {
@@ -255,7 +244,7 @@ private:
         opts.wait_status = &status;
         opts.failed_output = &failed;
         auto out = ident::Output(args, opts);
-        return {exitCode(status), out ? *out : failed};
+        return {util::ExitCode(status), out ? *out : failed};
     }
 
     // The cargo arguments with more before the first "--" of them, which
@@ -273,7 +262,7 @@ private:
         auto [code, output] = cargo({"metadata", "--format-version", "1", "--no-deps", "--offline", "--locked"}, file);
         if (code != 0) return std::format("cargo metadata failed:\n{}", output);
         gopp::json::Value v;
-        if (gopp::json::Unmarshal(std::string_view(readText(file)), &v) || !v.IsObject() || !v["packages"].IsArray()) {
+        if (gopp::json::Unmarshal(std::string_view(util::ReadFile(file).value_or("")), &v) || !v.IsObject() || !v["packages"].IsArray()) {
             return std::string("cargo metadata printed JSON that can't be read");
         }
         std::vector<Package> out;
@@ -312,7 +301,7 @@ private:
         auto [code, output] = cargo(with({"--message-format=json-render-diagnostics"}), json, true);
         if (code != 0) return code;
         // The binary bin, where cargo reports it.
-        for (const auto& m : jsonLines(readText(json))) {
+        for (const auto& m : jsonLines(util::ReadFile(json).value_or(""))) {
             if (str(m["reason"]) != "compiler-artifact" || !m["executable"].IsString() || str(m["target"]["name"]) != o_.bin) continue;
             bool isBin = false;
             if (m["target"]["kind"].IsArray()) {
@@ -378,7 +367,7 @@ private:
             return writeReport({}, built, buildOutput);
         }
         std::vector<std::string> tests;  // the test binaries, for coverage
-        for (const auto& m : jsonLines(readText(json))) {
+        for (const auto& m : jsonLines(util::ReadFile(json).value_or(""))) {
             if (str(m["reason"]) != "compiler-artifact" || !m["executable"].IsString()) continue;
             auto it = names.find(str(m["package_id"]));
             if (it != names.end()) binaries.executables[filepath::Base(str(m["executable"])).str()] = it->second;

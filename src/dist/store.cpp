@@ -1,5 +1,6 @@
 #include "dist/store.hpp"
 #include "files/paths.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -12,12 +13,6 @@ using namespace gopp;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-// Whether path is a regular file, following a symbolic link.
-bool isRegularFile(const std::string& path) {
-    auto [fi, err] = os::Stat(path);
-    return !err && fi->Mode().IsRegular();
-}
 
 }  // namespace
 
@@ -75,7 +70,7 @@ std::string DirStore::PathOf(const Digest& d) const {
 
 std::vector<bool> DirStore::Has(const std::vector<Digest>& digests) {
     std::vector<bool> out;
-    for (const auto& d : digests) out.push_back(isRegularFile(PathOf(d)));
+    for (const auto& d : digests) out.push_back(util::IsRegularFile(PathOf(d)));
     return out;
 }
 
@@ -83,7 +78,7 @@ std::optional<std::string> DirStore::Put(const std::vector<std::pair<Digest, std
     if (auto e = CheckObjects(objects)) return e;
     for (const auto& [d, content] : objects) {
         std::string p = PathOf(d);
-        if (isRegularFile(p)) continue;
+        if (util::IsRegularFile(p)) continue;
         os::MkdirAll(filepath::Dir(p), 0777);
         // Written aside and renamed, so that a reader never sees part of it.
         std::string tmp = p + std::format(".{}.tmp", os::Getpid());

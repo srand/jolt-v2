@@ -13,6 +13,7 @@
 #pragma once
 
 #include "download/credentials.hpp"
+#include "util/text.hpp"
 
 #include <gopp/os.hpp>
 #include <memory>
@@ -137,7 +138,7 @@ private:
 // Every occurrence of each secret's value in text replaced by ****
 // (SANDBOX-007); the longest values first, so that one inside another
 // leaves nothing of it. Empty values are ignored.
-std::string Redact(std::string text, const std::vector<std::string>& secrets);
+using util::Redact;
 
 // A device held by one job (SANDBOX-006): released when it goes out of
 // scope. Held through a lock file of the device's path in the machine's

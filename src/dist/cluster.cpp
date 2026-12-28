@@ -4,6 +4,8 @@
 #include "dist/server_config.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/crypto/ecdsa.hpp>
@@ -33,11 +35,6 @@ namespace codes = gopp::grpc::codes;
 
 namespace {
 
-std::string errText(const gopp::error& e) {
-    if (const auto* en = errors::As<syscall::Errno>(e)) return std::strerror(en->Code);
-    return e ? e.Error().str() : std::string();
-}
-
 std::string bytesText(std::span<const byte> b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
 
 slice<byte> toSlice(std::span<const byte> b) {
@@ -46,14 +43,12 @@ slice<byte> toSlice(std::span<const byte> b) {
     return out;
 }
 
-bool exists(const std::string& p) { return !os::Stat(p).second; }
-
 }  // namespace
 
 std::optional<std::string> WriteClusterFile(const std::string& p, std::string_view data, gopp::os::FileMode mode) {
     const std::string tmp = std::format("{}.tmp-{}", p, os::Getpid());
     auto [f, err] = os::OpenFile(tmp, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, mode);
-    if (err) return std::format("can't write {}: {}", p, errText(err));
+    if (err) return std::format("can't write {}: {}", p, util::ErrnoText(err));
     bool ok = !f->Chmod(mode);
     if (ok) ok = !f->WriteString(data).second;
     ok = !f->Sync() && ok;
@@ -64,7 +59,7 @@ std::optional<std::string> WriteClusterFile(const std::string& p, std::string_vi
     }
     if (auto rerr = os::Rename(tmp, p)) {
         (void)os::Remove(tmp);
-        return std::format("can't write {}: {}", p, errText(rerr));
+        return std::format("can't write {}: {}", p, util::ErrnoText(rerr));
     }
     return std::nullopt;
 }
@@ -72,12 +67,6 @@ std::optional<std::string> WriteClusterFile(const std::string& p, std::string_vi
 namespace {
 
 std::optional<std::string> writeAtomic(const std::string& p, std::string_view data, os::FileMode mode) { return WriteClusterFile(p, data, mode); }
-
-std::optional<std::string> readText(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(asStringView(data));
-}
 
 std::string trim(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
@@ -128,7 +117,7 @@ std::string secretText(std::string_view secret) {
 // A new ECDSA P-256 key.
 std::variant<ptr<ecdsa::PrivateKey>, std::string> newKey() {
     auto [key, err] = ecdsa::GenerateKey(elliptic::P256(), nullptr);
-    if (err) return std::format("can't generate a key: {}", errText(err));
+    if (err) return std::format("can't generate a key: {}", util::ErrnoText(err));
     return key;
 }
 
@@ -139,18 +128,18 @@ TextOr failed(std::string s) { return TextOr(std::in_place_index<1>, std::move(s
 
 TextOr keyPem(const ecdsa::PrivateKey& key) {
     auto [der, err] = x509::MarshalPKCS8PrivateKey(key);
-    if (err) return failed(std::format("can't encode a key: {}", errText(err)));
+    if (err) return failed(std::format("can't encode a key: {}", util::ErrnoText(err)));
     return ok(pemOf("PRIVATE KEY", der));
 }
 
 // The ECDSA key of a PEM file.
 std::variant<ptr<ecdsa::PrivateKey>, std::string> loadKey(const std::string& file) {
-    auto text = readText(file);
+    auto text = util::ReadFile(file);
     if (!text) return std::format("can't read {}", file);
     auto der = derOf(*text, "PRIVATE KEY");
     if (!der) return std::format("{} holds no PKCS #8 private key", file);
     auto [key, err] = x509::ParsePKCS8PrivateKey(*der);
-    if (err) return std::format("{}: {}", file, errText(err));
+    if (err) return std::format("{}: {}", file, util::ErrnoText(err));
     auto ec = dynamic_pointer_cast<ecdsa::PrivateKey>(key);
     if (!ec) return std::format("{} holds no ECDSA key", file);
     return ec;
@@ -158,12 +147,12 @@ std::variant<ptr<ecdsa::PrivateKey>, std::string> loadKey(const std::string& fil
 
 // The first certificate of a PEM file.
 std::variant<ptr<x509::Certificate>, std::string> loadCert(const std::string& file) {
-    auto text = readText(file);
+    auto text = util::ReadFile(file);
     if (!text) return std::format("can't read {}", file);
     auto der = derOf(*text, "CERTIFICATE");
     if (!der) return std::format("{} holds no certificate", file);
     auto [cert, err] = x509::ParseCertificate(*der);
-    if (err) return std::format("{}: {}", file, errText(err));
+    if (err) return std::format("{}: {}", file, util::ErrnoText(err));
     return cert;
 }
 
@@ -203,7 +192,7 @@ TextOr issueServer(const x509::Certificate& ca, ecdsa::PrivateKey& caKey, const 
     t.DNSNames = dns;
     t.IPAddresses = ips;
     auto [der, err] = x509::CreateCertificate(nullptr, t, ca, key.PublicKey, caKey);
-    if (err) return failed(std::format("can't issue the server certificate: {}", errText(err)));
+    if (err) return failed(std::format("can't issue the server certificate: {}", util::ErrnoText(err)));
     return ok(pemOf("CERTIFICATE", der) + pemOf("CERTIFICATE", ca.Raw));
 }
 
@@ -268,7 +257,7 @@ std::optional<std::string> readdress(const ClusterInfo& c, const std::string& ad
 // The configuration file with the port of its listen setting replaced,
 // keeping everything else (DIST-008 rule 5).
 std::optional<std::string> changePort(const std::string& file, int port) {
-    auto text = readText(file);
+    auto text = util::ReadFile(file);
     if (!text) return std::format("can't read {}", file);
     std::string out;
     bool done = false;
@@ -307,16 +296,16 @@ std::string ClusterInfo::CacheAddress() const { return hostPort(advertise, cache
 std::string ClusterInfo::SchedulerUrl() const { return "https://" + SchedulerAddress(); }
 std::string ClusterInfo::CacheUrl() const { return "https://" + CacheAddress(); }
 
-bool HoldsCluster(const std::string& dir) { return exists(ClusterFiles{dir}.Advertise()); }
+bool HoldsCluster(const std::string& dir) { return util::Exists(ClusterFiles{dir}.Advertise()); }
 
 std::variant<ClusterInfo, std::string> LoadCluster(const std::string& dir) {
     ClusterInfo c;
     c.files.dir = dir;
     if (!HoldsCluster(dir)) return std::format("{} holds no cluster: create one with jolt cluster init --dir {}", dir, dir);
-    auto addr = readText(c.files.Advertise());
+    auto addr = util::ReadFile(c.files.Advertise());
     if (!addr) return std::format("can't read {}", c.files.Advertise());
     c.advertise = trim(*addr);
-    auto ca = readText(c.files.CaCert());
+    auto ca = util::ReadFile(c.files.CaCert());
     if (!ca) return std::format("can't read {}", c.files.CaCert());
     c.ca_pem = *ca;
     auto der = derOf(*ca, "CERTIFICATE");
@@ -363,7 +352,7 @@ std::vector<std::string> AdvertiseCandidates(const std::vector<std::string>& add
 
 std::optional<std::string> EnsureJoinSecrets(const ClusterFiles& f) {
     for (sec::Role r : JoinRoles) {
-        if (exists(f.Secret(r))) continue;
+        if (util::Exists(f.Secret(r))) continue;
         if (auto e = writeAtomic(f.Secret(r), secretText(sec::NewJoinSecret()) + "\n", 0600)) return e;
     }
     return std::nullopt;
@@ -427,7 +416,7 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
     }
 
     // What init created, removed again if it fails (rule 4).
-    const bool created = !exists(dir);
+    const bool created = !util::Exists(dir);
     std::vector<std::string> written;
     auto fail = [&](const std::string& why) -> ClusterInitError {
         if (created) {
@@ -437,8 +426,8 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
         }
         return ClusterInitError{1, std::format("can't set up a cluster in {}: {}", dir, why)};
     };
-    if (auto err = os::MkdirAll(dir, 0700)) return fail(errText(err));
-    if (auto err = os::Chmod(dir, 0700)) return fail(errText(err));
+    if (auto err = os::MkdirAll(dir, 0700)) return fail(util::ErrnoText(err));
+    if (auto err = os::Chmod(dir, 0700)) return fail(util::ErrnoText(err));
     ClusterFiles f{dir};
     auto write = [&](const std::string& p, std::string_view data, os::FileMode mode) -> std::optional<std::string> {
         written.push_back(p);
@@ -460,9 +449,9 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
     t.MaxPathLenZero = true;
     auto& ck = *std::get<0>(caKey);
     auto [caDer, cerr] = x509::CreateCertificate(nullptr, t, t, ck.PublicKey, ck);
-    if (cerr) return fail(std::format("can't create the CA certificate: {}", errText(cerr)));
+    if (cerr) return fail(std::format("can't create the CA certificate: {}", util::ErrnoText(cerr)));
     auto [ca, perr] = x509::ParseCertificate(caDer);
-    if (perr) return fail(errText(perr));
+    if (perr) return fail(util::ErrnoText(perr));
 
     auto key = newKey();
     if (auto* e = std::get_if<std::string>(&key)) return fail(*e);
@@ -493,7 +482,7 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
     }
     if (!e) {
         written.push_back(f.Storage());
-        if (auto err = os::MkdirAll(f.Storage(), 0700)) e = std::format("can't create {}: {}", f.Storage(), errText(err));
+        if (auto err = os::MkdirAll(f.Storage(), 0700)) e = std::format("can't create {}: {}", f.Storage(), util::ErrnoText(err));
     }
     // Last: from here on the directory holds a cluster.
     if (!e) e = write(f.Advertise(), addr + "\n", 0600);
@@ -510,7 +499,7 @@ namespace {
 
 // The role's join secret, or an error naming the file.
 TextOr readSecret(const ClusterFiles& f, sec::Role role) {
-    auto text = readText(f.Secret(role));
+    auto text = util::ReadFile(f.Secret(role));
     if (!text) return failed(std::format("can't read {}", f.Secret(role)));
     auto [raw, err] = base64::RawURLEncoding.DecodeString(trim(*text));
     if (err || raw.size() != sec::JoinSecretSize) return failed(std::format("{} holds no join secret", f.Secret(role)));
@@ -590,12 +579,12 @@ gopp::error verifyPinned(const std::vector<slice<byte>>& raw, const std::array<s
     for (const auto& der : raw) {
         if (sha256Of(der) != pin) continue;
         auto [c, err] = x509::ParseCertificate(der);
-        if (err) return errors::New(string(std::format("its CA certificate doesn't parse: {}", errText(err))));
+        if (err) return errors::New(string(std::format("its CA certificate doesn't parse: {}", util::ErrnoText(err))));
         ca = c;
     }
     if (!ca) return errors::New("its CA doesn't match the join string");
     auto [leaf, lerr] = x509::ParseCertificate(raw.front());
-    if (lerr) return errors::New(string(std::format("its certificate doesn't parse: {}", errText(lerr))));
+    if (lerr) return errors::New(string(std::format("its certificate doesn't parse: {}", util::ErrnoText(lerr))));
     auto roots = x509::NewCertPool();
     roots->AddCert(ca);
     x509::VerifyOptions vo;
@@ -604,7 +593,7 @@ gopp::error verifyPinned(const std::vector<slice<byte>>& raw, const std::array<s
     auto [chains, verr] = leaf->Verify(vo);
     if (verr) {
         if (errors::As<x509::HostnameError>(verr)) return errors::New(string(std::format("its certificate isn't valid for {}", host)));
-        return errors::New(string(std::format("its certificate doesn't verify against its CA: {}", errText(verr))));
+        return errors::New(string(std::format("its certificate doesn't verify against its CA: {}", util::ErrnoText(verr))));
     }
     return nullptr;
 }
@@ -635,13 +624,13 @@ std::variant<Enrolled, std::string> EnrollWith(const sec::JoinString& j, const s
         net::Dialer d;
         d.Timeout = time::Duration(timeout);
         auto [conn, derr] = d.Dial("tcp", target->address);
-        if (derr) return std::format("can't reach the scheduler {}: {}", j.scheduler_url, errText(derr));
+        if (derr) return std::format("can't reach the scheduler {}: {}", j.scheduler_url, util::ErrnoText(derr));
         (void)conn->SetDeadline(time::Now().Add(time::Duration(timeout)));
         auto t = tls::Client(conn, cfg);
         auto herr = t->Handshake();
         t->Close();
         if (herr) {
-            std::string why = errText(herr);
+            std::string why = util::ErrnoText(herr);
             for (std::string_view known : {"its CA doesn't match the join string", "isn't valid for", "doesn't verify against its CA",
                                            "presented no certificate", "doesn't parse"}) {
                 if (auto at = why.find(known); at != std::string::npos) {
@@ -656,7 +645,7 @@ std::variant<Enrolled, std::string> EnrollWith(const sec::JoinString& j, const s
     }
 
     auto [cc, err] = grpc::NewClient(target->address, {grpc::WithTransportCredentials(grpc::credentials::NewTLS(cfg))});
-    if (err) return std::format("can't reach the scheduler {}: {}", j.scheduler_url, errText(err));
+    if (err) return std::format("can't reach the scheduler {}: {}", j.scheduler_url, util::ErrnoText(err));
     auto [ctx, cancel] = context::WithTimeout(context::Background(), time::Duration(timeout));
     pb::EnrollRequest req;
     req.JoinSecret = toSlice(as_bytes(std::string_view(j.secret)));

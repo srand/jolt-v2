@@ -1,5 +1,6 @@
 #include "rust/cargo.hpp"
 #include "files/paths.hpp"
+#include "util/text.hpp"
 
 #include <gopp/path/filepath.hpp>
 
@@ -378,10 +379,6 @@ private:
     }
 };
 
-bool isHex64(const std::string& s) {
-    return s.size() == 64 && std::all_of(s.begin(), s.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f'); });
-}
-
 std::string joined(const std::string& dir, const std::string& file) { return dir.empty() ? file : dir + "/" + file; }
 
 // Whether p lies below dir (a workspace path, "" for the root), or is it.
@@ -456,7 +453,7 @@ std::variant<std::vector<Crate>, std::string> Plan(const std::vector<LockedPacka
                                what, p.source);
         }
         if (p.checksum.empty()) return std::format("{} has no checksum, which Jolt checks the crate against", what);
-        if (!isHex64(p.checksum)) return std::format("{} has the checksum \"{}\", which isn't a SHA-256 in hexadecimal", what, p.checksum);
+        if (!util::IsHex(p.checksum, 64)) return std::format("{} has the checksum \"{}\", which isn't a SHA-256 in hexadecimal", what, p.checksum);
         out.push_back(Crate{p.name, p.version, p.checksum, sparse ? p.source : std::string()});
     }
     return out;

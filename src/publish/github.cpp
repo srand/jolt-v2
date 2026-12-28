@@ -1,5 +1,6 @@
 #include "publish/github.hpp"
 #include "cxx/fields.hpp"
+#include "util/text.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -46,20 +47,6 @@ const std::vector<FieldDecl> releaseFields = {
     field("api", str()),
 };
 
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-// An identifier in lower case, as a secret's name (SANDBOX-007 rule 1).
-bool lowerIdentifier(const std::string& s) {
-    if (s.empty() || !(std::islower(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
-    return std::all_of(s.begin(), s.end(), [](char c) {
-        auto u = static_cast<unsigned char>(c);
-        return std::islower(u) || std::isdigit(u) || c == '_';
-    });
-}
-
 // A part of <owner>/<name>: letters, digits, ., - and _, not . or ..
 bool repoPart(const std::string& s) {
     if (s.empty() || s == "." || s == "..") return false;
@@ -67,16 +54,6 @@ bool repoPart(const std::string& s) {
         auto u = static_cast<unsigned char>(c);
         return std::isalnum(u) || c == '.' || c == '-' || c == '_';
     });
-}
-
-// Every occurrence of each value replaced by ****, the longest first.
-std::string redacted(std::string text, std::vector<std::string> values) {
-    std::sort(values.begin(), values.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-    for (const auto& v : values) {
-        if (v.empty()) continue;
-        for (std::size_t at = text.find(v); at != std::string::npos; at = text.find(v, at + 4)) text.replace(at, v.size(), "****");
-    }
-    return text;
 }
 
 std::string secondsText(gopp::time::Duration d) { return std::format("{} s", static_cast<long long>(d.Seconds())); }
@@ -370,11 +347,11 @@ std::variant<ReleaseJob, FieldError> CheckRelease(const cxx::FieldValues& f, con
     if (j.tag.empty()) return FieldError{"tag", in(std::format("{} is empty: it is the release's tag", n("tag")))};
     if (j.name.empty()) j.name = j.tag;
     auto [u, uerr] = gopp::url::Parse(j.api);
-    if (uerr || lower(u.Scheme.str()) != "https" || u.Host.str().empty()) {
+    if (uerr || util::Lower(u.Scheme.str()) != "https" || u.Host.str().empty()) {
         return FieldError{"api", in(std::format("{} \"{}\" isn't an absolute https:// URL", n("api"), j.api))};
     }
     while (j.api.ends_with("/")) j.api.pop_back();
-    if (!lowerIdentifier(j.secret)) {
+    if (!util::IsLowerIdentifier(j.secret)) {
         return FieldError{"secret", in(std::format("{} \"{}\" isn't a secret's name, an identifier in lower case", n("secret"), j.secret))};
     }
     std::map<std::string, std::string> seen;  // by file name, the first file's path
@@ -410,7 +387,7 @@ std::variant<Released, std::string> Release(const ReleaseJob& j, const std::vect
     std::vector<std::string> secrets = redact;
     secrets.push_back(token);
     const std::string where = std::format("the release \"{}\" of {}", j.tag, j.repo);
-    auto fail = [&](const std::string& why) { return std::variant<Released, std::string>(redacted(std::format("{}: {}", where, why), secrets)); };
+    auto fail = [&](const std::string& why) { return std::variant<Released, std::string>(util::Redact(std::format("{}: {}", where, why), secrets)); };
     Client c(j, token, o, log);
     const std::string repoURL = std::format("{}/repos/{}", j.api, j.repo);
     // A request whose answer must be 2xx JSON.
@@ -471,7 +448,7 @@ std::variant<Released, std::string> Release(const ReleaseJob& j, const std::vect
         if (auto* e = std::get_if<std::string>(&got)) return fail(*e);
         const json::Value& list = std::get<json::Value>(got);
         if (!list.IsArray()) return fail(std::format("GET {}/releases/{}/assets: the answer isn't a list of assets", repoURL, id));
-        for (std::size_t k = 0; k < list.size(); ++k) existing[stringOf(list[k]["name"])] = Existing{idOf(list[k]["id"]), lower(stringOf(list[k]["digest"]))};
+        for (std::size_t k = 0; k < list.size(); ++k) existing[stringOf(list[k]["name"])] = Existing{idOf(list[k]["id"]), util::Lower(stringOf(list[k]["digest"]))};
         if (list.size() < 100) break;
     }
 

@@ -2010,6 +2010,8 @@ requirements:
       - src/cli/worker.cpp
       - src/files/acl.hpp
       - src/files/acl.cpp
+      - src/util/text.hpp
+      - src/util/text.cpp
     evidence:
       - kind: unit
         ref: tests/files/acl_test.cpp#SANDBOX007.S06_AnAclEntryForTheUsersGroupExposesASecret

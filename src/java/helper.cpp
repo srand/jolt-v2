@@ -22,6 +22,7 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/process.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/fmt.hpp>
@@ -42,13 +43,6 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {
-
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
 
 // The helper's own error, on its stderr.
 void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
@@ -80,7 +74,7 @@ int runPrinting(const std::vector<std::string>& argv, std::string* printed = nul
     opts.failed_output = &failed;
     auto out = ident::Output(argv, opts);
     if (printed) *printed = out ? *out : failed;
-    return exitCode(status);
+    return util::ExitCode(status);
 }
 
 struct Options {

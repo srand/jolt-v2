@@ -1,5 +1,6 @@
 #include "cache/links.hpp"
 #include "files/paths.hpp"
+#include "util/errors.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
@@ -31,28 +32,6 @@ std::error_code errorCode(const gopp::error& err) {
     if (!err) return {};
     if (const auto* e = errors::As<syscall::Errno>(err)) return std::error_code(e->Code, std::generic_category());
     return std::make_error_code(std::errc::io_error);
-}
-
-std::string message(const gopp::error& err) {
-    if (!err) return {};
-    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
-    return std::string(err->Error().view());
-}
-
-// Copies the file from to to, replacing it, with from's permissions, as
-// std::filesystem::copy_file with overwrite_existing did.
-gopp::error copyFile(const std::string& from, const std::string& to) {
-    auto [in, err] = os::Open(from);
-    if (err) return err;
-    auto [fi, serr] = in->Stat();
-    if (serr) return serr;
-    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
-    if (oerr) return oerr;
-    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
-    auto [n, cerr] = io::Copy(*out, *in);
-    (void)n;
-    auto clerr = out->Close();
-    return cerr ? cerr : clerr;
 }
 
 std::vector<std::string> split(const std::string& p) {
@@ -307,7 +286,7 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
     (void)os::MkdirAll(filepath::Dir(to), 0777);
     for (const auto& e : entries) {
         if (e.path != *named || e.IsDirectory()) continue;
-        if (auto err = copyFile(source(e), to)) return std::format("{}: {}", to, message(err));
+        if (auto err = CopyFile(source(e), to)) return std::format("{}: {}", to, util::ErrnoText(err));
         return std::nullopt;
     }
     // A directory: everything below it, its links copied the same way.
@@ -321,11 +300,11 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
             continue;
         }
         if (e.IsDirectory()) {
-            if (auto err = os::MkdirAll(at, 0777)) return std::format("{}: {}", at, message(err));
+            if (auto err = os::MkdirAll(at, 0777)) return std::format("{}: {}", at, util::ErrnoText(err));
             continue;
         }
         (void)os::MkdirAll(filepath::Dir(at), 0777);
-        if (auto err = copyFile(source(e), at)) return std::format("{}: {}", at, message(err));
+        if (auto err = CopyFile(source(e), at)) return std::format("{}: {}", at, util::ErrnoText(err));
     }
     return std::nullopt;
 }
@@ -344,6 +323,20 @@ ident::Digest ContentDigest(const FileEntry& e) {
     if (e.IsDirectory()) return ident::HashBytes("directory\n");
     if (!e.IsLink()) return e.hash;
     return ident::HashBytes("symlink\n" + e.link_target);
+}
+
+gopp::error CopyFile(const std::string& from, const std::string& to) {
+    auto [in, err] = os::Open(from);
+    if (err) return err;
+    auto [fi, serr] = in->Stat();
+    if (serr) return serr;
+    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
+    if (oerr) return oerr;
+    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
+    auto [n, cerr] = io::Copy(*out, *in);
+    (void)n;
+    auto clerr = out->Close();
+    return cerr ? cerr : clerr;
 }
 
 }  // namespace jolt::cache

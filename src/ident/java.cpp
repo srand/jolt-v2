@@ -5,6 +5,7 @@
 #include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
+#include "util/errors.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -108,7 +109,7 @@ std::variant<JavaToolchain, std::string> DiscoverJava(const std::string& exe, Wo
                                                       const std::string& nix_store_path, bool probe, bool* discovered) {
     JavaToolchain t;
     auto [real, err] = CanonicalPath(exe);
-    if (err) return std::format("{} can't be resolved: {}", exe, ErrorMessage(err));
+    if (err) return std::format("{} can't be resolved: {}", exe, util::ErrnoText(err));
     t.javac = real;
     // The home: the parent of the directory that holds javac (JAVA-001
     // rule 1).

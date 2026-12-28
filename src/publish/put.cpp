@@ -1,5 +1,6 @@
 #include "publish/put.hpp"
 #include "cxx/fields.hpp"
+#include "util/text.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/encoding/base64.hpp>
@@ -11,7 +12,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <format>
 #include <memory>
 #include <optional>
@@ -36,30 +36,6 @@ const std::vector<FieldDecl> fields = {
     field("status", ValueType::ListOf(ValueType::Of(ValueType::Kind::integer))),
     field("retries", ValueType::Of(ValueType::Kind::integer)),
 };
-
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-// An identifier in lower case, as a secret's name (SANDBOX-007 rule 1).
-bool lowerIdentifier(const std::string& s) {
-    if (s.empty() || !(std::islower(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
-    return std::all_of(s.begin(), s.end(), [](char c) {
-        auto u = static_cast<unsigned char>(c);
-        return std::islower(u) || std::isdigit(u) || c == '_';
-    });
-}
-
-// Every occurrence of each value replaced by ****, the longest first.
-std::string redacted(std::string text, std::vector<std::string> values) {
-    std::sort(values.begin(), values.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-    for (const auto& v : values) {
-        if (v.empty()) continue;
-        for (std::size_t at = text.find(v); at != std::string::npos; at = text.find(v, at + 4)) text.replace(at, v.size(), "****");
-    }
-    return text;
-}
 
 std::string secondsText(gopp::time::Duration d) { return std::format("{} s", static_cast<long long>(d.Seconds())); }
 
@@ -136,7 +112,7 @@ Attempt once(const PutJob& j, const std::string& file, const std::string& author
     bool typed = false;
     for (const auto& [k, v] : j.headers) {
         req->Header.Set(k, gopp::string(v));
-        typed = typed || lower(k) == "content-type";
+        typed = typed || util::Lower(k) == "content-type";
     }
     if (!typed) req->Header.Set("Content-Type", "application/octet-stream");
     if (!authorization.empty()) req->Header.Set("Authorization", gopp::string(authorization));
@@ -199,7 +175,7 @@ std::variant<PutJob, FieldError> Check(const cxx::FieldValues& f, const std::str
     if (auto it = f.find("retries"); it != f.end()) j.retries = it->second.i;
 
     auto [u, uerr] = gopp::url::Parse(j.url);
-    const std::string scheme = uerr ? std::string() : lower(u.Scheme.str());
+    const std::string scheme = uerr ? std::string() : util::Lower(u.Scheme.str());
     if (uerr || (scheme != "http" && scheme != "https") || u.Host.str().empty()) {
         return FieldError{"url", in(std::format("{} \"{}\" isn't an absolute http:// or https:// URL", n("url"), j.url))};
     }
@@ -213,7 +189,7 @@ std::variant<PutJob, FieldError> Check(const cxx::FieldValues& f, const std::str
     }
     if (auto it = f.find("headers"); it != f.end()) {
         for (const auto& [name, v] : it->second.entries) {
-            std::string l = lower(name);
+            std::string l = util::Lower(name);
             if (l == "authorization" || l == "proxy-authorization" || l == "cookie") {
                 return FieldError{name, in(std::format("the header \"{}\" carries credentials, which a recipe can't give; name a secret with {}", name,
                                                        n("secret")))};
@@ -221,7 +197,7 @@ std::variant<PutJob, FieldError> Check(const cxx::FieldValues& f, const std::str
             j.headers.emplace_back(name, v.Plain());
         }
     }
-    if (!j.secret.empty() && !lowerIdentifier(j.secret)) {
+    if (!j.secret.empty() && !util::IsLowerIdentifier(j.secret)) {
         return FieldError{"secret", in(std::format("{} \"{}\" isn't a secret's name, an identifier in lower case", n("secret"), j.secret))};
     }
     if (j.auth == "basic" && j.username.empty()) {
@@ -248,7 +224,7 @@ std::variant<PutJob, FieldError> Check(const cxx::FieldValues& f, const std::str
 std::vector<std::vector<std::string>> Influences(const PutJob& j) {
     std::vector<std::vector<std::string>> out = {{"url", j.target}};
     std::vector<std::pair<std::string, std::string>> headers;
-    for (const auto& [k, v] : j.headers) headers.emplace_back(lower(k), v);
+    for (const auto& [k, v] : j.headers) headers.emplace_back(util::Lower(k), v);
     std::sort(headers.begin(), headers.end());
     for (const auto& [k, v] : headers) out.push_back({"header", k, v});
     out.push_back({"secret", j.secret});
@@ -276,7 +252,7 @@ std::variant<Uploaded, std::string> Put(const PutJob& j, const std::string& file
     if (!rt) rt = download::NewTransport();  // through the proxy (rule 2)
     std::vector<std::string> secrets = redact;
     if (!authorization.empty()) secrets.push_back(authorization);
-    auto shown = [&](const std::string& s) { return redacted(s, secrets); };
+    auto shown = [&](const std::string& s) { return util::Redact(s, secrets); };
     Attempt last;
     std::int64_t attempts = 0;
     for (std::int64_t k = 0; k <= j.retries; ++k) {

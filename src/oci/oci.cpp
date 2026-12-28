@@ -4,6 +4,8 @@
 
 #include "oci/build.hpp"
 #include "oci/layout.hpp"
+#include "util/errors.hpp"
+#include "util/text.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/compress/bzip2.hpp>
@@ -31,7 +33,6 @@
 #include <map>
 #include <memory>
 #include <set>
-#include <system_error>
 #include <tuple>
 
 namespace jolt::oci {
@@ -46,13 +47,6 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace {
-
-// An error's text as std::error_code's message gives it for a system
-// call's errno ("No such file or directory"), or as the error gives it.
-std::string errorText(const gopp::error& err) {
-    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
-    return err.Error().str();
-}
 
 const std::vector<FieldDecl> pullFields = {
     field("image", str(), true),
@@ -71,19 +65,9 @@ const std::vector<FieldDecl> noFields;
 
 bool isHex(char c) { return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f'); }
 
-std::string hexOf(std::span<const gopp::byte> sum) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    for (auto c : sum) {
-        out += digits[static_cast<unsigned char>(c) >> 4];
-        out += digits[static_cast<unsigned char>(c) & 15];
-    }
-    return out;
-}
-
 std::string digestOf(std::string_view data) {
     auto sum = gopp::sha256::Sum256(data);
-    return "sha256:" + hexOf(std::span<const gopp::byte>(sum.data(), sum.size()));
+    return "sha256:" + util::Hex(std::span<const gopp::byte>(sum.data(), sum.size()));
 }
 
 // A path component of a repository: lower-case letters and digits,
@@ -525,7 +509,7 @@ std::optional<std::string> tarFile(gopp::tar::Writer& tw, const std::string& nam
         // A size only a regular file has, as std::filesystem::file_size.
         if (!err && fi->IsDir()) err = gopp::syscall::EISDIR_;
         else if (!err && !fi->Mode().IsRegular()) err = gopp::syscall::ENOTSUP_;
-        if (err) return std::format("{}: {}", *file, errorText(err));
+        if (err) return std::format("{}: {}", *file, util::ErrnoText(err));
         h.Size = fi->Size();
     } else {
         h.Size = static_cast<gopp::int64>(text->size());
@@ -916,7 +900,7 @@ std::optional<std::string> GetBlob(const Reference& ref, const std::string& dige
     Reply r = repo.Do("GET", "blobs/" + digest, {}, nullptr, sink, restart);
     if (out) out->Close();
     if (r.error || r.status != 200) return failure(std::format("{}/{}: the blob {}", ref.registry, ref.repository, digest), r);
-    std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
+    std::string got = "sha256:" + util::Hex(sum->Sum(gopp::slice<gopp::byte>()));
     if (got != digest) return std::format("{}/{}: the blob {} has the digest {}", ref.registry, ref.repository, digest, got);
     return std::nullopt;
 }
@@ -939,7 +923,7 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
     if (auto* e = std::get_if<std::string>(&first)) return fail(*e);
     Document top = std::get<Document>(std::move(first));
     const std::string dir = filepath::Join(tmp, "blobs").str();
-    if (auto err = gos::MkdirAll(dir, 0777)) return fail(std::format("can't create {}: {}", dir, errorText(err)));
+    if (auto err = gos::MkdirAll(dir, 0777)) return fail(std::format("can't create {}: {}", dir, util::ErrnoText(err)));
     std::set<std::string> fetched;
     // The transfer's total: the sizes of the blobs of the manifests, each
     // once, if every one is known (ENGINE-006 rule 26).
@@ -1011,7 +995,7 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
             Reply r = repo.Do("GET", "blobs/" + b.digest, {}, nullptr, sink, restart);
             if (out) out->Close();
             if (r.error || r.status != 200) return failure(std::format("the blob {}", b.digest), r);
-            std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
+            std::string got = "sha256:" + util::Hex(sum->Sum(gopp::slice<gopp::byte>()));
             if (got != b.digest) return std::format("the blob {} the manifest {} names has the digest {}", b.digest, digest, got);
             parts.push_back(ArchiveBlob{b.digest, file, std::nullopt});
         }

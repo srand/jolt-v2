@@ -2,16 +2,16 @@
 #include "files/paths.hpp"
 
 #include "ident/hash.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
-#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <format>
 #include <optional>
 #include <set>
-#include <system_error>
 
 namespace jolt::ident {
 
@@ -19,21 +19,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-// As CanonicalPath, for the part of p that exists, with the rest joined to
-// it (std::filesystem::weakly_canonical).
-std::string weaklyCanonical(const std::string& p) {
-    auto [abs, err] = filepath::Abs(p);
-    if (err) return p;
-    std::string head = abs.str(), tail;
-    for (;;) {
-        if (auto [real, rerr] = filepath::EvalSymlinks(head); !rerr) return tail.empty() ? real.str() : filepath::Join(real, tail).str();
-        std::string parent = filepath::Dir(head).str();
-        if (parent == head) return abs.str();
-        tail = tail.empty() ? filepath::Base(head).str() : filepath::Join(filepath::Base(head), tail).str();
-        head = std::move(parent);
-    }
-}
 
 // Whether the relative path rel climbs out of where it is relative to.
 bool climbs(std::string_view rel) { return rel == ".." || rel.starts_with("../"); }
@@ -62,11 +47,6 @@ std::pair<std::string, gopp::error> CanonicalPath(const std::string& p) {
     return {real.str(), rerr};
 }
 
-std::string ErrorMessage(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(e->Code);
-    return std::string(err->Error().view());
-}
-
 std::variant<Digest, std::string> TreeIdentity(const std::string& root, WorkspaceIndex& index, std::vector<std::string>* dirs, const std::string& what,
                                                const std::string& root_name, const std::function<void(Encoder&)>& head,
                                                const std::function<bool(const std::string&)>& skip_dir) {
@@ -77,7 +57,7 @@ std::variant<Digest, std::string> TreeIdentity(const std::string& root, Workspac
         std::optional<std::string> link;
     };
     std::vector<File> files;
-    const std::string real = weaklyCanonical(root);
+    const std::string real = util::WeaklyCanonical(root);
     auto inside = [&](const std::string& p) {
         auto [rel, err] = filepath::Rel(real, p);
         return !err && !climbs(rel);
@@ -100,7 +80,7 @@ std::variant<Digest, std::string> TreeIdentity(const std::string& root, Workspac
             const std::string rel = prefix.empty() ? name : prefix + "/" + name;
             auto [st, serr] = entry->Info();
             if (serr) {
-                readError = ErrorMessage(serr);
+                readError = util::ErrnoText(serr);
                 return;
             }
             os::FileMode mode = st->Mode();
@@ -110,7 +90,7 @@ std::variant<Digest, std::string> TreeIdentity(const std::string& root, Workspac
                 l.rel = rel;
                 auto [target, lerr] = filepath::Readlink(path);
                 if (lerr) {
-                    failed = std::format("{}'s file {} can't be read: {}", what, path, ErrorMessage(lerr));
+                    failed = std::format("{}'s file {} can't be read: {}", what, path, util::ErrnoText(lerr));
                     return;
                 }
                 l.link = target.str();
@@ -142,7 +122,7 @@ std::variant<Digest, std::string> TreeIdentity(const std::string& root, Workspac
             f.exec = (mode & 0100) != 0;
             files.push_back(std::move(f));
         }
-        if (err && !failed && !readError) readError = ErrorMessage(err);
+        if (err && !failed && !readError) readError = util::ErrnoText(err);
     };
     pending.emplace_back(root.ends_with("/") && root.size() > 1 ? root.substr(0, root.size() - 1) : root, "");
     while (!pending.empty() && !failed && !readError) {

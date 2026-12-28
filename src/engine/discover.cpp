@@ -1,5 +1,6 @@
 #include "engine/discover.hpp"
 #include "files/paths.hpp"
+#include "util/errors.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
@@ -32,12 +33,6 @@ std::variant<std::string, std::string> FindWorkspace(const std::string& start, c
 
 namespace {
 
-// The error's text, as strerror writes its errno.
-std::string errText(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
-    return err ? std::string(err.Error().view()) : std::string();
-}
-
 struct Listing {
     std::vector<std::string> recipes;  // its jolt.build, if any
     std::vector<ident::IndexEntry> entries;
@@ -51,7 +46,7 @@ std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std:
     std::string dir = rel.empty() ? opts.root : filepath::Join(opts.root, rel).str();
     const std::string shown = rel.empty() ? std::string(".") : rel;
     auto [d, oerr] = os::Open(dir);
-    if (oerr) return std::format("{}: can't read the directory: {}", shown, errText(oerr));
+    if (oerr) return std::format("{}: can't read the directory: {}", shown, util::ErrnoText(oerr));
     // With an index, each entry itself, for its type, size, time and mode:
     // relative to the open directory, which looks up one name and not the
     // whole path again, and symbolic links are never followed. Without
@@ -68,9 +63,9 @@ std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std:
     d->Close();
     if (rerr) {
         if (const auto* pe = gopp::errors::As<gopp::fs::PathError>(rerr); pe && pe->Op.view() == "fstatat") {
-            return std::format("{}: can't read {}: {}", shown, filepath::Base(pe->Path).str(), errText(rerr));
+            return std::format("{}: can't read {}: {}", shown, filepath::Base(pe->Path).str(), util::ErrnoText(rerr));
         }
-        return std::format("{}: can't read the directory: {}", shown, errText(rerr));
+        return std::format("{}: can't read the directory: {}", shown, util::ErrnoText(rerr));
     }
     std::vector<ident::IndexEntry>& entries = out.entries;
     std::vector<std::string>& subdirs = out.subdirs;
@@ -113,7 +108,7 @@ std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std:
             auto [target, lerr] = filepath::Readlink(path);
             if (lerr) {
                 if (gopp::errors::Is(lerr, gopp::syscall::ENOENT_)) continue;
-                return std::format("{}: can't read the symbolic link {}: {}", shown, name, errText(lerr));
+                return std::format("{}: can't read the symbolic link {}: {}", shown, name, util::ErrnoText(lerr));
             }
             e.target = target.str();
             entries.push_back(std::move(e));

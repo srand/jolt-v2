@@ -13,6 +13,7 @@
 #include "rust/cargo.hpp"
 #include "rust/crates.hpp"
 #include "sbom/sbom.hpp"
+#include "util/files.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/io.hpp>
@@ -31,18 +32,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;
 
 namespace {
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
-std::optional<std::string> writeFile(const std::string& p, std::string_view data) {
-    os::MkdirAll(filepath::Dir(p).str(), 0777);
-    if (auto err = os::WriteFile(p, gopp::as_bytes(data), 0644)) return std::format("{}: {}", p, err.Error().str());
-    return std::nullopt;
-}
 
 ident::Arg textArg(const std::vector<std::string>& parts) {
     ident::Arg arg;
@@ -142,9 +131,9 @@ RunResult Executor::runSbomLicense(const RunRequest& req, const std::string& roo
             if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(v.producer)), v.text, at)) {
                 return attempt.Failed(std::format("the license file \"{}\" ({}): {}", name, v.text, *e));
             }
-            bytes = readFile(at);
+            bytes = util::ReadFile(at);
         } else {
-            bytes = readFile(Slash(root, v.text));
+            bytes = util::ReadFile(Slash(root, v.text));
         }
         if (!bytes) return attempt.Failed(std::format("the license file \"{}\" ({}) can't be read", name, v.text));
         const std::string sha256 = sbom::Sha256Hex(*bytes);
@@ -156,7 +145,7 @@ RunResult Executor::runSbomLicense(const RunRequest& req, const std::string& roo
         }
         manifest.files.push_back(sbom::LicensedFile{name, sha256, sbom::Sha1Hex(*bytes)});
         if (copied.insert(sha256).second) {
-            if (auto e = writeFile(Slash(out, "sha256/" + sha256), *bytes)) return attempt.Failed(*e);
+            if (auto e = util::WriteFileBelow(Slash(out, "sha256/" + sha256), *bytes)) return attempt.Failed(*e);
             outFiles.push_back("sha256/" + sha256);
         }
     }
@@ -164,7 +153,7 @@ RunResult Executor::runSbomLicense(const RunRequest& req, const std::string& roo
         os::MkdirAll(Slash(out, "sha256"), 0777);
         outFiles.push_back("sha256");  // an empty sha256/ (CACHE-005)
     }
-    if (auto e = writeFile(Slash(out, sbom::LicenseManifest), sbom::EncodeLicenseManifest(manifest))) return attempt.Failed(*e);
+    if (auto e = util::WriteFileBelow(Slash(out, sbom::LicenseManifest), sbom::EncodeLicenseManifest(manifest))) return attempt.Failed(*e);
     std::sort(outFiles.begin(), outFiles.end());
     return attempt.Store(outFiles);
 }
@@ -337,7 +326,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
     auto artifactFile = [&](const std::string& id, const std::string& path) -> std::variant<std::string, std::string> {
         const std::string at = Slash(tmp, std::to_string(tmpCount++));
         if (auto e = cache_.ExtractFile(ident::Hex(*fpOf(id)), path, at)) return std::variant<std::string, std::string>(std::in_place_index<1>, *e);
-        auto bytes = readFile(at);
+        auto bytes = util::ReadFile(at);
         os::Remove(at);
         if (!bytes) return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("{} can't be read", path));
         return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(*bytes));
@@ -357,7 +346,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
     auto keepLicense = [&](sbom::Component& c, const std::string& name, const std::string& bytes) -> std::optional<std::string> {
         sbom::LicensedFile f{name, sbom::Sha256Hex(bytes), sbom::Sha1Hex(bytes)};
         if (copied.insert(f.sha256).second) {
-            if (auto e = writeFile(Slash(out, "licenses/sha256/" + f.sha256), bytes)) return e;
+            if (auto e = util::WriteFileBelow(Slash(out, "licenses/sha256/" + f.sha256), bytes)) return e;
             outFiles.push_back("licenses/sha256/" + f.sha256);
         }
         if (std::none_of(c.files.begin(), c.files.end(), [&](const auto& x) { return x.name == f.name; })) c.files.push_back(std::move(f));
@@ -470,7 +459,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
             auto mj = golang::CheckModules(m.fields, t.task);
             if (auto* e = std::get_if<golang::FieldError>(&mj)) return attempt.Failed(e->message);
             const std::string sumPath = Slash(Slash(root_, m.workspace), Slash(std::get<golang::ModulesJob>(mj).module, "go.sum"));
-            auto text = readFile(sumPath);
+            auto text = util::ReadFile(sumPath);
             if (!text) return attempt.Failed(std::format("{} can't be read", sumPath));
             auto sum = golang::ParseGoSum(*text);
             if (auto* e = std::get_if<golang::ParseError>(&sum)) return attempt.Failed(std::format("{}:{}: {}", sumPath, e->line, e->message));
@@ -504,7 +493,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
             auto checkedCrates = rust::CheckCrates(cj.fields, t.task);
             if (auto* e = std::get_if<rust::FieldError>(&checkedCrates)) return attempt.Failed(e->message);
             const std::string lockPath = Slash(Slash(root_, cj.workspace), rust::CratesInput(std::get<rust::CratesJob>(checkedCrates)));
-            auto text = readFile(lockPath);
+            auto text = util::ReadFile(lockPath);
             if (!text) return attempt.Failed(std::format("{} can't be read", lockPath));
             auto locked = rust::ParseCargoLock(*text);
             if (auto* e = std::get_if<rust::TomlError>(&locked)) return attempt.Failed(std::format("{}:{}: {}", lockPath, e->line, e->message));
@@ -556,7 +545,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
                 c.name = l.name;
                 for (const auto& f : r.files) {
                     if (f.hash) {
-                        auto bytes = readFile(f.file);
+                        auto bytes = util::ReadFile(f.file);
                         if (!bytes) return attempt.Failed(std::format("{} can't be read", f.file));
                         c.properties.emplace_back("jolt:syslib.file", std::format("{} sha256:{}", filepath::Base(f.file).str(), sbom::Sha256Hex(*bytes)));
                     } else {
@@ -592,7 +581,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
                 if (!wn) continue;
                 const std::string at = Slash(tmp, std::to_string(tmpCount++) + ".whl");
                 if (auto e = cache_.ExtractFile(ident::Hex(*fpOf(u.wheels)), p, at)) return attempt.Failed(*e);
-                auto bytes = readFile(at);
+                auto bytes = util::ReadFile(at);
                 if (!bytes) return attempt.Failed(std::format("{} can't be read", p));
                 sbom::Component w;
                 w.type = "library";
@@ -646,7 +635,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
     // ---- the document and its licenses/ (rules 9 to 11)
     const std::string doc = sbom::DocumentName(req.task, plan.format);
     const std::string text = plan.format == "spdx" ? sbom::SPDX(g, plan.subject) : sbom::CycloneDX(g);
-    if (auto e = writeFile(Slash(out, doc), text)) return attempt.Failed(*e);
+    if (auto e = util::WriteFileBelow(Slash(out, doc), text)) return attempt.Failed(*e);
     outFiles.push_back(doc);
     if (copied.empty()) {
         os::MkdirAll(Slash(out, "licenses"), 0777);

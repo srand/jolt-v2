@@ -19,6 +19,8 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/files.hpp"
+#include "util/process.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/syscall.hpp>
@@ -51,17 +53,6 @@ struct Result {
     std::string text;     // the failure's text
 };
 
-int exitCode(int status) {
-    if (status == -1) return 127;
-#if defined(_WIN32)
-    return status;
-#else
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-#endif
-}
-
 // The helper's findings, the diffs of format, on its stdout; its own
 // errors on its stderr. The program's output goes to the stream it printed
 // it to as it prints it (ENGINE-006 rules 7 and 28).
@@ -70,12 +61,6 @@ void print(const std::string& s) {
 }
 void printErr(const std::string& s) {
     if (!s.empty()) (void)gos::Stderr.WriteString(s);
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
 }
 
 bool writeFile(const std::string& p, const std::string& text) {
@@ -152,7 +137,7 @@ int run(const Options& o) {
         auto out = ident::Output(command(o, all), opts);
         const std::string output = out ? *out : failed;
         if (status == -1) printErr(std::format("jolt-lint: can't start {}\n", o.program.front()));
-        const int code = exitCode(status);
+        const int code = util::ExitCode(status);
         if (code != 0) {
             bool named = false;
             for (const auto& f : o.files) named = named || output.find(f.path) != std::string::npos;
@@ -184,20 +169,20 @@ int run(const Options& o) {
             }
             opts.pass_stderr = true;
             auto out = ident::Output(command(o, {&f}), opts);
-            const int code = exitCode(status);
+            const int code = util::ExitCode(status);
             if (!format) {
                 const std::string output = out ? *out : failed;
                 if (status == -1) printErr(std::format("jolt-lint: can't start {}\n", o.program.front()));
                 if (code != 0) results[k] = Result{std::format("exit status {}", code), output};
                 continue;
             }
-            const auto original = readFile(f.path);
+            const auto original = util::ReadFile(f.path);
             if (code != 0) {
                 // Its output, as in check mode: its stderr went to the
                 // helper's as it printed it, and what it printed to stdout
                 // goes to the helper's now. The formatted file is the
                 // file's own content, as nothing formatted it.
-                const std::string printed = readFile(formatted).value_or("");
+                const std::string printed = util::ReadFile(formatted).value_or("");
                 std::string output = err + printed;
                 print(printed);
                 if (status == -1) {
@@ -215,7 +200,7 @@ int run(const Options& o) {
                 results[k] = Result{"not formatted", why};
                 continue;
             }
-            const std::string after = readFile(formatted).value_or("");
+            const std::string after = util::ReadFile(formatted).value_or("");
             const std::string diff = UnifiedDiff(f.name, *original, after);
             if (diff.empty()) continue;
             print(diff);

@@ -1,5 +1,6 @@
 #include "golang/cacheprog.hpp"
 #include "files/paths.hpp"
+#include "util/text.hpp"
 
 #include <gopp/encoding/base64.hpp>
 #include <gopp/encoding/hex.hpp>
@@ -56,8 +57,6 @@ Response response(gopp::int64 id, std::string err = {}) {
     r.Err = gopp::string(err);
     return r;
 }
-
-std::string hexOf(std::span<const gopp::byte> b) { return gopp::hex::EncodeToString(b).str(); }
 
 // The lines of in, read as they come.
 class Lines {
@@ -125,7 +124,7 @@ std::optional<Hit> entryOf(const std::string& dir, const std::string& action) {
     const std::size_t outAt = 3 + hexSize + 1, sizeAt = outAt + hexSize + 1, timeAt = sizeAt + 20 + 1;
     if (!e.starts_with("v1 ") || e[outAt - 1] != ' ' || e[sizeAt - 1] != ' ' || e[timeAt - 1] != ' ' || e[entrySize - 1] != '\n') return std::nullopt;
     auto [id, iderr] = gopp::hex::DecodeString(e.substr(3, hexSize));
-    if (iderr || hexOf(id) != action) return std::nullopt;
+    if (iderr || util::Hex(id) != action) return std::nullopt;
     auto [out, oerr] = gopp::hex::DecodeString(e.substr(outAt, hexSize));
     if (oerr || out.size() != hashSize) return std::nullopt;
     auto size = paddedNumber(e.substr(sizeAt, 20));
@@ -163,7 +162,7 @@ public:
             r.Miss = true;
             return r;
         }
-        const std::string action = hexOf(q.ActionID);
+        const std::string action = util::Hex(q.ActionID);
         // The read-only caches first, then the job's own. Outputs are named
         // by their contents, and a go.depcache output holds only the files
         // it added to the go.stdcache's: an entry's output may be in
@@ -173,7 +172,7 @@ public:
         for (const auto& dir : dirs) {
             auto h = entryOf(dir, action);
             if (!h) continue;
-            const std::string output = hexOf(h->output);
+            const std::string output = util::Hex(h->output);
             auto path = outputIn(dir, output, h->size);
             for (std::size_t k = 0; !path && k < dirs.size(); ++k) path = outputIn(dirs[k], output, h->size);
             if (!path) continue;
@@ -193,7 +192,7 @@ public:
             r.Err = "a put needs an ActionID and an OutputID of 32 bytes";
             return r;
         }
-        const std::string action = hexOf(q.ActionID), output = hexOf(outputID);
+        const std::string action = util::Hex(q.ActionID), output = util::Hex(outputID);
         const std::string outPath = filepath::Join(o_.dir, output.substr(0, 2), output + "-d").str();
         for (const auto& sub : {action.substr(0, 2), output.substr(0, 2)}) {
             if (made_.contains(sub)) continue;

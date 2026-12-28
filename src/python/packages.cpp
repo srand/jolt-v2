@@ -1,5 +1,7 @@
 #include "python/packages.hpp"
 #include "files/paths.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -22,41 +24,12 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return s;
-}
-
-std::string lower(std::string_view s) {
-    std::string out(s);
-    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
-
 bool nameChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.'; }
 
 std::string joined(const std::vector<std::string>& v, std::string_view sep = ", ") {
     std::string out;
     for (const auto& s : v) out += (out.empty() ? "" : std::string(sep)) + s;
     return out;
-}
-
-std::string hexOf(std::span<const gopp::byte> b) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    for (auto c : b) {
-        auto v = static_cast<unsigned char>(c);
-        out += digits[v >> 4];
-        out += digits[v & 15];
-    }
-    return out;
-}
-
-std::optional<std::string> readAll(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
 }
 
 // One logical line of a requirements file: its text, its continuation
@@ -98,11 +71,6 @@ std::vector<Logical> logicalLines(std::string_view text) {
     return out;
 }
 
-bool isHex64(std::string_view s) {
-    if (s.size() != 64) return false;
-    return std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
-}
-
 }  // namespace
 
 std::string Normalize(std::string_view name) {
@@ -124,7 +92,7 @@ std::variant<std::vector<Requirement>, RequirementError> ParseRequirements(std::
     std::vector<Requirement> out;
     std::map<std::string, int> seen;  // normalized name -> line
     for (const auto& l : logicalLines(text)) {
-        std::string_view s = trim(l.text);
+        std::string_view s = util::Trim(l.text);
         if (s.empty()) continue;
         if (s.front() == '-') {
             std::string_view opt = s.substr(0, s.find_first_of(" \t="));
@@ -141,7 +109,7 @@ std::variant<std::vector<Requirement>, RequirementError> ParseRequirements(std::
                 break;
             }
         }
-        std::string_view spec = trim(s.substr(0, at));
+        std::string_view spec = util::Trim(s.substr(0, at));
         std::string_view opts = at == std::string_view::npos ? std::string_view() : s.substr(at);
         Requirement r;
         r.line = l.line;
@@ -153,7 +121,7 @@ std::variant<std::vector<Requirement>, RequirementError> ParseRequirements(std::
         r.name = std::string(spec.substr(0, k));
         bool urlOrPath = r.name.empty() || spec.find("://") != std::string_view::npos || (k < spec.size() && (spec[k] == '/' || spec[k] == '\\' || spec[k] == ':')) ||
                          r.name.starts_with(".") || r.name.ends_with(".whl") || r.name.ends_with(".zip") || r.name.ends_with(".tar.gz");
-        std::string_view rest = trim(spec.substr(k));
+        std::string_view rest = util::Trim(spec.substr(k));
         if (!urlOrPath && rest.starts_with("@")) urlOrPath = true;
         if (urlOrPath) return fail("it is a URL or path requirement; a packages file holds only requirements pinned with == to a version of the index");
         r.normalized = Normalize(r.name);
@@ -163,22 +131,22 @@ std::variant<std::vector<Requirement>, RequirementError> ParseRequirements(std::
             std::string_view ex = rest.substr(1, close - 1);
             while (!ex.empty()) {
                 std::size_t comma = ex.find(',');
-                std::string_view e = trim(ex.substr(0, comma));
+                std::string_view e = util::Trim(ex.substr(0, comma));
                 if (!e.empty()) r.extras.push_back(Normalize(e));
                 if (comma == std::string_view::npos) break;
                 ex.remove_prefix(comma + 1);
             }
-            rest = trim(rest.substr(close + 1));
+            rest = util::Trim(rest.substr(close + 1));
         }
         std::string_view version = rest;
         if (auto semi = rest.find(';'); semi != std::string_view::npos) {
-            version = trim(rest.substr(0, semi));
-            r.marker = std::string(trim(rest.substr(semi + 1)));
+            version = util::Trim(rest.substr(0, semi));
+            r.marker = std::string(util::Trim(rest.substr(semi + 1)));
         }
         const bool pinned = version.starts_with("==") && !version.starts_with("===") && version.find_first_of(",<>!~*") == std::string_view::npos &&
-                            !trim(version.substr(2)).empty();
+                            !util::Trim(version.substr(2)).empty();
         if (!pinned) return fail("it isn't pinned to one version with ==, as \"" + r.name + "==1.0\"");
-        r.version = std::string(trim(version.substr(2)));
+        r.version = std::string(util::Trim(version.substr(2)));
         if (r.version.find_first_of(" \t") != std::string::npos) return fail("its version isn't one version");
         // Its options: one or more --hash=sha256:<hex>.
         std::vector<std::string_view> words;
@@ -201,7 +169,7 @@ std::variant<std::vector<Requirement>, RequirementError> ParseRequirements(std::
             }
             if (!value.starts_with("sha256:")) return fail(std::format("its hash {} isn't a sha256 hash, as --hash=sha256:<64 hexadecimal digits>", value));
             std::string_view hex = value.substr(7);
-            if (!isHex64(hex)) return fail(std::format("its hash {} isn't 64 lower-case hexadecimal digits", value));
+            if (!util::IsHex(hex, 64)) return fail(std::format("its hash {} isn't 64 lower-case hexadecimal digits", value));
             r.hashes.emplace_back(hex);
         }
         if (r.hashes.empty()) return fail("it has no sha256 hash; add each file's as --hash=sha256:<64 hexadecimal digits>");
@@ -229,7 +197,7 @@ struct Version {
 
 Version parseVersion(std::string_view s) {
     Version v;
-    std::string t = lower(trim(s));
+    std::string t = util::Lower(util::Trim(s));
     if (t.starts_with("v")) t.erase(0, 1);
     if (auto plus = t.find('+'); plus != std::string::npos) t.resize(plus);  // the local part doesn't order here
     std::size_t k = 0;
@@ -304,7 +272,7 @@ Version parseVersion(std::string_view s) {
 int CompareVersions(std::string_view a, std::string_view b) {
     Version x = parseVersion(a), y = parseVersion(b);
     if (!x.valid || !y.valid) {
-        std::string p(trim(a)), q(trim(b));
+        std::string p(util::Trim(a)), q(util::Trim(b));
         return p < q ? -1 : p > q ? 1 : 0;
     }
     auto cmp = [](long p, long q) { return p < q ? -1 : p > q ? 1 : 0; };
@@ -483,7 +451,7 @@ private:
 }  // namespace
 
 std::variant<bool, std::string> EvaluateMarker(std::string_view marker, const MarkerEnv& env, const std::vector<std::string>& extras) {
-    if (trim(marker).empty()) return true;
+    if (util::Trim(marker).empty()) return true;
     return MarkerParser(marker, env, extras).Evaluate();
 }
 
@@ -591,7 +559,7 @@ std::string resolveURL(const std::string& base, const std::string& url) {
 
 std::vector<IndexFile> ParseSimpleIndex(std::string_view html, const std::string& page_url) {
     std::vector<IndexFile> out;
-    std::string low = lower(html);
+    std::string low = util::Lower(html);
     for (std::size_t k = 0;;) {
         std::size_t a = low.find("<a", k);
         if (a == std::string::npos) break;
@@ -631,10 +599,10 @@ std::vector<IndexFile> ParseSimpleIndex(std::string_view html, const std::string
         if (auto hash = href.find('#'); hash != std::string::npos) {
             std::string frag = href.substr(hash + 1);
             href.resize(hash);
-            if (frag.starts_with("sha256=")) f.sha256 = lower(frag.substr(7));
+            if (frag.starts_with("sha256=")) f.sha256 = util::Lower(frag.substr(7));
         }
         f.url = resolveURL(page_url, href);
-        f.filename = std::string(trim(unescapeHtml(html.substr(gt + 1, close - gt - 1))));
+        f.filename = std::string(util::Trim(unescapeHtml(html.substr(gt + 1, close - gt - 1))));
         if (f.filename.empty()) {
             std::string path = href.substr(0, href.find('?'));
             f.filename = path.substr(path.rfind('/') + 1);
@@ -654,12 +622,12 @@ std::vector<std::string> RequiresDist(std::string_view metadata) {
         if (!l.empty() && l.back() == '\r') l.remove_suffix(1);
         if (l.empty()) break;  // the headers end; the description follows
         if (std::isspace(static_cast<unsigned char>(l.front()))) {
-            if (last) *last += " " + std::string(trim(l));
+            if (last) *last += " " + std::string(util::Trim(l));
         } else {
             last = nullptr;
             std::size_t colon = l.find(':');
-            if (colon != std::string_view::npos && lower(l.substr(0, colon)) == "requires-dist") {
-                out.emplace_back(trim(l.substr(colon + 1)));
+            if (colon != std::string_view::npos && util::Lower(l.substr(0, colon)) == "requires-dist") {
+                out.emplace_back(util::Trim(l.substr(colon + 1)));
                 last = &out.back();
             }
         }
@@ -670,18 +638,18 @@ std::vector<std::string> RequiresDist(std::string_view metadata) {
 }
 
 std::optional<Dependency> ParseDependency(std::string_view requires_dist) {
-    std::string_view s = trim(requires_dist);
+    std::string_view s = util::Trim(requires_dist);
     std::size_t k = 0;
     while (k < s.size() && nameChar(s[k])) ++k;
     if (k == 0) return std::nullopt;
     Dependency d;
     d.name = Normalize(s.substr(0, k));
-    if (auto semi = s.find(';'); semi != std::string_view::npos) d.marker = std::string(trim(s.substr(semi + 1)));
+    if (auto semi = s.find(';'); semi != std::string_view::npos) d.marker = std::string(util::Trim(s.substr(semi + 1)));
     return d;
 }
 
 std::string IndexOf(const std::string& pip_index_url) {
-    std::string v(trim(pip_index_url));
+    std::string v(util::Trim(pip_index_url));
     if (v.empty()) return DefaultIndex;
     while (v.size() > 1 && v.ends_with("/")) v.pop_back();
     return v;
@@ -956,17 +924,17 @@ std::variant<std::string, std::string> getPage(const std::string& url, const std
     download::Options po = o;
     po.progress = nullptr;
     if (auto e = download::Fetch(j, file, po)) return std::variant<std::string, std::string>(std::in_place_index<1>, *e);
-    auto text = readAll(file);
+    auto text = util::ReadFile(file);
     (void)gos::Remove(file);
     if (!text) return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("{}: can't read the page", url));
     return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(*text));
 }
 
 std::optional<std::string> sha256Of(const std::string& file) {
-    auto data = readAll(file);
+    auto data = util::ReadFile(file);
     if (!data) return std::nullopt;
     auto sum = gopp::sha256::Sum256(*data);
-    return hexOf(sum);
+    return util::Hex(sum);
 }
 
 // The METADATA of a wheel, or why it can't be read.
@@ -1038,7 +1006,7 @@ std::optional<std::string> FetchWheels(const std::vector<Requirement>& reqs, con
             auto w = ParseWheelName(f.filename);
             if (!w) {
                 // A source distribution of the version, which isn't built.
-                if (lower(f.filename).starts_with(r.normalized) || Normalize(f.filename).starts_with(r.normalized)) anyOfVersion = true;
+                if (util::Lower(f.filename).starts_with(r.normalized) || Normalize(f.filename).starts_with(r.normalized)) anyOfVersion = true;
                 continue;
             }
             if (w->name != r.normalized || CompareVersions(w->version, r.version) != 0) continue;
@@ -1156,12 +1124,12 @@ std::vector<std::pair<std::string, std::string>> entryPoints(std::string_view te
     std::size_t k = 0;
     while (k <= text.size()) {
         std::size_t nl = text.find('\n', k);
-        std::string_view l = trim(text.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k));
+        std::string_view l = util::Trim(text.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k));
         if (l.starts_with("[")) {
-            in = trim(l.substr(1, l.find(']') - 1)) == section;
+            in = util::Trim(l.substr(1, l.find(']') - 1)) == section;
         } else if (in && !l.empty() && !l.starts_with("#") && !l.starts_with(";")) {
             std::size_t eq = l.find('=');
-            if (eq != std::string_view::npos) out.emplace_back(std::string(trim(l.substr(0, eq))), std::string(trim(l.substr(eq + 1))));
+            if (eq != std::string_view::npos) out.emplace_back(std::string(util::Trim(l.substr(0, eq))), std::string(util::Trim(l.substr(eq + 1))));
         }
         if (nl == std::string_view::npos) break;
         k = nl + 1;
@@ -1216,7 +1184,7 @@ std::optional<std::string> InstallWheels(const std::string& wheels_dir, const st
         for (const auto& [n, d] : files) {
             if (n == distInfo + "/WHEEL") wheelMeta = d;
         }
-        const bool purelib = lower(wheelMeta).find("root-is-purelib: true") != std::string::npos;
+        const bool purelib = util::Lower(wheelMeta).find("root-is-purelib: true") != std::string::npos;
         const std::string root = purelib ? layout.purelib : layout.platlib;
         for (std::size_t k = 0; k < files.size(); ++k) {
             const auto& [n, data] = files[k];

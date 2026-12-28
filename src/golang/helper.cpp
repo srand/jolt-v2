@@ -29,6 +29,8 @@
 #include "golang/report.hpp"
 
 #include "ident/run.hpp"
+#include "util/files.hpp"
+#include "util/process.hpp"
 
 #include <gopp/encoding/json.hpp>
 #include <gopp/fmt.hpp>
@@ -67,13 +69,6 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> overlays;  // module-relative path, file
 };
 
-// The contents of the file; "" if it can't be read.
-std::string readText(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return {};
-    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
-}
-
 // Writes the file, as well as it can.
 void writeText(const std::string& p, const std::string& text) { (void)gos::WriteFile(p, text, 0666); }
 
@@ -101,13 +96,6 @@ std::string quoted(const std::string& s) {
 // stream it prints it to (ENGINE-006 rules 7 and 28).
 void print(const std::string& s) { (void)gos::Stderr.WriteString(s); }
 void printTo(bool toStderr, const std::string& s) { (void)(toStderr ? gos::Stderr : gos::Stdout).WriteString(s); }
-
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
 
 std::string errText(const gopp::error& err) { return err ? std::string(err->Error().view()) : std::string(); }
 
@@ -284,7 +272,7 @@ private:
         opts.wait_status = &status;
         opts.failed_output = &failed;
         auto out = ident::Output(args, opts);
-        return {exitCode(status), out ? *out : failed};
+        return {util::ExitCode(status), out ? *out : failed};
     }
 
     // Publishes the files of the job's GOCACHE that rels names in --out.
@@ -311,7 +299,7 @@ private:
         // module, writing to the read-only module cache.
         auto [code, output] = go(args, listed, inModule ? "-mod=readonly" : "", inModule);
         if (code != 0) return {};
-        return ParseListedNames(readText(listed));
+        return ParseListedNames(util::ReadFile(listed).value_or(""));
     }
 
     // go test's vet of pkgs, which it runs as it vets a package that
@@ -381,7 +369,7 @@ private:
             }
         }
         o_.module = main;
-        auto sum = ParseGoSum(readText(filepath::Join(main, "go.sum").str()));
+        auto sum = ParseGoSum(util::ReadFile(filepath::Join(main, "go.sum").str()).value_or(""));
         if (auto* e = std::get_if<ParseError>(&sum)) {
             print(std::format("jolt-go: go.sum:{}: {}\n", e->line, e->message));
             return 1;
@@ -419,7 +407,7 @@ private:
             if (Importable(p.import_path, p.name)) imports.push_back(p.import_path);
         }
         if (!imports.empty()) {
-            auto mod = ParseGoMod(readText(filepath::Join(main, "go.mod").str()));
+            auto mod = ParseGoMod(util::ReadFile(filepath::Join(main, "go.mod").str()).value_or(""));
             if (auto* gm = std::get_if<GoMod>(&mod)) vetImports(main, gm->module, imports);
         }
         const std::set<std::string> had(before.begin(), before.end());
@@ -450,7 +438,7 @@ private:
         std::string out = filepath::Join(o_.tmp, "golist.json").str();
         auto [code, output] = go(args, out);
         if (code != 0) return std::format("go list -deps failed:\n{}", output);
-        auto listed = ParseGoList(readText(out), tests);
+        auto listed = ParseGoList(util::ReadFile(out).value_or(""), tests);
         if (auto* e = std::get_if<std::string>(&listed)) return *e;
         const std::string prefix = filepath::Clean(o_.module).str() + "/";
         std::set<std::string> files;
@@ -494,7 +482,7 @@ private:
         args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
         std::string json = filepath::Join(o_.tmp, "test.json").str();
         const int code = go(args, json, {}, true, {}, true).first;
-        const std::string eventsJson = readText(json);
+        const std::string eventsJson = util::ReadFile(json).value_or("");
         // What go test prints without -json: the output of its events, a
         // package's build output on stderr, as go test writes it, the rest
         // on stdout; its stderr went to the helper's as go wrote it.
@@ -530,7 +518,7 @@ private:
     // wrote and the functions go tool cover -func finds in it (COVERAGE-001
     // rules 5 and 7): not the files of other modules, nor generated sources.
     int writeCoverage(const std::string& profile) const {
-        auto mod = ParseGoMod(readText(filepath::Join(o_.module, "go.mod").str()));
+        auto mod = ParseGoMod(util::ReadFile(filepath::Join(o_.module, "go.mod").str()).value_or(""));
         if (auto* e = std::get_if<ParseError>(&mod)) {
             print(std::format("jolt-go: go.mod:{}: {}\n", e->line, e->message));
             return 1;
@@ -538,7 +526,7 @@ private:
         const std::string modulePath = std::get<GoMod>(mod).module;
         std::set<std::string> generated;
         for (const auto& [rel, file] : o_.overlays) generated.insert(filepath::Clean(rel).str());
-        const std::string own = coverage::GoProfileOfModule(readText(profile), modulePath, generated);
+        const std::string own = coverage::GoProfileOfModule(util::ReadFile(profile).value_or(""), modulePath, generated);
         const std::string ownFile = filepath::Join(o_.tmp, "cover.module.out").str();
         writeText(ownFile, own);
         const std::string funcsFile = filepath::Join(o_.tmp, "cover.func").str();
@@ -549,7 +537,7 @@ private:
             print("jolt-go: go tool cover -func failed:\n" + output);
             return 1;
         }
-        auto d = coverage::FromGoCoverProfile(own, readText(funcsFile), modulePath, o_.module_ws);
+        auto d = coverage::FromGoCoverProfile(own, util::ReadFile(funcsFile).value_or(""), modulePath, o_.module_ws);
         if (auto* e = std::get_if<std::string>(&d)) {
             print("jolt-go: " + *e + "\n");
             return 1;
@@ -573,7 +561,7 @@ private:
             print(output);
             return code;
         }
-        auto listed = ParseGoList(readText(json), true);
+        auto listed = ParseGoList(util::ReadFile(json).value_or(""), true);
         if (auto* e = std::get_if<std::string>(&listed)) {
             print(*e + "\n");
             return 1;

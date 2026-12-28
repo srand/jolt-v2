@@ -5,8 +5,9 @@
 #include "ident/run.hpp"
 
 #include "files/sys.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
-#include <gopp/errors.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -26,21 +27,13 @@
 #include <map>
 #include <set>
 #include <sstream>
-#include <system_error>
 
 namespace jolt::ident {
 
 namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
-namespace syscall = gopp::syscall;
 
 namespace {
-
-// strerror's message for a system call's error, as std::error_code gave it.
-std::string message(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(e->Code);
-    return std::string(err->Error().view());
-}
 
 // b relative to a, or b if it is absolute: std::filesystem::path's /, which
 // doesn't clean the result.
@@ -49,43 +42,11 @@ std::string under(const std::string& a, const std::string& b) {
     return a.ends_with('/') ? a + b : a + "/" + b;
 }
 
-// p without "." and ".." elements and doubled slashes, as
-// std::filesystem::path::lexically_normal gave it: with a trailing slash
-// where p ends with one, or with a "." or ".." that leaves one.
-std::string normal(std::string_view p) {
-    if (p.empty()) return {};
-    std::string s = filepath::Clean(p).str();
-    const bool trailing = p.ends_with('/') || p.ends_with("/.") || (p.ends_with("/..") && !s.ends_with(".."));
-    if (trailing && s != "/" && s != ".") s += '/';
-    return s;
-}
-
 // Absolute and lexically normal (std::filesystem::absolute, then
 // lexically_normal).
 std::string absolute(const std::string& p) {
     auto [abs, err] = filepath::Abs(p);
-    return err ? normal(p) : normal(p.ends_with('/') ? abs.str() + "/" : abs.str());
-}
-
-// Whether p is a regular file, following links.
-bool isRegularFile(const std::string& p) {
-    auto [fi, err] = os::Stat(p);
-    return !err && fi->Mode().IsRegular();
-}
-
-// As canonical, for the part of p that exists, with the rest joined to it
-// (std::filesystem::weakly_canonical).
-std::string weaklyCanonical(const std::string& p) {
-    auto [abs, err] = filepath::Abs(p);
-    if (err) return p;
-    std::string head = abs.str(), tail;
-    for (;;) {
-        if (auto [real, rerr] = filepath::EvalSymlinks(head); !rerr) return tail.empty() ? real.str() : filepath::Join(real, tail).str();
-        std::string parent = filepath::Dir(head).str();
-        if (parent == head) return abs.str();
-        tail = tail.empty() ? filepath::Base(head).str() : filepath::Join(filepath::Base(head), tail).str();
-        head = std::move(parent);
-    }
+    return err ? util::CleanKeepingSlash(p) : util::CleanKeepingSlash(p.ends_with('/') ? abs.str() + "/" : abs.str());
 }
 
 // A modification time as std::filesystem::file_time_type counted it, which
@@ -118,7 +79,7 @@ std::variant<FileId, std::string> IdentifyFile(const std::string& root, const st
     id.path = rel;
     if (st->Mode() & os::ModeSymlink) {
         auto [target, lerr] = filepath::Readlink(p);
-        if (lerr) return std::format("{}: can't read the symbolic link: {}", rel, message(lerr));
+        if (lerr) return std::format("{}: can't read the symbolic link: {}", rel, util::ErrnoText(lerr));
         id.link_target = target.str();
         return id;
     }
@@ -201,7 +162,7 @@ std::variant<std::vector<FileId>, std::string> filesBelow(const std::string& dir
         todo.pop_back();
         const std::string here = rel.empty() ? dir : under(dir, rel);
         auto [entries, lerr] = os::ReadDir(here);
-        if (lerr) return std::format("{}: {}", here, message(lerr));
+        if (lerr) return std::format("{}: {}", here, util::ErrnoText(lerr));
         for (const auto& entry : entries) {
             std::string name = entry->Name().str();
             std::string child = rel.empty() ? name : rel + "/" + name;
@@ -338,7 +299,7 @@ std::string trim(std::string s) {
 // program under the name its callers use (SANDBOX-001).
 std::optional<std::string> resolveProgram(const std::string& prog, const EnvOverlay* env = nullptr) {
     if (prog.find('/') != std::string::npos) {
-        if (!isRegularFile(prog)) return std::nullopt;
+        if (!util::IsRegularFile(prog)) return std::nullopt;
         return absolute(prog);
     }
     std::string p;
@@ -357,7 +318,7 @@ std::optional<std::string> resolveProgram(const std::string& prog, const EnvOver
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
         std::string cand = under(p.substr(k, colon - k), prog);
-        if (colon > k && isRegularFile(cand)) return absolute(cand);
+        if (colon > k && util::IsRegularFile(cand)) return absolute(cand);
         k = colon + 1;
     }
     return std::nullopt;
@@ -451,9 +412,9 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
                 while (!tok.empty() && (tok.front() == '(' || tok.front() == '"' || tok.front() == '\'')) tok.erase(0, 1);
                 while (!tok.empty() && (tok.back() == ')' || tok.back() == '"' || tok.back() == '\'' || tok.back() == ':')) tok.pop_back();
                 if (!tok.starts_with('/')) continue;
-                const std::string p = normal(tok);
+                const std::string p = util::CleanKeepingSlash(tok);
                 if (p == dir || p.starts_with(dir + "/")) continue;  // its own temporary files
-                if (!isRegularFile(p)) continue;
+                if (!util::IsRegularFile(p)) continue;
                 // A program is the first word of a command line; a line of
                 // one path alone is a file the linker's --trace names, a
                 // runtime file, whose directory isn't one of the toolchain's
@@ -483,7 +444,7 @@ std::vector<std::string> includeDirs(const std::string& v) {
         } else if (in) {
             std::string dir = trim(line);
             if (dir.ends_with(" (framework directory)")) dir = dir.substr(0, dir.size() - 22);
-            out.push_back(weaklyCanonical(dir));
+            out.push_back(util::WeaklyCanonical(dir));
         }
     }
     return out;
@@ -494,7 +455,7 @@ std::vector<std::string> includeDirs(const std::string& v) {
 std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std::string& name) {
     for (const auto& d : spec.library_dirs) {
         const std::string p = under(d, name);
-        if (isRegularFile(p)) return normal(p);
+        if (util::IsRegularFile(p)) return util::CleanKeepingSlash(p);
     }
     return std::nullopt;
 }
@@ -568,10 +529,10 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // (CXX-005, DIST-005).
     // A driver named outside the store that resolves into it, such as a
     // link to a Nix shell's ccache masquerade, is a Nix toolchain's too.
-    const bool nixToolchain = normal(cxx).starts_with("/nix/store/") || weaklyCanonical(cxx).starts_with("/nix/store/");
+    const bool nixToolchain = util::CleanKeepingSlash(cxx).starts_with("/nix/store/") || util::WeaklyCanonical(cxx).starts_with("/nix/store/");
     std::vector<std::string> driverDirs;
     for (const auto& d : {cxx, spec.cc}) {
-        for (const auto& dir : {filepath::Dir(d).str(), filepath::Dir(weaklyCanonical(d)).str()}) {
+        for (const auto& dir : {filepath::Dir(d).str(), filepath::Dir(util::WeaklyCanonical(d)).str()}) {
             if (std::find(driverDirs.begin(), driverDirs.end(), dir) == driverDirs.end()) driverDirs.push_back(dir);
         }
     }
@@ -609,9 +570,9 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         for (const auto& d : dirs) {
             const std::string p = under(d, prog);
 #if defined(_WIN32)
-            if (isRegularFile(p)) return normal(p);  // Windows has no execute permission to check
+            if (util::IsRegularFile(p)) return util::CleanKeepingSlash(p);  // Windows has no execute permission to check
 #else
-            if (isRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) return normal(p);
+            if (util::IsRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) return util::CleanKeepingSlash(p);
 #endif
         }
         return std::nullopt;
@@ -756,7 +717,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         for (const auto* dirs : {&spec.program_dirs, &driverDirs}) {
             for (const auto& d : *dirs) {
                 if (auto [fi, err] = os::Stat(d); err || !fi->IsDir()) continue;
-                path += (path.empty() ? "" : ":") + normal(d);
+                path += (path.empty() ? "" : ":") + util::CleanKeepingSlash(d);
             }
         }
         std::erase_if(linkEnv, [](const auto& kv) { return kv.first == "PATH"; });
@@ -839,7 +800,7 @@ bool WriteCacheFile(const std::string& file, std::string_view content) {
 
 namespace {
 
-bool inStore(const std::string& p) { return normal(p).starts_with("/nix/store/"); }
+bool inStore(const std::string& p) { return util::CleanKeepingSlash(p).starts_with("/nix/store/"); }
 
 // Whether the variable of this process's environment may change what a
 // driver, its wrapper or the linker reports.
@@ -1022,7 +983,7 @@ std::string DiscoveryFileStamp(const std::string& path) {
         if (follow ? files::Stat(p, &st) : files::Lstat(p, &st)) return std::string("-");
         return std::format("{} {} {} {}", st.Ino, st.Size, st.Mtim.Nano(), st.Mode);
     };
-    return std::format("{}\n {}\n {}\n {}\n", path, stampOf(path, false), weaklyCanonical(path), stampOf(path, true));
+    return std::format("{}\n {}\n {}\n {}\n", path, stampOf(path, false), util::WeaklyCanonical(path), stampOf(path, true));
 }
 
 std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env, const std::string& cc_driver) {
@@ -1057,10 +1018,10 @@ std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std:
     std::vector<std::string> dirs = spec.program_dirs;
     for (const auto& d : {spec.cxx, spec.cc}) {
         dirs.push_back(filepath::Dir(d).str());
-        dirs.push_back(filepath::Dir(weaklyCanonical(d)).str());
+        dirs.push_back(filepath::Dir(util::WeaklyCanonical(d)).str());
     }
     // A Nix toolchain finds them on its PATH (CXX-005).
-    if (inStore(spec.cxx) || weaklyCanonical(spec.cxx).starts_with("/nix/store/")) {
+    if (inStore(spec.cxx) || util::WeaklyCanonical(spec.cxx).starts_with("/nix/store/")) {
         for (std::size_t k = 0; k <= path.size();) {
             std::size_t colon = path.find(':', k);
             if (colon == std::string::npos) colon = path.size();

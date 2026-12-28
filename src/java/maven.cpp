@@ -1,7 +1,7 @@
 #include "java/maven.hpp"
 #include "files/paths.hpp"
+#include "util/text.hpp"
 
-#include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/json.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -19,18 +19,10 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
-std::string hexOf(const std::array<gopp::byte, 32>& sum) {
-    std::string out;
-    for (auto b : sum) out += std::format("{:02x}", static_cast<unsigned>(b));
-    return out;
-}
-
-std::string sha256Hex(std::string_view data) { return hexOf(gopp::sha256::Sum256(data)); }
-
 std::optional<std::string> sha256Of(const std::string& file) {
     auto [data, err] = os::ReadFile(file);
     if (err) return std::nullopt;
-    return sha256Hex(gopp::asStringView(data));
+    return util::Sha256Hex(gopp::asStringView(data));
 }
 
 bool validPart(std::string_view p) {
@@ -389,7 +381,7 @@ std::string InputHash(std::vector<std::string> artifacts, std::vector<std::strin
         text += list == &artifacts ? "artifacts\n" : list == &boms ? "boms\n" : "exclusions\n";
         for (const auto& e : *list) text += e + "\n";
     }
-    return sha256Hex(text);
+    return util::Sha256Hex(text);
 }
 
 const LockEntry* Lock::Find(std::string_view ga) const {

@@ -28,6 +28,9 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/files.hpp"
+#include "util/process.hpp"
+#include "util/text.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/syscall.hpp>
@@ -56,36 +59,11 @@ struct Options {
     }
 };
 
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
-
 // The helper's own error, on its stderr, which the job's error is
 // (Failure).
 int fail(const std::string& message) {
     (void)gos::Stderr.WriteString("jolt-npm: " + message + "\n");
     return 1;
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
-std::vector<std::string> lines(const std::string& text) {
-    std::vector<std::string> out;
-    for (std::size_t k = 0; k < text.size();) {
-        std::size_t nl = text.find('\n', k);
-        std::string l = text.substr(k, nl == std::string::npos ? std::string::npos : nl - k);
-        k = nl == std::string::npos ? text.size() : nl + 1;
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        if (!l.empty()) out.push_back(l);
-    }
-    return out;
 }
 
 // Copies a file, a symbolic link as it is, or a directory's tree.
@@ -110,7 +88,7 @@ std::optional<std::string> copy(const std::string& from, const std::string& to) 
         }
         return std::nullopt;
     }
-    auto data = readFile(from);
+    auto data = util::ReadFile(from);
     if (!data) return std::format("can't read {}", from);
     if (gos::WriteFile(to, *data, (info->Mode().Perm() & gos::FileMode(0111)) ? 0777 : 0666)) return std::format("can't write {}", to);
     return std::nullopt;
@@ -118,9 +96,9 @@ std::optional<std::string> copy(const std::string& from, const std::string& to) 
 
 // The files the list names, copied below dir.
 std::optional<std::string> copyFiles(const Options& o, const std::string& dir) {
-    auto list = readFile(o.value("files"));
+    auto list = util::ReadFile(o.value("files"));
     if (!list) return std::format("can't read {}", o.value("files"));
-    for (const auto& l : lines(*list)) {
+    for (const auto& l : util::Lines(*list)) {
         auto tab = l.find('\t');
         if (tab == std::string::npos) continue;
         if (auto e = copy(l.substr(tab + 1), filepath::Join(dir, l.substr(0, tab)).str())) return e;
@@ -143,7 +121,7 @@ std::optional<std::string> linkBins(const std::string& from, const std::string& 
         if (auto [link, lerr] = gos::Readlink(src); !lerr) {
             target = filepath::IsAbs(link) ? link.str() : filepath::Join(from, link).str();
         }
-        auto head = readFile(target);
+        auto head = util::ReadFile(target);
         std::string first = head ? head->substr(0, head->find('\n')) : std::string();
         while (!first.empty() && (first.back() == '\r' || first.back() == ' ')) first.pop_back();
         if (first == "#!/usr/bin/env node") {
@@ -214,7 +192,7 @@ int npm(const Options& o, const std::vector<std::string>& args, const std::strin
     int status = -1;
     opts.wait_status = &status;
     (void)ident::Output(argv, opts);
-    return exitCode(status);
+    return util::ExitCode(status);
 }
 
 int install(const Options& o) {
@@ -244,7 +222,7 @@ int runOrTest(const Options& o) {
     const std::string at = workspace.empty() ? work : filepath::Join(work, workspace).str();
     // The script must be in package.json (NODE-002 rule 3).
     const std::string pj = workspace.empty() ? std::string("package.json") : workspace + "/package.json";
-    auto text = readFile(filepath::Join(at, "package.json").str());
+    auto text = util::ReadFile(filepath::Join(at, "package.json").str());
     if (!text) return fail(std::format("there is no {} to run the script \"{}\" of", pj, script));
     auto scripts = Scripts(*text);
     if (!scripts) return fail(std::format("{} can't be read as JSON", pj));
@@ -273,7 +251,7 @@ int runOrTest(const Options& o) {
     const int code = npm(o, args, work, env);
     if (test) {
         // Its testcases in a testsuite, as Jolt's reports have them.
-        if (auto xml = readFile(report)) {
+        if (auto xml = util::ReadFile(report)) {
             const std::string normal = NormalizeReport(*xml, o.value("suite"));
             if (normal != *xml) (void)gos::WriteFile(report, normal, 0666);
         }

@@ -5,6 +5,8 @@
 #include "dist/wire.hpp"
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/context.hpp>
@@ -31,25 +33,10 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
-// Whether path is a regular file, following a symbolic link.
-bool isRegularFile(const std::string& path) {
-    auto [fi, err] = os::Stat(path);
-    return !err && fi->Mode().IsRegular();
-}
-
 constexpr std::string_view storeDir = "/nix/store/";
 
-std::vector<std::string> lines(const std::string& text) {
-    std::vector<std::string> out;
-    std::stringstream ss(text);
-    for (std::string l; std::getline(ss, l);) {
-        if (!l.empty()) out.push_back(l);
-    }
-    return out;
-}
-
 std::string firstLine(const std::string& text) {
-    auto ls = lines(text);
+    auto ls = util::Lines(text);
     return ls.empty() ? std::string() : ls.front();
 }
 
@@ -174,7 +161,7 @@ std::variant<cache::NixPathRecord, std::string> pushNar(const NixExportOptions& 
     if (!refs) return fail("nix-store --query --references failed: " + failed);
     cache::NixPathRecord r;
     r.name = name;
-    for (const auto& l : lines(*refs)) {
+    for (const auto& l : util::Lines(*refs)) {
         if (l.starts_with(storeDir)) r.references.push_back(l.substr(storeDir.size()));
     }
     std::sort(r.references.begin(), r.references.end());
@@ -284,7 +271,7 @@ std::optional<std::string> deriverOf(const NixExportOptions& o, const std::strin
     auto deriver = runNix(o.client, "nix-store", {"--query", "--deriver", std::string(storeDir) + name}, &failed);
     std::string drv = deriver ? firstLine(*deriver) : std::string();
     if (found) *found = drv;
-    if (!drv.starts_with(storeDir) || !drv.ends_with(".drv") || !isRegularFile(drv)) return std::nullopt;
+    if (!drv.starts_with(storeDir) || !drv.ends_with(".drv") || !util::IsRegularFile(drv)) return std::nullopt;
     return drv.substr(storeDir.size());
 }
 
@@ -296,7 +283,7 @@ std::optional<std::string> addDerivations(const NixExportOptions& o, const std::
     std::string path = std::string(storeDir) + drv;
     auto reqs = runNix(o.client, "nix-store", {"--query", "--requisites", path}, &failed);
     if (!reqs) return std::format("nix-store --query --requisites {} failed: {}", path, failed);
-    for (const auto& l : lines(*reqs)) {
+    for (const auto& l : util::Lines(*reqs)) {
         if (!l.starts_with(storeDir) || !l.ends_with(".drv")) continue;
         std::string name = l.substr(storeDir.size());
         if (drvs.contains(name)) continue;
@@ -350,7 +337,7 @@ std::set<std::string> OfferedBySubstituters(const std::vector<std::string>& subs
         bool has = false;
         if (web) has = httpExists(url, *rt).value_or(false);
         else {
-            has = isRegularFile(url.substr(std::string_view("file://").size()));
+            has = util::IsRegularFile(url.substr(std::string_view("file://").size()));
         }
         if (has) add(n);
     };

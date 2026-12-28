@@ -1,6 +1,9 @@
 #include "patch/patch.hpp"
 #include "cxx/fields.hpp"
 #include "files/paths.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -10,10 +13,8 @@
 #include <format>
 #include <system_error>
 
-#include <gopp/errors.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
-#include <gopp/syscall.hpp>
 
 namespace jolt::patch {
 
@@ -39,11 +40,6 @@ const std::vector<FieldDecl> fields = {
 std::string_view header(std::string_view l) {
     if (l.ends_with('\r')) l.remove_suffix(1);
     return l;
-}
-
-std::string_view trimRight(std::string_view s) {
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-    return s;
 }
 
 // A name git wrote in C quotes, as "a/caf\303\251.c": its text and the rest
@@ -100,7 +96,7 @@ std::optional<std::string> headerName(std::string_view rest, bool* epoch) {
         stamp = q->second;
     } else {
         auto tab = rest.find('\t');
-        name = std::string(trimRight(rest.substr(0, tab)));
+        name = std::string(util::TrimRightBlanks(rest.substr(0, tab)));
         stamp = tab == std::string_view::npos ? std::string_view() : rest.substr(tab);
     }
     while (!stamp.empty() && (stamp.front() == '\t' || stamp.front() == ' ')) stamp.remove_prefix(1);
@@ -299,12 +295,12 @@ private:
     }
 
     std::optional<ParseError> mode(std::string_view s, std::size_t line, std::optional<bool>& executable) {
-        auto m = number(trimRight(s), 8);
-        if (!m) return ParseError{line, std::format("\"{}\" isn't a file mode", trimRight(s))};
+        auto m = number(util::TrimRightBlanks(s), 8);
+        if (!m) return ParseError{line, std::format("\"{}\" isn't a file mode", util::TrimRightBlanks(s))};
         int type = static_cast<int>(*m & 0170000);
         if (type == 0120000) return ParseError{line, "a change to a symbolic link can't be applied"};
         if (type == 0160000) return ParseError{line, "a change to a submodule can't be applied"};
-        if (type != 0100000) return ParseError{line, std::format("the mode {} isn't a file's", trimRight(s))};
+        if (type != 0100000) return ParseError{line, std::format("the mode {} isn't a file's", util::TrimRightBlanks(s))};
         executable = (*m & 0111) != 0;
         return std::nullopt;
     }
@@ -411,19 +407,6 @@ std::string join(const std::vector<FileLine>& lines) {
     return out;
 }
 
-// An error's text as std::error_code's message gives it for a system
-// call's errno ("Permission denied"), or as the error gives it.
-std::string errorText(const gopp::error& err) {
-    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
-    return err.Error().str();
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
-}
-
 bool writeFile(const std::string& p, const std::string& text) { return !gos::WriteFile(p, text, 0666); }
 
 // Whether something is at p, not following a symbolic link there.
@@ -502,7 +485,7 @@ std::variant<std::string, std::string> place(const std::string& tree, const std:
         if (!serr && (fi->Mode() & gos::ModeSymlink)) {
             if (++links > 40) return fail(std::format("\"{}\" leads through too many symbolic links", rel));
             auto [target, rerr] = filepath::Readlink(here);
-            if (rerr) return fail(std::format("the symbolic link \"{}\" can't be read: {}", shown(cur, p), errorText(rerr)));
+            if (rerr) return fail(std::format("the symbolic link \"{}\" can't be read: {}", shown(cur, p), util::ErrnoText(rerr)));
             std::string t = target.str();
             if (filepath::IsAbs(t) || t.starts_with('/') || t.starts_with('\\')) {
                 return fail(std::format("\"{}\" leads through the symbolic link \"{}\" outside the tree", rel, shown(cur, p)));
@@ -681,7 +664,7 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
         auto [st, serr] = gos::Lstat(src);
         if (!serr && (st->Mode() & gos::ModeSymlink)) return at(f.line, std::format("{} is a symbolic link, which a patch can't change", file));
         if (serr || !st->Mode().IsRegular()) return at(f.line, std::format("{} isn't a file", file));
-        auto content = readFile(src);
+        auto content = util::ReadFile(src);
         if (!content) return at(f.line, std::format("{} can't be read", file));
         const bool exec = isExecutable(src);
         auto r = patched(file, *content);
@@ -689,7 +672,7 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
 
         if (f.deleted) {
             if (!std::get<0>(r).empty() && !f.hunks.empty()) return at(f.line, std::format("{} keeps lines that the patch doesn't remove, so it isn't deleted", file));
-            if (auto err = gos::Remove(src)) return at(f.line, std::format("{} can't be deleted: {}", file, errorText(err)));
+            if (auto err = gos::Remove(src)) return at(f.line, std::format("{} can't be deleted: {}", file, util::ErrnoText(err)));
             removeEmptyParents(tree, src);
             continue;
         }
@@ -704,7 +687,7 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
         if ((!f.hunks.empty() || f.renamed) && !writeFile(dest, std::get<0>(r))) return at(f.line, std::format("{} can't be written", f.renamed ? newRel : file));
         setExecutable(dest, f.executable.value_or(exec));
         if (f.renamed) {
-            if (auto err = gos::Remove(src)) return at(f.line, std::format("{} can't be removed: {}", file, errorText(err)));
+            if (auto err = gos::Remove(src)) return at(f.line, std::format("{} can't be removed: {}", file, util::ErrnoText(err)));
             removeEmptyParents(tree, src);
         }
     }

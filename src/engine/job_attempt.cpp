@@ -2,9 +2,9 @@
 
 #include "engine/client_work.hpp"
 #include "engine/machine.hpp"
+#include "util/text.hpp"
 
 #include <format>
-#include <random>
 
 namespace jolt::engine {
 
@@ -12,11 +12,6 @@ std::string Slash(const std::string& a, const std::string& b) {
     if (!b.empty() && (b.front() == '/' || jolt::paths::IsAbs(b))) return b;
     if (a.empty()) return b;
     return a.back() == '/' ? a + b : a + "/" + b;
-}
-
-std::string RandomSuffix() {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    return std::format("{:016x}", rng());
 }
 
 std::string JobLine(const char* state, const std::string& name, const std::string& took, const std::string& output) {
@@ -54,7 +49,7 @@ void JobAttempt::Begin() {
 
 bool JobAttempt::Stage(const std::string& fp, std::initializer_list<const char*> dirs) {
     fp_ = fp;
-    dir_ = Slash(Slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), RandomSuffix()));
+    dir_ = Slash(Slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), util::RandomSuffix()));
     auto made = cache_.NewStage(dir_, dirs);
     if (auto* e = std::get_if<std::string>(&made)) {
         res_.error = std::format("{}: can't stage the job: {}", dir_, *e);

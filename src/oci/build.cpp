@@ -6,6 +6,9 @@
 #include "dsl/eval.hpp"
 #include "oci/layout.hpp"
 #include "oci/run.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/compress/gzip.hpp>
@@ -25,7 +28,6 @@
 #include <format>
 #include <functional>
 #include <sstream>
-#include <system_error>
 
 namespace jolt::oci {
 
@@ -54,16 +56,6 @@ const std::vector<FieldDecl> buildFields = {
     field("squash", ValueType::Of(ValueType::Kind::boolean)),
     field("platforms", ValueType::ListOf(str())),
 };
-
-std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return s;
-}
-
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
 
 std::string trim(const std::string& s) {
     std::size_t a = s.find_first_not_of(" \t\r\n");
@@ -327,7 +319,7 @@ std::variant<Copy, std::string> parseCopy(const std::string& keyword, const std:
             return std::nullopt;
         };
         if (name == "from" && keyword == "COPY") {
-            c.from = lower(value);
+            c.from = util::Lower(value);
         } else if (name == "chown") {
             auto colon = value.find(':');
             if (value.empty() || value.substr(0, colon).empty() || (colon != std::string::npos && value.substr(colon + 1).empty())) {
@@ -532,7 +524,7 @@ std::variant<std::vector<Instruction>, DockerfileError> parse(const std::string&
         std::string d = trim(t.substr(1));
         auto eq = d.find('=');
         if (eq == std::string::npos) break;
-        std::string name = lower(trim(d.substr(0, eq))), value = trim(d.substr(eq + 1));
+        std::string name = util::Lower(trim(d.substr(0, eq))), value = trim(d.substr(eq + 1));
         if (name.empty() || !std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; })) break;
         if (name == "escape") {
             if (value != "\\" && value != "`") {
@@ -595,7 +587,7 @@ std::variant<std::vector<Instruction>, DockerfileError> parse(const std::string&
             cur = Instruction{};
             cur.line = static_cast<int>(k) + 1;
             std::size_t sp = t.find_first_of(" \t");
-            cur.keyword = upper(t.substr(0, sp));
+            cur.keyword = util::Upper(t.substr(0, sp));
             cur.args = sp == std::string::npos ? std::string() : trim(t.substr(sp));
         } else {
             cur.args += " " + t;
@@ -615,7 +607,7 @@ std::variant<std::vector<Instruction>, DockerfileError> parse(const std::string&
 // The stage a --from or FROM names: by name, or by its index.
 std::optional<std::size_t> stageNamed(const std::vector<Stage>& stages, std::size_t before, const std::string& name) {
     for (std::size_t k = 0; k < before; ++k) {
-        if (!stages[k].name.empty() && stages[k].name == lower(name)) return k;
+        if (!stages[k].name.empty() && stages[k].name == util::Lower(name)) return k;
     }
     if (auto i = number(name); i && static_cast<std::size_t>(*i) < before) return static_cast<std::size_t>(*i);
     return std::nullopt;
@@ -732,7 +724,7 @@ std::variant<json::Value, std::string> healthcheck(const std::string& args) {
         }
     }
     std::size_t sp = rest.find_first_of(" \t");
-    std::string kind = upper(rest.substr(0, sp));
+    std::string kind = util::Upper(rest.substr(0, sp));
     std::string cmd = sp == std::string::npos ? std::string() : trim(rest.substr(sp));
     json::Value::array test;
     if (kind == "NONE") {
@@ -767,7 +759,7 @@ Instruction triggerInstruction(const std::string& text, int line) {
     i.trigger = true;
     std::string t = trim(text);
     std::size_t sp = t.find_first_of(" \t");
-    i.keyword = upper(t.substr(0, sp));
+    i.keyword = util::Upper(t.substr(0, sp));
     i.args = sp == std::string::npos ? std::string() : trim(t.substr(sp));
     return i;
 }
@@ -848,7 +840,7 @@ std::variant<RunMount, std::string> parseMount(const std::string& value) {
         k = comma + 1;
         if (part.empty()) continue;
         auto eq = part.find('=');
-        std::string key = lower(trim(part.substr(0, eq)));
+        std::string key = util::Lower(trim(part.substr(0, eq)));
         std::optional<std::string> v;
         if (eq != std::string::npos) {
             std::string x = trim(part.substr(eq + 1));
@@ -1098,8 +1090,8 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
             std::vector<std::string> ws;
             std::istringstream ss(a);
             for (std::string w; ss >> w;) ws.push_back(w);
-            if (ws.size() == 3 && lower(ws[1]) == "as") {
-                s.name = lower(ws[2]);
+            if (ws.size() == 3 && util::Lower(ws[1]) == "as") {
+                s.name = util::Lower(ws[2]);
             } else if (ws.size() != 1) {
                 return DockerfileError{ins.line, "FROM takes an image, and optionally AS and a stage name"};
             }
@@ -1192,7 +1184,7 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
         std::string from = expand(s.from, globals);
         auto& deps = plan.stage_deps[k];
         if (auto st = stageNamed(plan.stages, k, from)) deps.push_back(*st);
-        if (lower(from) != "scratch" && !stageNamed(plan.stages, k, from)) {
+        if (util::Lower(from) != "scratch" && !stageNamed(plan.stages, k, from)) {
             if (!images.contains(from)) {
                 return DockerfileError{s.line, std::format("FROM {}: no dependency provides the image \"{}\", and the task doesn't pull it with "
                                                            "rule.oci.pull on an earlier use line; require a task that pulls or builds it, or "
@@ -1268,7 +1260,7 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
             }
             if (ins.keyword == "ONBUILD") {
                 std::string t = trim(ins.args);
-                std::string kw = upper(t.substr(0, t.find_first_of(" \t")));
+                std::string kw = util::Upper(t.substr(0, t.find_first_of(" \t")));
                 if (kw.empty()) return DockerfileError{ins.line, "ONBUILD needs an instruction"};
                 if (kw == "FROM" || kw == "MAINTAINER" || kw == "ONBUILD") {
                     return DockerfileError{ins.line, std::format("ONBUILD {} isn't allowed: a trigger is any instruction but FROM, MAINTAINER and ONBUILD", kw)};
@@ -1465,13 +1457,6 @@ struct State {
     std::size_t tree_layers = 0;
 };
 
-// An error's text as std::error_code's message gives it for a system
-// call's errno ("No such file or directory"), or as the error gives it.
-std::string errorText(const gopp::error& err) {
-    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
-    return err.Error().str();
-}
-
 // The size of a regular file, or why there is none, as
 // std::filesystem::file_size.
 std::pair<std::int64_t, gopp::error> fileSize(const std::string& p) {
@@ -1508,30 +1493,6 @@ gos::FileMode modeOf(std::int64_t m) {
     if (m & 02000) mode |= gos::ModeSetgid;
     if (m & 01000) mode |= gos::ModeSticky;
     return mode;
-}
-
-// A copy of the regular file from at to, which doesn't exist, with from's
-// mode, as std::filesystem::copy_file makes it.
-gopp::error copyFile(const std::string& from, const std::string& to) {
-    auto [in, oerr] = gos::Open(from);
-    if (oerr) return oerr;
-    auto [fi, serr] = in->Stat();
-    if (serr) {
-        in->Close();
-        return serr;
-    }
-    gos::FileMode mode = fi->Mode() & (gos::ModePerm | gos::ModeSetuid | gos::ModeSetgid | gos::ModeSticky);
-    auto [out, cerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_EXCL_, mode);
-    if (cerr) {
-        in->Close();
-        return cerr;
-    }
-    auto [n, err] = gopp::io::Copy(*out, *in);
-    (void)n;
-    in->Close();
-    if (!err) err = out->Chmod(mode);
-    if (auto clerr = out->Close(); !err) err = clerr;
-    return err;
 }
 
 std::string sha256File(const std::string& p) {
@@ -1573,7 +1534,7 @@ std::variant<Layer, std::string> writeLayer(const std::map<std::string, Entry>& 
         } else {
             h.Typeflag = tar::TypeReg;
             auto [size, serr] = fileSize(e.file);
-            if (serr) return std::format("{}: {}", e.file, errorText(serr));
+            if (serr) return std::format("{}: {}", e.file, util::ErrnoText(serr));
             h.Size = size;
         }
         if (auto we = tw->WriteHeader(h)) return std::format("can't write {} in a layer: {}", path, we.Error().str());
@@ -1817,7 +1778,7 @@ std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir
             if (auto [fi, err] = gos::Lstat(from); !err && (fi->Mode() & gos::ModeSymlink)) {
                 if (auto [linked, rerr] = filepath::Readlink(from); !rerr) (void)gos::Symlink(linked, to);
             } else if (!err && fi->Mode().IsRegular()) {
-                if (owners < 0 || gos::Link(from, to)) (void)copyFile(from, to);
+                if (owners < 0 || gos::Link(from, to)) (void)util::CopyFile(from, to, false);
             }
             return std::nullopt;
         }
@@ -2048,7 +2009,7 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
             (void)gos::MkdirAll(tmp, 0777);
             const std::string file = filepath::Join(tmp, std::format("heredoc-{}", si)).str();
             std::string text = h->second.expand && more.vars ? expand(h->second.body, *more.vars) : h->second.body;
-            if (auto err = gos::WriteFile(file, text, 0644)) return std::format("can't write {}: {}", file, errorText(err));
+            if (auto err = gos::WriteFile(file, text, 0644)) return std::format("can't write {}: {}", file, util::ErrnoText(err));
             Entry e = owned(Entry{'f', c.chmod.value_or(0644), 0, 0, file, {}});
             put(destDir ? (dest.empty() ? h->second.name : dest + "/" + h->second.name) : dest, e);
             continue;
@@ -2181,7 +2142,7 @@ std::variant<Layer, std::string> squashLayers(const std::vector<Layer>& layers, 
         h.Mode = 0644;
         return Rec{h, {}};
     };
-    if (auto err = gos::MkdirAll(tmp, 0777)) return std::format("can't create {}: {}", tmp, errorText(err));
+    if (auto err = gos::MkdirAll(tmp, 0777)) return std::format("can't create {}: {}", tmp, util::ErrnoText(err));
     int count = 0;
     for (const auto& l : layers) {
         auto r = readTar(l.file, [&](const tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
@@ -2240,7 +2201,7 @@ std::variant<Layer, std::string> squashLayers(const std::vector<Layer>& layers, 
         std::erase_if(h.PAXRecords, [](const auto& kv) { return !kv.first.str().starts_with("SCHILY.xattr."); });
         if (!rec.data.empty()) {
             auto [size, serr] = fileSize(rec.data);
-            if (serr) return std::format("{}: {}", rec.data, errorText(serr));
+            if (serr) return std::format("{}: {}", rec.data, util::ErrnoText(serr));
             h.Size = size;
         }
         if (auto we = tw->WriteHeader(h)) return std::format("can't write {} in a layer: {}", name, we.Error().str());
@@ -2456,7 +2417,7 @@ std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, 
                     if (eq != std::string::npos) s.vars[kv.substr(0, eq)] = kv.substr(eq + 1);
                 }
             }
-        } else if (lower(from) != "scratch") {
+        } else if (util::Lower(from) != "scratch") {
             auto base = in.bases.find(from);
             if (base == in.bases.end()) return DockerfileError{stage.line, std::format("FROM {}: no dependency provides the image \"{}\"", from, from)};
             auto b = baseState(base->second, filepath::Join(in.tmp, std::format("base-{}", k)).str(), stage.platform);
@@ -2910,10 +2871,10 @@ std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const
     RootFs r = std::get<RootFs>(std::move(parsed));
     r.digest = im.digest;
     r.rootfs = filepath::Join(dir, "rootfs").str();
-    if (auto err = gos::MkdirAll(r.rootfs, 0777)) return std::format("can't create {}: {}", r.rootfs, errorText(err));
+    if (auto err = gos::MkdirAll(r.rootfs, 0777)) return std::format("can't create {}: {}", r.rootfs, util::ErrnoText(err));
     // The image's digest, when it came from an index (DOCKER-006).
     if (!im.index.empty()) {
-        if (auto err = gos::WriteFile(filepath::Join(dir, "image-digest"), im.digest, 0666)) return std::format("can't write {}: {}", dir, errorText(err));
+        if (auto err = gos::WriteFile(filepath::Join(dir, "image-digest"), im.digest, 0666)) return std::format("can't write {}: {}", dir, util::ErrnoText(err));
     }
     for (std::size_t k = 1; k < im.parts.size(); ++k) {
         Layer l;
@@ -2921,12 +2882,12 @@ std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const
         l.file = filepath::Join(im.blobs, HexPart(l.digest)).str();
         if (auto e = applyLayer(l, r.rootfs, true)) return std::format("{}: {}", archive, *e);
     }
-    if (auto err = gos::WriteFile(filepath::Join(dir, "config.json"), configBytes, 0666)) return std::format("can't write {}: {}", dir, errorText(err));
+    if (auto err = gos::WriteFile(filepath::Join(dir, "config.json"), configBytes, 0666)) return std::format("can't write {}: {}", dir, util::ErrnoText(err));
     return r;
 }
 
 std::optional<std::string> UnpackOwned(const std::vector<std::string>& layers, const std::string& dir, int owners) {
-    if (auto err = gos::MkdirAll(dir, 0755)) return std::format("can't create {}: {}", dir, errorText(err));
+    if (auto err = gos::MkdirAll(dir, 0755)) return std::format("can't create {}: {}", dir, util::ErrnoText(err));
     // The root is root's, as an image's root directory is.
     if (owners >= 0) (void)gos::Lchown(dir, owners, owners);
     for (const auto& file : layers) {

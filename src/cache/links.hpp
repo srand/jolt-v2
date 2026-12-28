@@ -12,6 +12,8 @@
 
 #include "cache/local.hpp"
 
+#include <gopp/errors.hpp>
+
 #include <functional>
 #include <optional>
 #include <string>
@@ -75,5 +77,9 @@ std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, 
 // for an empty directory one digest for all, so that its path alone counts
 // (CACHE-005).
 ident::Digest ContentDigest(const FileEntry& e);
+
+// Copies a file's content, and its mode whatever the umask, in place of a
+// file at to. Until its content is there, only its owner can write it.
+gopp::error CopyFile(const std::string& from, const std::string& to);
 
 }  // namespace jolt::cache

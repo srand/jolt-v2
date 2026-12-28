@@ -4,6 +4,7 @@
 #include "cxx/googletest.hpp"
 #include "engine/terminal.hpp"
 #include "sec/client.hpp"
+#include "util/files.hpp"
 
 #include <gopp/crypto/rand.hpp>
 #include <gopp/crypto/tls.hpp>
@@ -24,17 +25,6 @@ namespace jolt::engine {
 namespace os = gopp::os;
 
 namespace {
-
-std::string readFile(const std::string& path) {
-    auto [data, err] = os::ReadFile(path);
-    if (err) return {};
-    return std::string(gopp::asStringView(data));
-}
-
-bool isDir(const std::string& path) {
-    auto [fi, err] = os::Stat(path);
-    return !err && fi->IsDir();
-}
 
 std::string pct(std::int64_t covered, std::int64_t total) {
     if (total <= 0) return "–";
@@ -166,7 +156,7 @@ std::vector<FailedTests> FailedTestsOf(const std::vector<PlacedArtifact>& placed
     for (const auto& p : placed) {
         if (p.artifact != "report" && p.artifact != "junit") continue;
         for (const auto& path : p.paths) {
-            if (path.ends_with(".xml")) addReport(p.instance, readFile(path));
+            if (path.ends_with(".xml")) addReport(p.instance, util::ReadFile(path).value_or(""));
         }
     }
     for (const auto& f : failed) addReport(f.instance, f.xml);
@@ -225,8 +215,8 @@ std::vector<CoverageTotals> CoverageTotalsOf(const std::vector<PlacedArtifact>& 
         for (const auto& path : p.paths) {
             std::string dir = path;
             while (dir.ends_with('/')) dir.pop_back();
-            if (!dir.ends_with("/html") || !isDir(dir)) continue;
-            if (auto t = CoverageTotalsOfIndex(readFile(dir + "/index.html"))) {
+            if (!dir.ends_with("/html") || !util::IsDirectory(dir)) continue;
+            if (auto t = CoverageTotalsOfIndex(util::ReadFile(dir + "/index.html").value_or(""))) {
                 t->instance = p.instance;
                 out.push_back(*t);
             }
@@ -428,7 +418,7 @@ SendResult SendReport(const EmailPlan& plan, const std::string& message, const S
     // client.conf's ca.
     std::string caPem;
     if (plan.ca) {
-        caPem = readFile(*plan.ca);
+        caPem = util::ReadFile(*plan.ca).value_or("");
         if (caPem.empty()) {
             r.error = std::format("can't read the ca {}", *plan.ca);
             return r;

@@ -22,8 +22,6 @@ namespace jolt::engine {
 // absolute (on Windows also C:/...), otherwise b after a and a separator,
 // without cleaning.
 std::string Slash(const std::string& a, const std::string& b);
-// 16 hexadecimal digits, for a name that no other job uses.
-std::string RandomSuffix();
 // ENGINE-006: the job's line, then its output if there is any.
 std::string JobLine(const char* state, const std::string& name, const std::string& took, const std::string& output = {});
 

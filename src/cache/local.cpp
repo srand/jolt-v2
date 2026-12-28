@@ -7,6 +7,8 @@
 #include "files/sys.hpp"
 #if defined(__linux__)
 #include "sandbox/sandbox.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 #endif
 
 #include <gopp/errors.hpp>
@@ -28,7 +30,6 @@
 #include <functional>
 #include <limits>
 #include <map>
-#include <random>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -112,18 +113,7 @@ constexpr const char* manifestName = "manifest";
 constexpr const char* outputName = "output";
 constexpr const char* usedName = "used";
 
-std::string randomSuffix() {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    return std::format("{:016x}", rng());
-}
-
 bool processAlive(long pid) { return files::ProcessAlive(pid); }
-
-std::optional<std::string> readAll(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(asStringView(data));
-}
 
 // Copies the file from to to, replacing it, with from's permissions, as
 // std::filesystem::copy_file with overwrite_existing did, less those of
@@ -178,7 +168,7 @@ constexpr const char* checkedName = "checked";
 // The records of an artifact's files: "<ino> <size> <mtime> <ctime> <path>".
 std::map<std::string, Stamp> readStamps(const std::string& file) {
     std::map<std::string, Stamp> out;
-    std::istringstream in(readAll(file).value_or(""));
+    std::istringstream in(util::ReadFile(file).value_or(""));
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream ls(line);
@@ -198,7 +188,7 @@ std::map<std::string, Stamp> readStamps(const std::string& file) {
 std::int64_t writeStamps(const std::string& file, const std::map<std::string, Stamp>& stamps) {
     std::string text;
     for (const auto& [path, s] : stamps) text += std::format("{} {} {} {} {}\n", s.ino, s.size, s.mtime, s.ctime, path);
-    std::string tmp = file + "." + std::to_string(os::Getpid()) + "." + randomSuffix();
+    std::string tmp = file + "." + std::to_string(os::Getpid()) + "." + util::RandomSuffix();
     if (os::WriteFile(tmp, text, 0666)) {
         (void)os::Remove(tmp);
         return 0;
@@ -342,12 +332,6 @@ std::string LocalCache::artifactDir(const std::string& fp) const { return filepa
 
 namespace {
 
-// Whether p is a regular file, following links.
-bool isRegularFile(const std::string& p) {
-    auto [fi, err] = os::Stat(p);
-    return !err && fi->Mode().IsRegular();
-}
-
 }  // namespace
 
 namespace {
@@ -367,17 +351,17 @@ void LocalCache::touch(const std::string& fp) { markUsed(artifactDir(fp)); }
 
 bool LocalCache::Has(const std::string& fp) {
     if (!validFingerprint(fp)) return false;
-    if (!isRegularFile(join(artifactDir(fp), manifestName))) return false;
+    if (!util::IsRegularFile(join(artifactDir(fp), manifestName))) return false;
     touch(fp);
     return true;
 }
 
-bool LocalCache::Contains(const std::string& fp) const { return validFingerprint(fp) && isRegularFile(join(artifactDir(fp), manifestName)); }
+bool LocalCache::Contains(const std::string& fp) const { return validFingerprint(fp) && util::IsRegularFile(join(artifactDir(fp), manifestName)); }
 
 std::optional<std::string> LocalCache::Store(const std::string& fp, const std::string& src, const std::vector<std::string>& files,
                                              const std::string& output, const std::map<std::string, std::string>& links) {
     if (!validFingerprint(fp)) return std::format("not a fingerprint: {}", fp);
-    if (isRegularFile(join(artifactDir(fp), manifestName))) {
+    if (util::IsRegularFile(join(artifactDir(fp), manifestName))) {
         touch(fp);
         return std::nullopt;  // already there; never replaced (CACHE-INV-003)
     }
@@ -442,7 +426,7 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
         }
     }
 
-    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-{}", os::Getpid(), randomSuffix())).str();
+    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-{}", os::Getpid(), util::RandomSuffix())).str();
     auto cleanup = [&] { (void)os::RemoveAll(tmp); };
     if (auto err = os::MkdirAll(join(tmp, "files"), 0777)) return std::format("{}: can't store in the local cache: {}", dir_, message(err));
     std::string manifest;
@@ -533,7 +517,7 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp, bool
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     Artifact a;
     a.files = *std::get<std::shared_ptr<const Manifest>>(r);
-    a.output = readAll(join(artifactDir(fp), outputName)).value_or("");
+    a.output = util::ReadFile(join(artifactDir(fp), outputName)).value_or("");
     if (use) touch(fp);
     return a;
 }
@@ -541,7 +525,7 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp, bool
 std::variant<std::shared_ptr<const LocalCache::Manifest>, std::string> LocalCache::manifest(const std::string& fp) {
     // A manifest never changes once stored (CACHE-INV-003): parsed once
     // per process, while the artifact is there.
-    if (!isRegularFile(join(artifactDir(fp), manifestName))) return std::format("{}: not in the local cache", fp);
+    if (!util::IsRegularFile(join(artifactDir(fp), manifestName))) return std::format("{}: not in the local cache", fp);
     {
         std::lock_guard lock(memMu_);
         if (auto it = manifests_.find(fp); it != manifests_.end()) return it->second;
@@ -576,7 +560,7 @@ void LocalCache::remember(const std::string& fp) {
 }
 
 std::variant<std::vector<FileEntry>, std::string> LocalCache::parseManifest(const std::string& fp) {
-    auto m = readAll(join(artifactDir(fp), manifestName));
+    auto m = util::ReadFile(join(artifactDir(fp), manifestName));
     if (!m) return std::format("{}: not in the local cache", fp);
     Artifact a;
     std::istringstream in(*m);
@@ -1214,7 +1198,7 @@ std::int64_t updateRecords(const std::string& file, const std::function<bool(std
     // to another thread meanwhile.
     auto [lock, lerr] = os::OpenFile(file + ".lock", os::O_RDWR_ | os::O_CREATE_, 0600);
     if (!lerr) (void)files::Flock(*lock, files::LOCK_EX);
-    auto was = readAll(file);
+    auto was = util::ReadFile(file);
     std::vector<LocalCache::IncludeRecord> records = parseRecords(was.value_or(""));
     std::int64_t delta = 0;
     if (!f(records) && was) {
@@ -1378,11 +1362,6 @@ struct RootUse {
     }
 };
 
-bool isDirectory(const std::string& p) {
-    auto [fi, err] = os::Stat(p);
-    return !err && fi->IsDir();
-}
-
 // Marks a root directory as used now, as touch marks an artifact.
 void touchRoot(const std::string& at) { markUsed(at); }
 
@@ -1402,7 +1381,7 @@ std::optional<std::string> LocalCache::PlaceRoot(const std::string& name, const 
     lock.Add(bytes);
     if (os::Rename(from, at)) {
         lock.Add(-bytes);  // another job placed it first: that one is kept
-        if (!isDirectory(at)) return std::format("can't place the root {}", at);
+        if (!util::IsDirectory(at)) return std::format("can't place the root {}", at);
     }
     return std::nullopt;
 }
@@ -1436,7 +1415,7 @@ std::optional<std::uint64_t> LocalCache::removeRoot(const std::string& name) {
     // Out of its path while locked, so that a job that waits for it finds
     // it gone and unpacks it again; then removed, beside the cache's partial
     // data, which Open removes if this process dies meanwhile.
-    const std::string gone = filepath::Join(dir_, "tmp", std::format("{}-root-{}", os::Getpid(), randomSuffix())).str();
+    const std::string gone = filepath::Join(dir_, "tmp", std::format("{}-root-{}", os::Getpid(), util::RandomSuffix())).str();
     if (os::Rename(at, gone)) return 0;
     (void)os::RemoveAll(gone);
     return size;
@@ -1512,7 +1491,7 @@ std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std
     if (auto err = os::MkdirAll(filepath::Dir(path).str(), 0777)) return message(err);
     auto held = holdStage(path);
     if (!held) return std::format("can't lock {}{}", path, StageLockSuffix);
-    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-stage-{}", os::Getpid(), randomSuffix())).str();
+    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-stage-{}", os::Getpid(), util::RandomSuffix())).str();
     gopp::error err = os::MkdirAll(tmp, 0777);
     for (const char* sub : dirs) {
         if (err) break;
@@ -1565,7 +1544,7 @@ std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std
     // Made and locked as the cache's partial data, which Open leaves while
     // this process runs, then moved into place held: no process can find
     // it at path before it is held, and take it for a leftover.
-    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-stage-{}", os::Getpid(), randomSuffix())).str();
+    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-stage-{}", os::Getpid(), util::RandomSuffix())).str();
     if (auto err = os::MkdirAll(tmp, 0777)) return message(err);
     auto [d, oerr] = os::Open(tmp);
     if (oerr) {
@@ -1648,7 +1627,7 @@ std::uint64_t LocalCache::removeArtifact(const std::string& fp) {
     // is held, so that no walk counts it in between; then removed, beside
     // the cache's partial data, which Open removes if this process dies
     // meanwhile.
-    const std::string gone = filepath::Join(dir_, "tmp", std::format("{}-gone-{}", os::Getpid(), randomSuffix())).str();
+    const std::string gone = filepath::Join(dir_, "tmp", std::format("{}-gone-{}", os::Getpid(), util::RandomSuffix())).str();
     std::uint64_t size = 0;
     {
         SizeLock lock(*this);
@@ -1656,7 +1635,7 @@ std::uint64_t LocalCache::removeArtifact(const std::string& fp) {
         if (os::Rename(artifactDir(fp), gone)) {
             // Not there; or not movable: removed where it is.
             (void)os::RemoveAll(artifactDir(fp));
-            if (isDirectory(artifactDir(fp))) return 0;
+            if (util::IsDirectory(artifactDir(fp))) return 0;
         }
         lock.Add(-static_cast<std::int64_t>(size));
     }

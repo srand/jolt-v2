@@ -6,6 +6,7 @@
 #include "cache/links.hpp"
 #include "files/sys.hpp"
 #include "ident/nix.hpp"
+#include "util/files.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
@@ -142,12 +143,6 @@ int createFile(const std::string& p, std::string_view content, gopp::uint32 perm
 int openRead(const std::string& p) {
     auto [fd, err] = syscall::Open(p, syscall::O_RDONLY_ | syscall::O_CLOEXEC_, 0);
     return err ? -1 : fd;
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
 }
 
 // A parser of the store's own text formats.
@@ -557,7 +552,7 @@ Status SharedStore::load() {
         }
         Scanned s{kind, static_cast<std::uint64_t>(st->Size()), mtimeOf(*st), {}};
         if (kind == ObjectKind::tree) {
-            auto content = readFile(path);
+            auto content = util::ReadFile(path);
             auto t = content ? dist::Tree::Decode(*content) : std::nullopt;
             if (!t) {
                 (void)os::Remove(path);
@@ -611,7 +606,7 @@ Status SharedStore::load() {
     // is removed.
     for (const auto& [path, name] : below("artifacts")) {
         auto fp = parseHex<32>(name);
-        auto content = fp ? readFile(path) : std::nullopt;
+        auto content = fp ? util::ReadFile(path) : std::nullopt;
         auto m = content ? decodeManifest(*fp, *content) : std::nullopt;
         auto [st, serr] = m ? os::Stat(path) : std::pair<gopp::ptr<os::FileInfo>, gopp::error>{};
         bool ok = m && !serr;
@@ -649,7 +644,7 @@ Status SharedStore::load() {
     // object is gone, is removed.
     for (const auto& [path, name] : below("nix")) {
         auto key = parseHex<32>(name);
-        auto content = key ? readFile(path) : std::nullopt;
+        auto content = key ? util::ReadFile(path) : std::nullopt;
         auto r = content ? decodeNixPath(*content) : std::nullopt;
         auto [st, serr] = r && nixKey(r->name) == *key ? os::Stat(path) : std::pair<gopp::ptr<os::FileInfo>, gopp::error>{};
         bool ok = r && nixKey(r->name) == *key && !serr;
@@ -676,7 +671,7 @@ Status SharedStore::load() {
     }
     for (const auto& path : logs) {
         auto b = parseHex<16>(filepath::Base(path).view());
-        auto content = b ? readFile(path) : std::nullopt;
+        auto content = b ? util::ReadFile(path) : std::nullopt;
         (void)os::Remove(path);
         if (!content) continue;
         std::map<Digest, Time> holds, prot;
@@ -1227,7 +1222,7 @@ Result<SharedArtifact> SharedStore::GetArtifact(const Digest& fingerprint) {
     std::lock_guard lock(mu_);
     auto it = artifacts_.find(fingerprint);
     if (it == artifacts_.end()) return notFound(std::format("the shared cache doesn't hold the artifact {}", ident::Hex(fingerprint)));
-    auto content = readFile(artifactPath(fingerprint));
+    auto content = util::ReadFile(artifactPath(fingerprint));
     auto m = content ? decodeManifest(fingerprint, *content) : std::nullopt;
     if (!m || m->root != it->second.root) {
         // Damaged on the server's disk: removed, and answered as not held.
@@ -1394,7 +1389,7 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
 
 std::optional<std::vector<SharedIncludeRecord>> SharedStore::readIncludes(const Digest& base) {
     if (!includes_.contains(base)) return std::nullopt;
-    auto content = readFile(includePath(base));
+    auto content = util::ReadFile(includePath(base));
     auto records = content ? decodeIncludes(*content) : std::nullopt;
     if (!records) {
         removeIncludes(base);  // damaged on the server's disk: dropped
@@ -1466,7 +1461,7 @@ Result<std::vector<NixPathRecord>> SharedStore::GetNixPaths(const std::vector<st
         Digest key = nixKey(name);
         auto it = nix_.find(key);
         if (it == nix_.end() || out.contains(name)) continue;
-        auto content = readFile(nixPath(key));
+        auto content = util::ReadFile(nixPath(key));
         auto r = content ? decodeNixPath(*content) : std::nullopt;
         if (!r || r->name != name || !objects_.contains(r->nar_object)) {
             removeNixPath(key, nullptr);  // damaged on the server's disk: answered as not held

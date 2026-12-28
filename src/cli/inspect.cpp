@@ -3,6 +3,7 @@
 #include "engine/client_config.hpp"
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
+#include "util/text.hpp"
 
 #include <gopp/fmt.hpp>
 
@@ -296,23 +297,6 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
 
 // ---- JSON (contracts/inspect.schema.json)
 
-std::string quote(std::string_view s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"': o += "\\\""; break;
-        case '\\': o += "\\\\"; break;
-        case '\n': o += "\\n"; break;
-        case '\r': o += "\\r"; break;
-        case '\t': o += "\\t"; break;
-        default:
-            if (c < 0x20) o += std::format("\\u{:04x}", c);
-            else o += static_cast<char>(c);
-        }
-    }
-    return o + "\"";
-}
-
 std::string json(const dsl::Value& v) {
     switch (v.kind) {
     case dsl::Value::Kind::boolean: return v.b ? "true" : "false";
@@ -321,7 +305,7 @@ std::string json(const dsl::Value& v) {
     case dsl::Value::Kind::duration: return std::to_string(v.i);
     case dsl::Value::Kind::none: return "null";  // DSL-033
     case dsl::Value::Kind::path:
-        return v.producer.empty() ? "{\"path\":" + quote(v.text) + "}" : "{\"path\":" + quote(v.text) + ",\"producer\":" + quote(v.producer) + "}";
+        return v.producer.empty() ? "{\"path\":" + util::JsonQuote(v.text) + "}" : "{\"path\":" + util::JsonQuote(v.text) + ",\"producer\":" + util::JsonQuote(v.producer) + "}";
     case dsl::Value::Kind::list: {
         std::string s = "[";
         for (std::size_t k = 0; k < v.items.size(); ++k) s += (k ? "," : "") + json(v.items[k]);
@@ -329,10 +313,10 @@ std::string json(const dsl::Value& v) {
     }
     case dsl::Value::Kind::map: {
         std::string s = "{";
-        for (std::size_t k = 0; k < v.entries.size(); ++k) s += (k ? "," : "") + quote(v.entries[k].first) + ":" + json(v.entries[k].second);
+        for (std::size_t k = 0; k < v.entries.size(); ++k) s += (k ? "," : "") + util::JsonQuote(v.entries[k].first) + ":" + json(v.entries[k].second);
         return s + "}";
     }
-    default: return quote(text(v));
+    default: return util::JsonQuote(text(v));
     }
 }
 
@@ -350,57 +334,57 @@ std::string array(const Range& r, F f) {
 std::string influencesJson(const Inspection::Job& j) {
     const auto& f = *j.influences;
     std::string o = "{";
-    o += std::format("\"format_version\":{},\"kind\":{},\"task\":{}", f.format_version, quote(f.kind), quote(f.task));
+    o += std::format("\"format_version\":{},\"kind\":{},\"task\":{}", f.format_version, util::JsonQuote(f.kind), util::JsonQuote(f.task));
     o += ",\"params\":{" + [&] {
         std::string s;
-        for (const auto& [k, v] : f.params) s += (s.empty() ? "" : ",") + quote(k) + ":" + json(v);
+        for (const auto& [k, v] : f.params) s += (s.empty() ? "" : ",") + util::JsonQuote(k) + ":" + json(v);
         return s;
     }() + "}";
     o += ",\"config_reads\":{" + [&] {
         std::string s;
-        for (const auto& [k, v] : f.config_reads) s += (s.empty() ? "" : ",") + quote(k) + ":" + json(v);
+        for (const auto& [k, v] : f.config_reads) s += (s.empty() ? "" : ",") + util::JsonQuote(k) + ":" + json(v);
         return s;
     }() + "}";
-    o += std::format(",\"target_os\":{},\"target_arch\":{},\"toolchain\":{}", quote(f.target_os), quote(f.target_arch), quote(ident::Hex(f.toolchain)));
-    o += ",\"inputs\":" + array(f.inputs, [](const ident::FileId& i) { return "{\"path\":" + quote(i.path) + ",\"hash\":" + quote(ident::Hex(i.content)) + "}"; });
+    o += std::format(",\"target_os\":{},\"target_arch\":{},\"toolchain\":{}", util::JsonQuote(f.target_os), util::JsonQuote(f.target_arch), util::JsonQuote(ident::Hex(f.toolchain)));
+    o += ",\"inputs\":" + array(f.inputs, [](const ident::FileId& i) { return "{\"path\":" + util::JsonQuote(i.path) + ",\"hash\":" + util::JsonQuote(ident::Hex(i.content)) + "}"; });
     o += ",\"generated\":" + array(f.generated, [&](const ident::GeneratedInput& g) {
         auto it = j.producer_jobs.find(ident::Hex(g.producer));
-        return "{\"path\":" + quote(g.path) + ",\"producer\":" + quote(it == j.producer_jobs.end() ? "" : it->second) +
-               ",\"producer_fingerprint\":" + quote(ident::Hex(g.producer)) + "}";
+        return "{\"path\":" + util::JsonQuote(g.path) + ",\"producer\":" + util::JsonQuote(it == j.producer_jobs.end() ? "" : it->second) +
+               ",\"producer_fingerprint\":" + util::JsonQuote(ident::Hex(g.producer)) + "}";
     });
-    o += ",\"command\":" + array(f.run, [&](const ident::Arg& a) { return quote(argText(a, j.producer_jobs)); });
-    o += ",\"outputs\":" + array(f.outputs, [](const std::string& s) { return quote(s); });
+    o += ",\"command\":" + array(f.run, [&](const ident::Arg& a) { return util::JsonQuote(argText(a, j.producer_jobs)); });
+    o += ",\"outputs\":" + array(f.outputs, [](const std::string& s) { return util::JsonQuote(s); });
     o += ",\"env\":{" + [&] {
         std::string s;
-        for (const auto& [k, v] : f.env) s += (s.empty() ? "" : ",") + quote(k) + ":" + quote(v);
+        for (const auto& [k, v] : f.env) s += (s.empty() ? "" : ",") + util::JsonQuote(k) + ":" + util::JsonQuote(v);
         return s;
     }() + "}";
-    o += ",\"hosts\":" + array(f.hosts, [](const auto& h) { return "{\"path\":" + quote(h.first) + ",\"hash\":" + quote(ident::Hex(h.second)) + "}"; });
+    o += ",\"hosts\":" + array(f.hosts, [](const auto& h) { return "{\"path\":" + util::JsonQuote(h.first) + ",\"hash\":" + util::JsonQuote(ident::Hex(h.second)) + "}"; });
     o += ",\"tools\":{" + [&] {
         std::string s;
         for (const auto& t : f.tools) {
             std::vector<std::string> files;
             for (const auto& g : t.generated) files.push_back(g.path);
             for (const auto& w : t.files) files.push_back(w.path);
-            s += (s.empty() ? "" : ",") + quote(t.name) + ":" + array(files, [](const std::string& x) { return quote(x); });
+            s += (s.empty() ? "" : ",") + util::JsonQuote(t.name) + ":" + array(files, [](const std::string& x) { return util::JsonQuote(x); });
         }
         return s;
     }() + "}";
-    if (!f.salt.empty()) o += ",\"salt\":" + quote(f.salt);
-    if (!f.candidate_headers.empty()) o += ",\"candidate_headers\":" + array(f.candidate_headers, [](const std::string& s) { return quote(s); });
+    if (!f.salt.empty()) o += ",\"salt\":" + util::JsonQuote(f.salt);
+    if (!f.candidate_headers.empty()) o += ",\"candidate_headers\":" + array(f.candidate_headers, [](const std::string& s) { return util::JsonQuote(s); });
     if (!j.include_record.empty()) {
         o += ",\"include_record\":" + array(j.include_record, [](const ident::ReadHeader& h) {
-            return "{\"path\":" + quote(h.path) + ",\"hash\":" + quote(ident::Hex(h.hash)) + "}";
+            return "{\"path\":" + util::JsonQuote(h.path) + ",\"hash\":" + util::JsonQuote(ident::Hex(h.hash)) + "}";
         });
     }
-    if (j.base) o += ",\"base_fingerprint\":" + quote(*j.base);
+    if (j.base) o += ",\"base_fingerprint\":" + util::JsonQuote(*j.base);
     return o + "}";
 }
 
 std::string originJson(const dsl::ValueOrigin& o) {
-    std::string s = "{\"kind\":" + quote(o.kind);
-    if (!o.name.empty()) s += ",\"name\":" + quote(o.name);
-    if (!o.file.empty()) s += ",\"file\":" + quote(o.file);
+    std::string s = "{\"kind\":" + util::JsonQuote(o.kind);
+    if (!o.name.empty()) s += ",\"name\":" + util::JsonQuote(o.name);
+    if (!o.file.empty()) s += ",\"file\":" + util::JsonQuote(o.file);
     if (o.pos.line > 0) s += ",\"line\":" + std::to_string(o.pos.line);
     return s + ",\"others\":" + (o.others ? "true" : "false") + "}";
 }
@@ -467,30 +451,30 @@ std::string bounds(const std::optional<dsl::IntRange>& range) {
 }
 
 std::string renderDefinitionsJson(const std::vector<engine::Definition>& defs) {
-    auto strings = [](const std::vector<std::string>& v) { return array(v, [](const std::string& x) { return quote(x); }); };
+    auto strings = [](const std::vector<std::string>& v) { return array(v, [](const std::string& x) { return util::JsonQuote(x); }); };
     return "{\"definitions\":" + array(defs, [&](const engine::Definition& d) {
-               std::string s = "{\"kind\":" + quote(d.kind) + ",\"name\":" + quote(d.name) + ",\"builtin\":" + (d.builtin ? "true" : "false");
-               if (!d.workspace.empty()) s += ",\"workspace\":" + quote(d.workspace);
-               if (!d.builtin) s += ",\"file\":" + quote(d.file) + ",\"line\":" + std::to_string(d.line);
-               s += ",\"doc\":" + quote(d.doc);
+               std::string s = "{\"kind\":" + util::JsonQuote(d.kind) + ",\"name\":" + util::JsonQuote(d.name) + ",\"builtin\":" + (d.builtin ? "true" : "false");
+               if (!d.workspace.empty()) s += ",\"workspace\":" + util::JsonQuote(d.workspace);
+               if (!d.builtin) s += ",\"file\":" + util::JsonQuote(d.file) + ",\"line\":" + std::to_string(d.line);
+               s += ",\"doc\":" + util::JsonQuote(d.doc);
                if (d.kind == "rule") {
                    s += ",\"params\":" + array(d.params, [](const engine::Definition::Param& p) {
-                            std::string x = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type);
-                            if (!p.allowed_text.empty() || p.allowed) x += ",\"allowed\":" + (p.allowed ? json(*p.allowed) : "[" + quote(p.allowed_text) + "]");
+                            std::string x = "{\"name\":" + util::JsonQuote(p.name) + ",\"type\":" + util::JsonQuote(p.type);
+                            if (!p.allowed_text.empty() || p.allowed) x += ",\"allowed\":" + (p.allowed ? json(*p.allowed) : "[" + util::JsonQuote(p.allowed_text) + "]");
                             x += bounds(p.range);
-                            if (p.has_default) x += ",\"default\":" + (p.default_value ? json(*p.default_value) : quote(p.default_text));
-                            return x + ",\"per_file\":" + (p.per_file ? "true" : "false") + ",\"doc\":" + quote(p.doc) + "}";
+                            if (p.has_default) x += ",\"default\":" + (p.default_value ? json(*p.default_value) : util::JsonQuote(p.default_text));
+                            return x + ",\"per_file\":" + (p.per_file ? "true" : "false") + ",\"doc\":" + util::JsonQuote(p.doc) + "}";
                         });
                    s += ",\"provides\":" + strings(d.provides);
                } else if (d.kind == "preset") {
                    s += ",\"values\":" + array(d.values, [](const engine::Definition::PresetValue& v) {
-                            return "{\"name\":" + quote(v.name) + ",\"op\":" + quote(v.op) + ",\"value\":" + json(v.value) + "}";
+                            return "{\"name\":" + util::JsonQuote(v.name) + ",\"op\":" + util::JsonQuote(v.op) + ",\"value\":" + json(v.value) + "}";
                         });
                    s += ",\"uses\":" + strings(d.uses);
                } else if (d.kind == "host") {
                    s += ",\"dirs\":" + strings(d.dirs);
                } else if (d.kind == "syslib") {
-                   if (!d.pkgconfig.empty()) s += ",\"pkgconfig\":" + quote(d.pkgconfig);
+                   if (!d.pkgconfig.empty()) s += ",\"pkgconfig\":" + util::JsonQuote(d.pkgconfig);
                    else s += ",\"libs\":" + strings(d.libs);
                }
                return s + "}";
@@ -499,50 +483,50 @@ std::string renderDefinitionsJson(const std::vector<engine::Definition>& defs) {
 
 std::string renderJson(const Inspection& in) {
     std::string o = "{";
-    o += std::format("\"task\":{},\"file\":{},\"line\":{},\"doc\":{}", quote(in.task), quote(in.file), in.line, quote(in.doc));
+    o += std::format("\"task\":{},\"file\":{},\"line\":{},\"doc\":{}", util::JsonQuote(in.task), util::JsonQuote(in.file), in.line, util::JsonQuote(in.doc));
     o += ",\"parameters\":" + array(in.params, [](const Inspection::Param& p) {
-        std::string s = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type) + ",\"doc\":" + quote(p.doc);
+        std::string s = "{\"name\":" + util::JsonQuote(p.name) + ",\"type\":" + util::JsonQuote(p.type) + ",\"doc\":" + util::JsonQuote(p.doc);
         if (p.allowed) s += ",\"allowed\":" + json(*p.allowed);
         s += bounds(p.range);
         if (p.default_value) s += ",\"default\":" + json(*p.default_value);
         if (p.value) s += ",\"value\":" + json(*p.value) + ",\"is_default\":" + (p.is_default ? "true" : "false");
         // A value that -d gives carries the origin of the option (DSL-004 rule 25).
-        if (!p.from_option.empty()) s += ",\"origin\":{\"kind\":\"option\",\"name\":" + quote(p.from_option) + ",\"others\":false}";
+        if (!p.from_option.empty()) s += ",\"origin\":{\"kind\":\"option\",\"name\":" + util::JsonQuote(p.from_option) + ",\"others\":false}";
         return s + "}";
     });
-    if (!in.unbound.empty()) o += ",\"unbound\":" + array(in.unbound, [](const std::string& s) { return quote(s); });
+    if (!in.unbound.empty()) o += ",\"unbound\":" + array(in.unbound, [](const std::string& s) { return util::JsonQuote(s); });
     if (in.has_instance) {
         o += ",\"instance\":{";
-        o += std::format("\"name\":{},\"config\":{}", quote(in.instance), quote(in.config));
-        if (!in.salt.empty()) o += ",\"salt\":" + quote(in.salt);
+        o += std::format("\"name\":{},\"config\":{}", util::JsonQuote(in.instance), util::JsonQuote(in.config));
+        if (!in.salt.empty()) o += ",\"salt\":" + util::JsonQuote(in.salt);
         o += ",\"config_reads\":{" + [&] {
             std::string s;
-            for (const auto& [k, v] : in.config_reads) s += (s.empty() ? "" : ",") + quote(k) + ":" + json(v);
+            for (const auto& [k, v] : in.config_reads) s += (s.empty() ? "" : ",") + util::JsonQuote(k) + ":" + json(v);
             return s;
         }() + "}";
         o += ",\"dependencies\":" + array(in.deps, [](const Inspection::Dep& d) {
-            std::string s = "{\"instance\":" + quote(d.instance) + ",\"private\":" + (d.private_ ? "true" : "false");
-            if (!d.config.empty()) s += ",\"config\":" + quote(d.config);
+            std::string s = "{\"instance\":" + util::JsonQuote(d.instance) + ",\"private\":" + (d.private_ ? "true" : "false");
+            if (!d.config.empty()) s += ",\"config\":" + util::JsonQuote(d.config);
             return s + "}";
         });
         o += ",\"tools\":{" + [&] {
             std::string s;
-            for (const auto& [k, v] : in.tools) s += (s.empty() ? "" : ",") + quote(k) + ":" + quote(v);
+            for (const auto& [k, v] : in.tools) s += (s.empty() ? "" : ",") + util::JsonQuote(k) + ":" + util::JsonQuote(v);
             return s;
         }() + "}";
         o += ",\"syslibs\":{" + [&] {
             std::string s;
-            for (const auto& [k, v] : in.syslibs) s += (s.empty() ? "" : ",") + quote(k) + ":" + array(v, [](const std::string& x) { return quote(x); });
+            for (const auto& [k, v] : in.syslibs) s += (s.empty() ? "" : ",") + util::JsonQuote(k) + ":" + array(v, [](const std::string& x) { return util::JsonQuote(x); });
             return s;
         }() + "}";
         // The checks its evaluation read (ENGINE-009 rule 17); absent when
         // it read none.
         if (!in.checks.empty()) {
             o += ",\"checks\":" + array(in.checks, [](const engine::Inspection::Check& c) {
-                return "{\"call\":" + quote(c.call) + ",\"result\":" + quote(c.result) + "}";
+                return "{\"call\":" + util::JsonQuote(c.call) + ",\"result\":" + util::JsonQuote(c.result) + "}";
             });
         }
-        o += ",\"rules\":" + array(in.rules, [](const std::string& s) { return quote(s); });
+        o += ",\"rules\":" + array(in.rules, [](const std::string& s) { return util::JsonQuote(s); });
         o += ",\"artifacts\":{" + [&] {
             std::string s;
             // Its named artifacts and its session artifacts, by name
@@ -552,8 +536,8 @@ std::string renderJson(const Inspection& in) {
             for (const auto& [a, fields] : in.session_artifacts) all.emplace(a, &fields);
             for (const auto& [a, fields] : all) {
                 std::string fs;
-                for (const auto& [f, v] : *fields) fs += (fs.empty() ? "" : ",") + quote(f) + ":" + json(v);
-                s += (s.empty() ? "" : ",") + quote(a) + ":{" + fs + "}";
+                for (const auto& [f, v] : *fields) fs += (fs.empty() ? "" : ",") + util::JsonQuote(f) + ":" + json(v);
+                s += (s.empty() ? "" : ",") + util::JsonQuote(a) + ":{" + fs + "}";
             }
             return s;
         }() + "}";
@@ -562,18 +546,18 @@ std::string renderJson(const Inspection& in) {
         if (!in.session_artifacts.empty()) {
             std::vector<std::string> names;
             for (const auto& [a, _] : in.session_artifacts) names.push_back(a);
-            o += ",\"session_artifacts\":" + array(names, [](const std::string& x) { return quote(x); });
+            o += ",\"session_artifacts\":" + array(names, [](const std::string& x) { return util::JsonQuote(x); });
         }
         o += ",\"jobs\":" + array(in.jobs, [&](const Inspection::Job& j) {
-            std::string s = "{\"kind\":" + quote(j.kind) + ",\"name\":" + quote(j.name);
+            std::string s = "{\"kind\":" + util::JsonQuote(j.kind) + ",\"name\":" + util::JsonQuote(j.name);
             s += ",\"inputs\":" + array(j.inputs, [](const dsl::Value& v) { return json(v); });
-            s += ",\"outputs\":" + array(j.outputs, [](const std::string& x) { return quote(x); });
-            s += ",\"command\":" + array(j.command, [](const dsl::Value& v) { return quote(text(v)); });
-            if (j.fingerprint) s += ",\"fingerprint\":" + quote(*j.fingerprint);
-            else s += ",\"waits_for\":" + array(j.waits_for, [](const std::string& x) { return quote(x); });
+            s += ",\"outputs\":" + array(j.outputs, [](const std::string& x) { return util::JsonQuote(x); });
+            s += ",\"command\":" + array(j.command, [](const dsl::Value& v) { return util::JsonQuote(text(v)); });
+            if (j.fingerprint) s += ",\"fingerprint\":" + util::JsonQuote(*j.fingerprint);
+            else s += ",\"waits_for\":" + array(j.waits_for, [](const std::string& x) { return util::JsonQuote(x); });
             s += std::string(",\"cached\":") + (j.cached ? "true" : "false");
             if (j.influences) s += ",\"influences\":" + influencesJson(j);
-            if (j.created_by) s += ",\"created_by\":" + quote(*j.created_by);  // ENGINE-009 rule 16
+            if (j.created_by) s += ",\"created_by\":" + util::JsonQuote(*j.created_by);  // ENGINE-009 rule 16
             if (j.creates_when_run) s += ",\"creates_when_run\":true";
             // When it runs, absent when false (ENGINE-018 rule 10).
             if (j.keep_going) s += ",\"keep_going\":true";
@@ -581,13 +565,13 @@ std::string renderJson(const Inspection& in) {
             return s + "}";
         });
         o += ",\"rule_params\":" + array(in.rule_params, [](const dsl::RuleParams& r) {
-            return "{\"rule\":" + quote(r.rule) + ",\"params\":" + array(r.params, [](const dsl::RuleParamValue& p) {
-                       return "{\"name\":" + quote(p.name) + ",\"value\":" + json(p.value) + ",\"origin\":" + originJson(p.origin) + "}";
+            return "{\"rule\":" + util::JsonQuote(r.rule) + ",\"params\":" + array(r.params, [](const dsl::RuleParamValue& p) {
+                       return "{\"name\":" + util::JsonQuote(p.name) + ",\"value\":" + json(p.value) + ",\"origin\":" + originJson(p.origin) + "}";
                    }) + "}";
         });
         o += ",\"per_file\":" + array(in.per_file, [](const dsl::PerFileValues& f) {
-            return "{\"source\":" + quote(text(f.source)) + ",\"params\":" + array(f.params, [](const dsl::PerFileValue& p) {
-                       return "{\"name\":" + quote(p.name) + ",\"value\":" + json(p.value) + ",\"file\":" + quote(p.file) +
+            return "{\"source\":" + util::JsonQuote(text(f.source)) + ",\"params\":" + array(f.params, [](const dsl::PerFileValue& p) {
+                       return "{\"name\":" + util::JsonQuote(p.name) + ",\"value\":" + json(p.value) + ",\"file\":" + util::JsonQuote(p.file) +
                               ",\"line\":" + std::to_string(p.pos.line) + "}";
                    }) + "}";
         });

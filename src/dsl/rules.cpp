@@ -70,20 +70,11 @@ struct Fail {
     Error err;
 };
 
-std::string dottedName(const Expr& e) {
-    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
-    if (e.kind == Expr::Kind::member) {
-        std::string base = dottedName(*e.args[0]);
-        return base.empty() ? base : base + "." + e.text;
-    }
-    return {};
-}
-
 // The dotted names an expression reads, with their leading parts. A
 // task <task> value names a task, and reads nothing (DSL-008).
 void dottedNames(const Expr& e, std::set<std::string>& out) {
     if (e.kind == Expr::Kind::task_ref) return;
-    if (std::string d = dottedName(e); !d.empty()) out.insert(d);
+    if (std::string d = DottedName(e); !d.empty()) out.insert(d);
     // The callee of a check call, cc.has_header, names a function (DSL-044).
     for (std::size_t k = IsCheckCall(e) ? 1 : 0; k < e.args.size(); ++k) {
         if (e.args[k]) dottedNames(*e.args[k], out);
@@ -238,7 +229,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
     RuleFile out;
     for (const auto& s : f->stmts) {
         if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
-            std::string name = s.label ? dottedName(*s.label) : std::string();
+            std::string name = s.label ? DottedName(*s.label) : std::string();
             if (name.empty()) return Error{f->path, s.pos, "a rule needs a name: rule <name> { ... }"};
             if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("rule", name, *bad)};  // DSL-004
             // Its family is the first part of its name (DSL-008).
@@ -327,7 +318,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f, std::nullopt});
         } else if (s.kind == Stmt::Kind::block && s.keyword == "syslib") {
             SysLibDef d;
-            d.name = s.label ? dottedName(*s.label) : std::string();
+            d.name = s.label ? DottedName(*s.label) : std::string();
             d.file = f->path;
             d.pos = s.pos;
             d.stmt = &s;
@@ -369,13 +360,13 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             // A toolchain definition (DSL-023); its base is resolved, and its
             // settings checked against its kind, with the workspace's others.
             ToolchainDef d;
-            d.name = s.label ? dottedName(*s.label) : std::string();
+            d.name = s.label ? DottedName(*s.label) : std::string();
             d.file = f->path;
             d.pos = s.pos;
             if (d.name.empty() || !s.base) {
                 return Error{f->path, s.pos, "a toolchain definition needs a name and a base: toolchain <name> : <base> { ... }"};
             }
-            d.base = dottedName(*s.base);
+            d.base = DottedName(*s.base);
             d.base_pos = s.base->pos;
             for (const auto& st : s.body->stmts) {
                 bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
@@ -420,7 +411,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 }
                 if (key == "task" && st.value->kind != Expr::Kind::string) {
                     // A task name, as task = poky_sdk.
-                    value = dottedName(*st.value);
+                    value = DottedName(*st.value);
                     if (value.empty()) return Error{f->path, st.value->pos, std::format("the task of the toolchain \"{}\" is a task name", d.name)};
                 } else {
                     auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::Of(ValueType::Kind::string));
@@ -1319,7 +1310,7 @@ private:
             }
             break;
         case Stmt::Kind::block:
-            if (s.keyword == "export" && s.label && dottedName(*s.label) == "env") {
+            if (s.keyword == "export" && s.label && DottedName(*s.label) == "env") {
                 envBlock(s, scope);  // DSL-016
                 break;
             }
@@ -1332,7 +1323,7 @@ private:
                 break;
             }
             if (s.keyword == "resources") {
-                std::string kind = s.label ? dottedName(*s.label) : std::string();
+                std::string kind = s.label ? DottedName(*s.label) : std::string();
                 if (s.label && (kind.empty() || (kind != "job" && !cxx::IsPrimitive(kind)))) {
                     fail(file_, s.pos, std::format("there is no job kind \"{}\"; resources names a primitive, as cxx.link, or job",
                                                    s.label ? FormatExpr(*s.label) : std::string()));
@@ -2413,7 +2404,7 @@ private:
     // cxx.defines, that the use line's scope, the configuration and the
     // task's direct dependencies don't name; "" otherwise (DSL-008).
     std::string addressRead(const Expr& rhs, const Scope& scope) const {
-        std::string d = dottedName(rhs);
+        std::string d = DottedName(rhs);
         return taskScopeName(d, scope) ? d : std::string();
     }
 
@@ -2440,7 +2431,7 @@ private:
     // where each is read; not their leading parts.
     static void wholeDottedNames(const Expr& e, std::vector<std::pair<std::string, Pos>>& out) {
         if (e.kind == Expr::Kind::task_ref) return;  // names a task (DSL-008)
-        if (std::string d = dottedName(e); !d.empty()) {
+        if (std::string d = DottedName(e); !d.empty()) {
             // Where the name starts: its first part.
             const Expr* first = &e;
             while (!first->args.empty() && first->args[0]) first = first->args[0].get();
@@ -2551,7 +2542,7 @@ private:
                     const Value* src = nullptr) {
         Scope out(&u.scope);
         addResults(rhs, u.scope, out);
-        const std::string whole = dottedName(rhs);
+        const std::string whole = DottedName(rhs);
         std::set<std::string> names = taskScopeReads(rhs, u.scope);
         if (std::string a = addressRead(rhs, u.scope); !a.empty()) names.insert(a);
         std::vector<std::pair<std::string, Pos>> reads;
@@ -3929,7 +3920,7 @@ private:
                     exportBlock(s, scope, file, ownDir(file), /*from_task=*/false, &run);
                     // The task's export blocks for this artifact, so that the
                     // rule's later statements see them (DSL-009).
-                    std::string name = dottedName(*s.label);
+                    std::string name = DottedName(*s.label);
                     // They read the result of the rule's own use line as
                     // what the rule has provided so far, as r.install of
                     // r = use rule.cmake in export headers (DSL-009,
@@ -3943,7 +3934,7 @@ private:
                         }
                     } unbind{results_, std::string()};
                     for (const auto& e : exports_) {
-                        if (applied_.contains(e.stmt) || !e.stmt->label || dottedName(*e.stmt->label) != name) continue;
+                        if (applied_.contains(e.stmt) || !e.stmt->label || DottedName(*e.stmt->label) != name) continue;
                         applied_.insert(e.stmt);
                         if (!sym.empty() && !results_.contains(sym)) {
                             std::vector<std::pair<std::string, Value>> fields;
@@ -4000,7 +3991,7 @@ private:
 
     // The first configuration attribute an expression reads, and where.
     static std::optional<std::pair<std::string, Pos>> configReadIn(const Expr& e) {
-        if (std::string d = dottedName(e); d.starts_with("config.")) return std::pair{d.substr(7), e.pos};
+        if (std::string d = DottedName(e); d.starts_with("config.")) return std::pair{d.substr(7), e.pos};
         for (const auto& a : e.args) {
             if (a) {
                 if (auto r = configReadIn(*a)) return r;
@@ -4051,7 +4042,7 @@ private:
     // taking the type the rule gave it (so strings become paths where the
     // rule's field holds paths).
     void exportBlock(const Stmt& s, const Scope& outer, const std::string& file, const std::string& dir, bool from_task, RuleRun* run = nullptr) {
-        std::string name = s.label ? dottedName(*s.label) : std::string();
+        std::string name = s.label ? DottedName(*s.label) : std::string();
         if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
         // An artifact is a session artifact, or not, wherever it is
         // exported (ENGINE-016 rule 1).
@@ -4145,7 +4136,7 @@ private:
             // first export block that places a file in it (DSL-037).
             if (Placed(v) && !ownSession_.contains(name)) layoutAt_.try_emplace(name, file, s.pos);
             if (v.kind == Value::Kind::path && v.place && f.op == "+=") v = Value::List({std::move(v)});
-            if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
+            if (std::string param = DottedName(*f.value); !from_task && !param.empty()) {
                 // A field set from a rule's param has the param's type.
                 if (auto pt = paramTypes_.find(param); pt != paramTypes_.end()) fieldTypes_[name].insert_or_assign(field, pt->second);
             }
@@ -4205,7 +4196,7 @@ private:
         wholeDottedNames(rhs, reads);
         std::set<std::string> bound;
         boundNames(rhs, bound);
-        const std::string whole = dottedName(rhs);
+        const std::string whole = DottedName(rhs);
         for (const auto& [d, pos] : reads) {
             const std::string first = d.substr(0, d.find('.'));
             if (first == "deps" || first == "exports" || bound.contains(first) || !taskScopeName(d, scope)) continue;
@@ -4300,7 +4291,7 @@ private:
             else d.config = cur->text;
             cur = cur->args[0].get();
         }
-        d.task = dottedName(*cur);
+        d.task = DottedName(*cur);
         if (d.task.empty()) fail(file, cur->pos, "tool names a task, as tool protoc = task protoc@exec");
         return d;
     }
@@ -4524,7 +4515,7 @@ private:
         // The block's lets, visible in it only (DSL-029).
         Scope scope(&outer);
         if (auto e = BlockLets(s.body->stmts, scope, file)) throw Fail{*e};
-        std::string kind = s.label ? dottedName(*s.label) : std::string("job");
+        std::string kind = s.label ? DottedName(*s.label) : std::string("job");
         if (cxx::IsPrimitive(kind)) {
             primitiveJob(s, scope, run, kind);
             return;
@@ -4691,7 +4682,7 @@ private:
             }
             fields.emplace(name, std::move(v));
             fieldPos.emplace(name, f.value->pos);
-            if (std::string param = dottedName(*f.value); paramTypes_.contains(param)) fieldParam.emplace(name, param);
+            if (std::string param = DottedName(*f.value); paramTypes_.contains(param)) fieldParam.emplace(name, param);
         }
         for (const auto& d : decls) {
             if (d.required && !fields.contains(d.name)) fail(file, s.pos, std::format("a {} job needs the field \"{}\"", kind, d.name));
@@ -5830,7 +5821,7 @@ std::set<std::string> UseBlockReads(const TaskDef& t) {
         }
         if (inUse && s.kind == Stmt::Kind::assign && s.value) dottedNames(*s.value, names);
         // A task's export block reads task-scope values too (DSL-009).
-        if (!inUse && s.kind == Stmt::Kind::block && s.keyword == "export" && s.body && !(s.label && dottedName(*s.label) == "env")) {
+        if (!inUse && s.kind == Stmt::Kind::block && s.keyword == "export" && s.body && !(s.label && DottedName(*s.label) == "env")) {
             for (const auto& b : s.body->stmts) visit(b, true);
             return;
         }

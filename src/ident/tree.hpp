@@ -20,9 +20,6 @@ namespace jolt::ident {
 // Absolute, with every link resolved; or the error.
 std::pair<std::string, gopp::error> CanonicalPath(const std::string& p);
 
-// strerror's message for a system call's error, or the error's text.
-std::string ErrorMessage(const gopp::error& err);
-
 // The identity of the tree below root: head encodes what comes first (the
 // toolchain's kind and version), then the content hash of every file
 // below root, each with its path relative to root and whether it is

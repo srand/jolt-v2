@@ -1,5 +1,6 @@
 #include "rust/crates.hpp"
 #include "files/paths.hpp"
+#include "util/text.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/json.hpp>
@@ -19,17 +20,6 @@ namespace gos = gopp::os;
 using dsl::Value;
 
 namespace {
-
-std::string hexOf(const std::array<gopp::byte, 32>& sum) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    for (auto b : sum) {
-        auto c = static_cast<unsigned char>(b);
-        out += digits[c >> 4];
-        out += digits[c & 15];
-    }
-    return out;
-}
 
 }  // namespace
 
@@ -130,7 +120,7 @@ std::optional<std::string> FetchCrates(const std::vector<Crate>& crates, const s
                 return rerr;
             }
             auto sum = gopp::sha256::Sum256(std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
-            sums.emplace_back(filepath::Rel(to, path).first.str(), hexOf(sum));
+            sums.emplace_back(filepath::Rel(to, path).first.str(), util::Hex(sum));
             return nullptr;
         });
         if (failed || werr) return std::format("{}: {}", what, failed.value_or(werr ? werr.Error().str() : std::string()));

@@ -6,11 +6,10 @@
 #include "dsl/parser.hpp"
 #include "sec/client.hpp"
 #include "sec/token.hpp"
+#include "util/errors.hpp"
 
-#include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
-#include <gopp/syscall.hpp>
 
 #include <chrono>
 #include <cstring>
@@ -21,13 +20,6 @@ namespace jolt::cli {
 using namespace gopp;
 
 namespace {
-
-// The C library's text of the error's errno, as strerror(3) words it; the
-// error's own text if it has none.
-std::string errnoText(const gopp::error& e) {
-    if (auto* en = errors::As<syscall::Errno>(e)) return std::strerror(en->Code);
-    return e.Error().str();
-}
 
 std::string utc(sec::Time t) {
     return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::seconds>(t));
@@ -68,7 +60,7 @@ std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional
         file = !serr ? std::string(DefaultSchedulerConfig) : std::string(cache::DefaultCacheConfig);
     }
     auto [data, rerr] = os::ReadFile(file);
-    if (rerr) return std::format("can't read the configuration file {}: {}", file, errnoText(rerr));
+    if (rerr) return std::format("can't read the configuration file {}: {}", file, util::ErrnoText(rerr));
     auto parsed = dsl::Parse(dsl::SourceFile{file, std::string(asStringView(data)), dsl::FileKind::workspace});
     if (parsed.error) return parsed.error->String();
     for (const auto& s : parsed.file->stmts) {
@@ -113,7 +105,7 @@ int TokenImport(const TokenOptions& o, io::Writer& out, io::Writer& err) {
     if (o.file) {
         auto [data, rerr] = os::ReadFile(*o.file);
         if (rerr) {
-            fmt::Println(err, "can't read the token file {}: {}", *o.file, errnoText(rerr));
+            fmt::Println(err, "can't read the token file {}: {}", *o.file, util::ErrnoText(rerr));
             return 1;
         }
         token = std::string(asStringView(data));

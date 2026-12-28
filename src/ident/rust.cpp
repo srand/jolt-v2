@@ -5,6 +5,8 @@
 #include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -16,20 +18,9 @@
 
 namespace jolt::ident {
 
-namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-bool isRegular(const std::string& p) {
-    auto [st, err] = os::Stat(p);
-    return !err && st->Mode().IsRegular();
-}
-
-bool isDirectory(const std::string& p) {
-    auto [st, err] = os::Stat(p);
-    return !err && st->Mode().IsDir();
-}
 
 std::string trimmed(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
@@ -163,7 +154,7 @@ std::variant<Digest, std::string> RustDistroIdentity(const std::string& version,
     }
     // <sysroot>/lib/rustlib/, as a sysroot is hashed.
     const std::string rustlib = filepath::Join(sysroot, "lib", "rustlib").str();
-    const bool has = isDirectory(rustlib);
+    const bool has = util::IsDirectory(rustlib);
     e.Bool(has);
     if (has) {
         auto tree = TreeIdentity(rustlib, index, dirs, "the rust toolchain", "lib/rustlib", [&](Encoder& te) { te.Field("rust-toolchain-rustlib"); });
@@ -262,7 +253,7 @@ std::variant<RustInfo, std::string> cachedQueryRust(const std::string& rustc, co
         [](const RustInfo& a) { return std::vector<std::string>{a.version, a.host, a.sysroot}; },
         [](const std::vector<std::string>& f) -> std::optional<RustInfo> {
             // While its sysroot exists too (rule 3).
-            if (f[0].empty() || f[1].empty() || f[2].empty() || !isDirectory(f[2])) return std::nullopt;
+            if (f[0].empty() || f[1].empty() || f[2].empty() || !util::IsDirectory(f[2])) return std::nullopt;
             RustInfo r;
             r.version = f[0];
             r.host = f[1];
@@ -283,7 +274,7 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     t.version = info.version;
     t.host = info.host;
     auto [sysroot, serr] = CanonicalPath(info.sysroot);
-    if (serr) return std::format("the sysroot {} of {} can't be resolved: {}", info.sysroot, rustc_exe, ErrorMessage(serr));
+    if (serr) return std::format("the sysroot {} of {} can't be resolved: {}", info.sysroot, rustc_exe, util::ErrnoText(serr));
     t.sysroot = sysroot;
     // The programs found, their links followed; for rustup's proxies, which
     // choose a toolchain by the user's settings that a job doesn't have,
@@ -291,18 +282,18 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     // sysroot, which the program it wraps doesn't default to.)
     for (auto [name, found, to] : {std::tuple{"rustc", &rustc_exe, &t.rustc}, std::tuple{"cargo", &cargo_exe, &t.cargo}}) {
         auto [real, err] = CanonicalPath(*found);
-        if (err) return std::format("{} can't be resolved: {}", *found, ErrorMessage(err));
+        if (err) return std::format("{} can't be resolved: {}", *found, util::ErrnoText(err));
         const std::string own = filepath::Join(t.sysroot, "bin", name).str();
-        if (rustupBase(real) && isRegular(own)) {
+        if (rustupBase(real) && util::IsRegularFile(own)) {
             auto [r, rerr] = CanonicalPath(own);
-            if (rerr) return std::format("{} can't be resolved: {}", own, ErrorMessage(rerr));
+            if (rerr) return std::format("{} can't be resolved: {}", own, util::ErrnoText(rerr));
             real = r;
         }
         *to = real;
     }
     // The rustdoc beside rustc, which cargo's doc tests run (RUST-001
     // rules 1 and 3).
-    if (const std::string doc = filepath::Join(filepath::Dir(t.rustc), "rustdoc").str(); isRegular(doc)) t.rustdoc = doc;
+    if (const std::string doc = filepath::Join(filepath::Dir(t.rustc), "rustdoc").str(); util::IsRegularFile(doc)) t.rustdoc = doc;
     if (InNixStore(t.rustc)) {
         std::set<std::string> paths;
         std::vector<std::string> exes = {t.rustc, t.cargo};
@@ -391,7 +382,7 @@ std::string TripleEnvironment(const std::string& triple) {
 }
 
 bool HasRustTarget(const RustToolchain& t, const std::string& target) {
-    return isDirectory(filepath::Join(t.sysroot, "lib", "rustlib", target, "lib").str());
+    return util::IsDirectory(filepath::Join(t.sysroot, "lib", "rustlib", target, "lib").str());
 }
 
 }  // namespace jolt::ident

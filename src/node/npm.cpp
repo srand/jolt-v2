@@ -1,5 +1,7 @@
 #include "node/npm.hpp"
 #include "files/paths.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/crypto/sha512.hpp>
 #include <gopp/encoding/base64.hpp>
@@ -24,23 +26,6 @@ const gopp::json::Value* member(const gopp::json::Value& o, std::string_view key
     const auto& obj = o.AsObject();
     auto it = obj.find(key);
     return it == obj.end() ? nullptr : &it->second;
-}
-
-std::optional<std::string> readAll(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
-std::string hexOf(std::span<const gopp::byte> b) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    for (auto c : b) {
-        auto v = static_cast<unsigned char>(c);
-        out += digits[v >> 4];
-        out += digits[v & 15];
-    }
-    return out;
 }
 
 // The scheme and host of an https URL, as https://host[:port]/, and its
@@ -181,7 +166,7 @@ std::optional<std::string> Sha512Of(std::string_view integrity) {
 std::optional<std::string> ContentPath(const std::string& sha512) {
     auto [raw, err] = gopp::base64::StdEncoding.DecodeString(sha512);
     if (err || raw.size() != 64) return std::nullopt;
-    const std::string hex = hexOf(std::span<const gopp::byte>(raw.data(), raw.size()));
+    const std::string hex = util::Hex(std::span<const gopp::byte>(raw.data(), raw.size()));
     return std::format("_cacache/content-v2/sha512/{}/{}/{}", hex.substr(0, 2), hex.substr(2, 2), hex.substr(4));
 }
 
@@ -288,7 +273,7 @@ std::optional<std::string> FetchTarballs(const std::vector<Tarball>& tarballs, c
         j.url = t.url;
         j.redirect = "follow";
         if (auto err = download::Fetch(j, file, o)) return std::format("{}: {}", what, *err);
-        auto data = readAll(file);
+        auto data = util::ReadFile(file);
         if (!data) return std::format("{}: can't read {}", what, file);
         const std::string actual = Sha512Base64(*data);
         if (actual != t.sha512) {

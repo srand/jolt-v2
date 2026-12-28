@@ -5,6 +5,8 @@
 #include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 
@@ -17,8 +19,6 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace os = gopp::os;
 
 namespace {
-
-bool exists(const std::string& p) { return !os::Stat(p).second; }
 
 std::vector<std::string> nodeVariables() {
     std::vector<std::string> out = {"NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS"};
@@ -86,7 +86,7 @@ std::variant<Digest, std::string> NodeIdentity(const std::string& version, const
     if (auto* err = std::get_if<std::string>(&npmId)) return *err;
     e.Bytes(std::get<Digest>(npmId));
     const std::string include = filepath::Join(prefix, "include", "node").str();
-    if (exists(include)) {
+    if (util::Exists(include)) {
         auto incId = TreeIdentity(include, index, dirs, "the node toolchain", "include/node", [](Encoder& x) { x.Field("node-headers"); });
         if (auto* err = std::get_if<std::string>(&incId)) return *err;
         e.Bytes(std::get<Digest>(incId));
@@ -114,7 +114,7 @@ Digest NodeNixIdentity(const std::string& version, const std::vector<std::string
 
 std::variant<std::string, std::string> NpmPackageDir(const std::string& npm_exe, const std::string& prefix) {
     using R = std::variant<std::string, std::string>;
-    auto isNpm = [](const std::string& dir) { return exists(filepath::Join(dir, "package.json").str()) && exists(filepath::Join(dir, "bin", "npm-cli.js").str()); };
+    auto isNpm = [](const std::string& dir) { return util::Exists(filepath::Join(dir, "package.json").str()) && util::Exists(filepath::Join(dir, "bin", "npm-cli.js").str()); };
     if (!npm_exe.empty()) {
         auto [real, err] = CanonicalPath(npm_exe);
         if (!err) {
@@ -137,7 +137,7 @@ std::variant<NodeToolchain, std::string> DiscoverNode(const std::string& node_ex
                                                       bool* discovered) {
     NodeToolchain t;
     auto [real, err] = CanonicalPath(node_exe);
-    if (err) return std::format("{} can't be resolved: {}", node_exe, ErrorMessage(err));
+    if (err) return std::format("{} can't be resolved: {}", node_exe, util::ErrnoText(err));
     t.node = real;
     t.prefix = filepath::Dir(filepath::Dir(t.node).str()).str();
     auto npm = NpmPackageDir(npm_exe, t.prefix);
@@ -157,7 +157,7 @@ std::variant<NodeToolchain, std::string> DiscoverNode(const std::string& node_ex
         }
         t.identity = NodeNixIdentity(t.version, t.store_paths);
         t.dirs = {t.node, t.npm};
-        if (exists(include)) t.dirs.push_back(include);
+        if (util::Exists(include)) t.dirs.push_back(include);
         return t;
     }
     auto id = NodeIdentity(t.version, t.node, t.npm, t.prefix, index, &t.dirs);

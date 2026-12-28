@@ -4,6 +4,7 @@
 #include "ident/run.hpp"
 
 #include "files/sys.hpp"
+#include "util/text.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/io.hpp>
@@ -51,17 +52,8 @@ bool writeParts(const std::string& path, const std::function<bool(gopp::bufio::W
 
 constexpr std::string_view storeDir = "/nix/store/";
 
-std::vector<std::string> lines(const std::string& text) {
-    std::vector<std::string> out;
-    std::stringstream ss(text);
-    for (std::string l; std::getline(ss, l);) {
-        if (!l.empty()) out.push_back(l);
-    }
-    return out;
-}
-
 std::string lastLine(const std::string& text) {
-    auto ls = lines(text);
+    auto ls = util::Lines(text);
     for (auto it = ls.rbegin(); it != ls.rend(); ++it) {
         if (it->find("error") != std::string::npos) return *it;
     }
@@ -251,7 +243,7 @@ public:
         auto out = ident::Output(argv, o);
         if (!out) return std::string("nix-store --check-validity failed or isn't on PATH");
         std::vector<std::string> missing;
-        for (const auto& l : lines(*out)) {
+        for (const auto& l : util::Lines(*out)) {
             if (l.starts_with(storeDir)) missing.push_back(l.substr(storeDir.size()));
         }
         return missing;

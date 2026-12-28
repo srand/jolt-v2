@@ -1,5 +1,6 @@
 #include "sbom/sbom.hpp"
 #include "cxx/fields.hpp"
+#include "util/text.hpp"
 
 #include <gopp/crypto/sha1.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -29,22 +30,6 @@ const std::vector<FieldDecl> licenseFields = {
     field("sha256", ValueType::MapOf(str())),
     field("license", ValueType::Optional(str())),
 };
-
-template <std::size_t N>
-std::string hexOf(const std::array<gopp::byte, N>& sum) {
-    static const char* digits = "0123456789abcdef";
-    std::string out;
-    out.reserve(N * 2);
-    for (auto b : sum) {
-        out += digits[static_cast<unsigned>(b) >> 4];
-        out += digits[static_cast<unsigned>(b) & 15];
-    }
-    return out;
-}
-
-bool isHex64(std::string_view s) {
-    return s.size() == 64 && std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
-}
 
 bool idChar(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'; }
 
@@ -555,7 +540,7 @@ std::variant<LicenseJob, FieldError> CheckLicense(const cxx::FieldValues& f, con
                 return FieldError{"sha256", in(std::format("{} has the name \"{}\", which isn't a name of {}", n("sha256"), name, n("files")))};
             }
             const std::string pin = v.Plain();
-            if (!pin.starts_with("sha256:") || !isHex64(std::string_view(pin).substr(7))) {
+            if (!pin.starts_with("sha256:") || !util::IsHex(std::string_view(pin).substr(7), 64)) {
                 return FieldError{"sha256", in(std::format("{} gives \"{}\" the value \"{}\", which isn't sha256: followed by 64 lower-case hexadecimal "
                                                            "characters",
                                                            n("sha256"), name, pin))};
@@ -709,13 +694,13 @@ std::string Uuid5(std::string_view name) {
     std::copy_n(sum.begin(), 16, b.begin());
     b[6] = static_cast<gopp::byte>((static_cast<unsigned>(b[6]) & 0x0f) | 0x50);
     b[8] = static_cast<gopp::byte>((static_cast<unsigned>(b[8]) & 0x3f) | 0x80);
-    const std::string h = hexOf(b);
+    const std::string h = util::Hex(b);
     return std::format("urn:uuid:{}-{}-{}-{}-{}", h.substr(0, 8), h.substr(8, 4), h.substr(12, 4), h.substr(16, 4), h.substr(20));
 }
 
-std::string Sha256Hex(std::string_view data) { return hexOf(gopp::sha256::Sum256(data)); }
-std::string Sha1Hex(std::string_view data) { return hexOf(gopp::sha1::Sum(data)); }
-std::string Sha512Hex(std::string_view data) { return hexOf(gopp::sha512::Sum512(data)); }
+std::string Sha256Hex(std::string_view data) { return util::Hex(gopp::sha256::Sum256(data)); }
+std::string Sha1Hex(std::string_view data) { return util::Hex(gopp::sha1::Sum(data)); }
+std::string Sha512Hex(std::string_view data) { return util::Hex(gopp::sha512::Sum512(data)); }
 
 bool IsLicenseFileName(std::string_view name) {
     std::string upper;

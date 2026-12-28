@@ -6,6 +6,8 @@
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
+#include "util/errors.hpp"
+#include "util/text.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -30,18 +32,6 @@ constexpr const char* queryCode =
     "print join(\"\\t\", grep { defined && length } map { $Config{$_} } qw(vendorlibexp vendorarchexp sitelibexp sitearchexp)), \"\\n\";\n"
     "my $c = $INC{'Config.pm'}; $c =~ s{/Config\\.pm$}{};\n"
     "print \"$c\\n\";\n";
-
-std::vector<std::string> linesOf(const std::string& s) {
-    std::vector<std::string> out;
-    for (std::size_t k = 0; k < s.size();) {
-        std::size_t nl = s.find('\n', k);
-        std::string l = s.substr(k, nl == std::string::npos ? std::string::npos : nl - k);
-        k = nl == std::string::npos ? s.size() : nl + 1;
-        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
-        out.push_back(l);
-    }
-    return out;
-}
 
 std::vector<std::string> splitTabs(const std::string& s) {
     std::vector<std::string> out;
@@ -93,7 +83,7 @@ std::variant<PerlInfo, std::string> QueryPerl(const std::string& exe, const EnvO
         std::string first = failed.substr(0, failed.find('\n'));
         return std::format("{} can't be asked for its version{}", exe, first.empty() ? std::string() : ": " + first);
     }
-    auto lines = linesOf(*out);
+    auto lines = util::LinesTrimmed(*out);
     if (lines.size() < 5 || lines[0].empty() || lines[1].empty() || lines[2].empty()) {
         return std::format("{} printed \"{}\", not its version and library directories", exe, *out);
     }
@@ -205,7 +195,7 @@ std::variant<PerlToolchain, std::string> DiscoverPerl(const std::string& exe, Wo
                                                       const std::string& nix_store_path, bool probe, bool* discovered) {
     PerlToolchain t;
     auto [real, err] = CanonicalPath(exe);
-    if (err) return std::format("{} can't be resolved: {}", exe, ErrorMessage(err));
+    if (err) return std::format("{} can't be resolved: {}", exe, util::ErrnoText(err));
     t.exe = real;
     auto q = cachedQueryPerl(t.exe, env, cache_dir, probe, discovered);
     if (auto* e = std::get_if<std::string>(&q)) return *e;

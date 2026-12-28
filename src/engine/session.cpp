@@ -58,6 +58,8 @@
 #include "keep/codec.hpp"
 #include "keep/store.hpp"
 #include "sec/client.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/context.hpp>
@@ -100,15 +102,7 @@ constexpr std::size_t maxChain = 1000;
 
 std::optional<std::string> readFile(const std::string& p) {
     files::RecordFile(p);  // a recipe or other workspace file jolt monitor watches (ENGINE-017)
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
-// The error's text, as strerror writes its errno.
-std::string errText(const gopp::error& err) {
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
-    return err ? std::string(err.Error().view()) : std::string();
+    return util::ReadFile(p);
 }
 
 // p below dir, as std::filesystem's dir / p writes it: p itself if it is
@@ -137,47 +131,6 @@ std::string parentPath(const std::string& p) {
 
 // p's last element as std::filesystem's filename gives it.
 std::string fileName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
-
-// p made absolute, with the symbolic links of the part of it that exists
-// resolved (std::filesystem's weakly_canonical); an error if a part can't
-// be looked at.
-std::pair<std::string, gopp::error> weaklyCanonical(const std::string& p) {
-    auto [abs, err] = filepath::Abs(p);
-    if (err) return {p, err};
-    std::string head = abs.str(), tail;
-    for (;;) {
-        auto [real, rerr] = filepath::EvalSymlinks(head);
-        if (!rerr) return {tail.empty() ? real.str() : filepath::Join(real, tail).str(), nullptr};
-        if (!gopp::errors::Is(rerr, gopp::syscall::ENOENT_) && !gopp::errors::Is(rerr, gopp::syscall::ENOTDIR_)) return {p, rerr};
-        std::string parent = filepath::Dir(head).str();
-        if (parent == head) return {abs.str(), nullptr};
-        tail = tail.empty() ? filepath::Base(head).str() : filepath::Join(filepath::Base(head), tail).str();
-        head = parent;
-    }
-}
-
-// Copies the file from to to, replacing it, with from's permissions
-// (std::filesystem's copy_file with overwrite_existing).
-gopp::error copyFile(const std::string& from, const std::string& to) {
-    auto [in, err] = os::Open(from);
-    if (err) return err;
-    auto [fi, serr] = in->Stat();
-    if (serr) {
-        in->Close();
-        return serr;
-    }
-    const os::FileMode mode = fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky);
-    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, mode);
-    if (oerr) {
-        in->Close();
-        return oerr;
-    }
-    auto [n, cerr] = gopp::io::Copy(*out, *in);
-    in->Close();
-    if (!cerr) cerr = out->Chmod(mode);
-    if (auto e = out->Close(); !cerr) cerr = e;
-    return cerr;
-}
 
 // Parses one recipe file and checks its format (DSL-001, DSL-017).
 std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const std::string& rel, const std::map<std::string, std::string>& sources,
@@ -2822,7 +2775,7 @@ private:
                 if (autotools::CopyTree(from, to)) continue;
             } else {
                 os::MkdirAll(filepath::Dir(to), 0777);
-                if (copyFile(from, to)) continue;
+                if (util::CopyFile(from, to, true)) continue;
             }
         }
         std::lock_guard lock(keptMu_);
@@ -3841,8 +3794,8 @@ private:
                     if (d->IsDir() && d->Name() == ".jolt") return filepath::SkipDir;
                     if (d->Type().IsRegular()) {
                         // As std::filesystem's relative: both resolved.
-                        auto [cp, perr] = weaklyCanonical(std::string(p));
-                        auto [cb, berr] = weaklyCanonical(base);
+                        auto [cp, perr] = util::WeaklyCanonicalOrError(std::string(p));
+                        auto [cb, berr] = util::WeaklyCanonicalOrError(base);
                         auto [rel, rerr] = filepath::Rel(cb, cp);
                         paths.insert(perr || berr || rerr ? std::string() : rel.str());
                     }
@@ -4609,7 +4562,7 @@ private:
     // of every workspace it includes, at any depth, and reads their
     // jolt.workspace files (DSL-022).
     std::optional<IncludeError> loadIncludes() {
-        const std::string canonRoot = weaklyCanonical(root_).first;
+        const std::string canonRoot = util::WeaklyCanonicalOrError(root_).first;
         struct Entry {
             std::string file;
             dsl::Pos pos;
@@ -4656,8 +4609,8 @@ private:
                     continue;
                 }
                 // Where it is, after symbolic links are resolved.
-                auto [dir, cerr] = weaklyCanonical(below(wroot, inc.dir));
-                if (cerr) return fail(std::format("can't read the included directory \"{}\": {}", inc.dir, errText(cerr)));
+                auto [dir, cerr] = util::WeaklyCanonicalOrError(below(wroot, inc.dir));
+                if (cerr) return fail(std::format("can't read the included directory \"{}\": {}", inc.dir, util::ErrnoText(cerr)));
                 auto [inWRel, inWErr] = filepath::Rel(wroot, dir);
                 std::string inW = inWErr ? std::string() : inWRel.str();
                 if (inW.empty() || inW == ".." || inW.starts_with("../")) {
@@ -4763,7 +4716,7 @@ private:
         } cleanup{work};
         os::RemoveAll(work);
         if (auto err = os::MkdirAll(filepath::Join(work, "archive"), 0777)) {
-            return IncludeError{1, std::format("the remote include {}: can't create {}: {}", inc.url, work, errText(err)), false};
+            return IncludeError{1, std::format("the remote include {}: can't create {}: {}", inc.url, work, util::ErrnoText(err)), false};
         }
         const std::string file = below(filepath::Join(work, "archive").str(), j.filename);
         const std::string key = ident::Hex(ident::HashBytes("jolt remote include archive\n" + inc.sha256));
@@ -4789,7 +4742,7 @@ private:
         // Another build of this checkout may have placed it first.
         if (auto err = os::Rename(tree, dest)) {
             if (auto [fi, serr] = os::Stat(dest); serr || !fi->IsDir()) {
-                return IncludeError{1, std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, errText(err)), false};
+                return IncludeError{1, std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, util::ErrnoText(err)), false};
             }
         }
         return true;
@@ -4911,7 +4864,7 @@ private:
                         if (!e->Type().IsRegular()) continue;
                         if (name.ends_with(".rules") || name.ends_with(".classes")) addParse(ctx, below(rules, name));
                     }
-                    if (err) return std::format("{}: can't read the rules directory: {}", rules.empty() ? std::string(".") : rules, errText(err));
+                    if (err) return std::format("{}: can't read the rules directory: {}", rules.empty() ? std::string(".") : rules, util::ErrnoText(err));
                     return std::nullopt;
                 }, /*runs_after_stop=*/true, [this] { parsingDone(); }});
             }
@@ -9522,7 +9475,7 @@ private:
                         if (auto e = autotools::CopyTree(from, dest)) failed = *e;
                     } else {
                         os::MkdirAll(filepath::Dir(to), 0777);
-                        if (auto e = copyFile(from, to)) failed = std::format("{}: {}", to, errText(e));
+                        if (auto e = util::CopyFile(from, to, true)) failed = std::format("{}: {}", to, util::ErrnoText(e));
                     }
                 } else if (fp) {
                     std::vector<cache::LocalCache::Linked> linked;
@@ -9819,7 +9772,7 @@ private:
                 if (auto [fi, err] = os::Stat(from); !err && fi->IsDir()) continue;
                 const std::string to = below(dir, placement(f, taskDir));
                 os::MkdirAll(filepath::Dir(to), 0777);
-                if (auto err = copyFile(from, to)) return std::format("{}: {}", to, errText(err));
+                if (auto err = util::CopyFile(from, to, true)) return std::format("{}: {}", to, util::ErrnoText(err));
             }
             // Placed: from now on it finishes, unless the build stopped first.
             if (!ctx.Commit()) return stopped();

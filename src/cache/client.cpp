@@ -6,6 +6,8 @@
 #include "sec/grpc.hpp"
 
 #include "cache_grpc.pb.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/errors.hpp>
@@ -14,7 +16,6 @@
 #include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
-#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <algorithm>
@@ -70,37 +71,8 @@ std::variant<std::string, std::string> targetOf(const std::string& url) {
     return std::variant<std::string, std::string>(std::in_place_index<0>, rest);
 }
 
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(asStringView(data));
-}
-
 // A downloaded file's mode: owner-only, executable if its flag says so.
 void setMode(const std::string& p, bool executable) { (void)os::Chmod(p, executable ? 0700 : 0600); }
-
-// strerror's message for a system call's error, as std::error_code gave it.
-std::string message(const gopp::error& err) {
-    if (!err) return {};
-    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
-    return std::string(err->Error().view());
-}
-
-// Copies the file from to to, replacing it, with from's permissions, as
-// std::filesystem::copy_file with overwrite_existing did.
-gopp::error copyFile(const std::string& from, const std::string& to) {
-    auto [in, err] = os::Open(from);
-    if (err) return err;
-    auto [fi, serr] = in->Stat();
-    if (serr) return serr;
-    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
-    if (oerr) return oerr;
-    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
-    auto [n, cerr] = io::Copy(*out, *in);
-    (void)n;
-    auto clerr = out->Close();
-    return cerr ? cerr : clerr;
-}
 
 // Cancels a streamed call's context when no message has passed for the
 // timeout (CACHE-002): Progress after each message, Stop when it ends.
@@ -692,7 +664,7 @@ CallError Client::pushObjects(const BuildId& build, const std::string& dir, cons
         if (path.empty()) {
             content = output;
         } else {
-            auto c = readFile(at);
+            auto c = util::ReadFile(at);
             if (!c) return CallError{codes::Canceled, std::format("can't read {}", at)};
             content = std::move(*c);
         }
@@ -757,7 +729,7 @@ Client::Result<Client::Downloaded> Client::downloadInto(Downloaded d, const std:
         if (f.IsDirectory()) {
             // An empty directory, created (CACHE-005).
             const std::string at = filepath::Join(dir, f.path).str();
-            if (auto err = os::MkdirAll(at, 0777)) return CallError{codes::Canceled, std::format("can't write {}: {}", at, message(err))};
+            if (auto err = os::MkdirAll(at, 0777)) return CallError{codes::Canceled, std::format("can't write {}: {}", at, util::ErrnoText(err))};
             continue;
         }
         if (f.IsLink()) continue;  // placed below, once the files are
@@ -810,12 +782,12 @@ Client::Result<Client::Downloaded> Client::downloadInto(Downloaded d, const std:
             if (werr) return CallError{codes::Canceled, std::format("can't write {}", first)};
         }
         if (h.Final() != digest) return CallError{codes::DataLoss, "a downloaded object doesn't match its hash"};
-        if (d.manifest.output && digest == d.manifest.output->digest) d.output = readFile(first).value_or("");
+        if (d.manifest.output && digest == d.manifest.output->digest) d.output = util::ReadFile(first).value_or("");
         for (const FileEntry* f : targets) {
             const std::string to = filepath::Join(dir, f->path).str();
             if (to != first) {
                 (void)os::MkdirAll(filepath::Dir(to), 0777);
-                if (auto err = copyFile(first, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, message(err))};
+                if (auto err = CopyFile(first, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, util::ErrnoText(err))};
             }
             setMode(to, f->executable);
         }

@@ -3,8 +3,9 @@
 #include "k8s/manifests.hpp"
 #include "files/paths.hpp"
 #include "oci/oci.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
-#include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/json.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
@@ -25,45 +26,9 @@ namespace filepath = jolt::paths;
 
 namespace {
 
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return s;
-}
-
-std::string hexOf(std::string_view data) {
-    auto sum = gopp::sha256::Sum256(data);
-    std::string out;
-    for (auto b : sum) out += std::format("{:02x}", static_cast<unsigned>(b));
-    return out;
-}
-
-std::string quote(std::string_view s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<unsigned>(c));
-            else out += c;
-        }
-    }
-    return out + "\"";
-}
-
 int lineAt(std::string_view text, std::size_t offset) {
     offset = std::min(offset, text.size());
     return 1 + static_cast<int>(std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(offset), '\n'));
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
 }
 
 bool isFile(const std::string& p) {
@@ -82,7 +47,7 @@ std::string canonical(const yaml::Node* n, int depth = 0) {
         std::map<std::string, std::string> m;
         for (std::size_t k = 0; k + 1 < n->Content.size(); k += 2) m[n->Content[k]->Value.str()] = canonical(n->Content[k + 1].get(), depth + 1);
         std::string s = "{";
-        for (const auto& [k, v] : m) s += (s.size() > 1 ? "," : "") + quote(k) + ":" + v;
+        for (const auto& [k, v] : m) s += (s.size() > 1 ? "," : "") + util::JsonQuote(k) + ":" + v;
         return s + "}";
     }
     if (n->Kind == yaml::SequenceNode) {
@@ -93,7 +58,7 @@ std::string canonical(const yaml::Node* n, int depth = 0) {
     const std::string tag = n->ShortTag().str();
     if (tag == "!!null") return "null";
     if (tag == "!!bool" || tag == "!!int" || tag == "!!float") return n->Value.str();
-    return quote(n->Value.view());
+    return util::JsonQuote(n->Value.view());
 }
 
 // A parsed version, a constraint term's: partial (with how many parts it
@@ -166,9 +131,9 @@ Version bump(Version v, int part) {
 }  // namespace
 
 std::optional<Version> ParseVersion(std::string_view s) {
-    auto p = parsePartial(trim(s));
+    auto p = parsePartial(util::Trim(s));
     if (!p || p->parts == 0) return std::nullopt;
-    p->v.text = std::string(trim(s));
+    p->v.text = std::string(util::Trim(s));
     return p->v;
 }
 
@@ -195,7 +160,7 @@ int Compare(const Version& a, const Version& b) {
 
 std::optional<Constraint> Constraint::Parse(std::string_view text) {
     Constraint c;
-    std::string s(trim(text));
+    std::string s(util::Trim(text));
     if (s.empty()) return std::nullopt;
     for (std::size_t at = 0; at <= s.size();) {
         std::size_t bar = s.find("||", at);
@@ -332,7 +297,7 @@ std::variant<Chart, std::string> ParseChart(std::string_view text) {
     } else if (deps && !(deps->Kind == yaml::ScalarNode && deps->ShortTag().view() == "!!null")) {
         return std::string("its dependencies isn't a list");
     }
-    c.input_hash = hexOf(deps && deps->Kind == yaml::SequenceNode ? canonical(deps) : std::string("[]"));
+    c.input_hash = util::Sha256Hex(deps && deps->Kind == yaml::SequenceNode ? canonical(deps) : std::string("[]"));
     return c;
 }
 
@@ -373,14 +338,14 @@ std::string WriteLock(const Lock& lock) {
     for (const auto& [k, e] : lock.dependencies) {
         s += first ? "\n" : ",\n";
         first = false;
-        s += "    " + quote(k) + ": {\n";
-        s += "      \"chart\": " + quote(e.chart) + ",\n";
-        s += "      \"digest\": " + quote(e.digest) + ",\n";
-        s += "      \"version\": " + quote(e.version) + "\n";
+        s += "    " + util::JsonQuote(k) + ": {\n";
+        s += "      \"chart\": " + util::JsonQuote(e.chart) + ",\n";
+        s += "      \"digest\": " + util::JsonQuote(e.digest) + ",\n";
+        s += "      \"version\": " + util::JsonQuote(e.version) + "\n";
         s += "    }";
     }
     s += first ? "},\n" : "\n  },\n";
-    s += "  \"input_hash\": " + quote(lock.input_hash) + ",\n";
+    s += "  \"input_hash\": " + util::JsonQuote(lock.input_hash) + ",\n";
     s += "  \"version\": 1\n}\n";
     return s;
 }
@@ -481,7 +446,7 @@ std::variant<std::map<std::string, std::vector<IndexEntry>>, std::string> fetchI
                                                                                       const download::Options& o) {
     const std::string file = filepath::Join(tmp, "index.yaml").str();
     if (auto e = fetch(repo + "/index.yaml", file, o)) return *e;
-    auto text = readFile(file);
+    auto text = util::ReadFile(file);
     (void)gos::Remove(file);
     if (!text) return std::format("{}/index.yaml can't be read", repo);
     auto parsed = ParseIndex(*text);
@@ -526,9 +491,9 @@ std::optional<std::string> PullChart(const LockEntry& c, const std::string& arch
     }
     if (!entry || entry->urls.empty()) return fail(std::format("{}/index.yaml has no version {} of {} with a URL", repo, c.version, name));
     if (auto e = fetch(resolveUrl(repo, entry->urls.front()), archive, o)) return fail(*e);
-    auto bytes = readFile(archive);
+    auto bytes = util::ReadFile(archive);
     if (!bytes) return fail(std::format("{} can't be read", archive));
-    const std::string got = "sha256:" + hexOf(*bytes);
+    const std::string got = "sha256:" + util::Sha256Hex(*bytes);
     if (got != c.digest) return fail(std::format("the archive has the hash {}, but the digest {} is pinned", got, c.digest));
     return std::nullopt;
 }
@@ -551,7 +516,7 @@ struct Locker {
 
     std::optional<std::string> lock(const std::string& dir, const std::string& shown) {
         if (!visiting.insert(filepath::Clean(dir).str()).second) return std::nullopt;
-        auto text = readFile(filepath::Join(dir, "Chart.yaml").str());
+        auto text = util::ReadFile(filepath::Join(dir, "Chart.yaml").str());
         if (!text) return std::format("{}: there is no Chart.yaml", shown);
         auto parsed = ParseChart(*text);
         if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: Chart.yaml: {}", shown, *e);
@@ -607,10 +572,10 @@ struct Locker {
                 if (ie->urls.empty()) return fail(std::format("{}/index.yaml gives no URL of {} {}", repo, d.name, *chosen));
                 const std::string file = filepath::Join(tmp, d.name + "-" + *chosen + ".tgz").str();
                 if (auto e = fetch(resolveUrl(repo, ie->urls.front()), file, o)) return fail(*e);
-                auto bytes = readFile(file);
+                auto bytes = util::ReadFile(file);
                 (void)gos::Remove(file);
                 if (!bytes) return fail(std::format("{} can't be read", file));
-                const std::string hex = hexOf(*bytes);
+                const std::string hex = util::Sha256Hex(*bytes);
                 std::string want = ie->digest;
                 if (want.starts_with("sha256:")) want = want.substr(7);
                 if (!want.empty() && want != hex) {
@@ -626,7 +591,7 @@ struct Locker {
         const std::string file = filepath::Join(dir, LockFileName).str();
         const std::string shownFile = shown == "." ? std::string(LockFileName) : shown + "/" + LockFileName;
         const std::string written = WriteLock(lock);
-        auto old = readFile(file);
+        auto old = util::ReadFile(file);
         Lock before;
         if (old) {
             auto p = ParseLock(*old);

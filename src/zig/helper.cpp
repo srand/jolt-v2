@@ -9,6 +9,7 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/process.hpp"
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
@@ -92,13 +93,6 @@ bool summary(const std::string& line) {
     return false;
 }
 
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
-
 struct Options {
     std::string mode, zig, tmp, suite, report;
     std::vector<std::string> args;
@@ -125,7 +119,7 @@ int run(const Options& o) {
     opts.failed_output = &failed;
     auto out = ident::Output(argv, opts);
     const std::string output = out ? *out : failed;
-    const int code = exitCode(status);
+    const int code = util::ExitCode(status);
     if (o.mode == "test" && !o.report.empty()) {
         auto tests = ParseTestOutput(output);
         // The report of the tests that ran; none if they didn't, as when

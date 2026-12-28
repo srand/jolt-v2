@@ -2,16 +2,16 @@
 #include "files/paths.hpp"
 
 #include "files/acl.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/string.hpp>
-#include <gopp/syscall.hpp>
 
 #include <format>
 #include <random>
-#include <system_error>
 
 namespace jolt::sec {
 
@@ -19,18 +19,6 @@ using namespace gopp;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-std::optional<std::string> readAll(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(asStringView(data));
-}
-
-// strerror's message for a system call's error, as std::error_code gave it.
-std::string message(const gopp::error& err) {
-    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
-    return std::string(err->Error().view());
-}
 
 // The variable's value, or fallback if it isn't set.
 std::string envOr(std::string_view name, std::string_view fallback) {
@@ -90,7 +78,7 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
                                       source.file, seen.exposed->account, files::IcaclsHint(source.file, seen.exposed->owner))};
     }
 #endif
-    auto text = readAll(source.file);
+    auto text = util::ReadFile(source.file);
     if (!text) return TokenError{std::format("{}: can't read the token file", source.file)};
     std::string t = trimmed(*text);
     if (t.empty()) return std::optional<std::string>{};
@@ -104,14 +92,14 @@ std::optional<std::string> WriteTokenFile(const std::string& file, std::string_v
     std::string dir = slash == std::string::npos ? std::string() : file.substr(0, slash);
     if (slash == 0) dir = "/";
     if (!dir.empty() && os::Stat(dir).second) {
-        if (auto err = os::MkdirAll(dir, 0777)) return std::format("{}: can't create the directory: {}", dir, message(err));
+        if (auto err = os::MkdirAll(dir, 0777)) return std::format("{}: can't create the directory: {}", dir, util::ErrnoText(err));
         (void)os::Chmod(dir, 0700);
     }
     // Written aside with mode 0600 from the start, then renamed over the old one.
     std::mt19937_64 rng(std::random_device{}());
     const std::string tmp = file + std::format(".{:016x}.tmp", rng());
     auto [f, oerr] = os::OpenFile(tmp, os::O_WRONLY_ | os::O_CREATE_ | os::O_EXCL_, 0600);
-    if (oerr) return std::format("{}: can't write the token file: {}", file, message(oerr));
+    if (oerr) return std::format("{}: can't write the token file: {}", file, util::ErrnoText(oerr));
     std::string content = std::string(token) + "\n";
     bool ok = !f->Chmod(0600);
     if (ok) ok = !f->WriteString(content).second;
@@ -129,7 +117,7 @@ std::optional<std::string> WriteTokenFile(const std::string& file, std::string_v
     }
     if (auto err = os::Rename(tmp, file)) {
         (void)os::Remove(tmp);
-        return std::format("{}: can't write the token file: {}", file, message(err));
+        return std::format("{}: can't write the token file: {}", file, util::ErrnoText(err));
     }
     return std::nullopt;
 }
@@ -139,7 +127,7 @@ std::string SystemRootsPEM() {
     // SSL_CERT_DIR).
     std::string out;
     auto addFile = [&](const std::string& p) -> bool {
-        auto t = readAll(p);
+        auto t = util::ReadFile(p);
         if (!t || t->find("-----BEGIN CERTIFICATE-----") == std::string::npos) return false;
         out += *t;
         if (!out.ends_with("\n")) out += "\n";

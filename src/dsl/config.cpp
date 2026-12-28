@@ -395,16 +395,6 @@ std::string joined(const std::vector<std::string>& parts) {
     return s;
 }
 
-// The dotted name of a name or member expression, or "" if it isn't one.
-std::string dottedName(const Expr& e) {
-    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
-    if (e.kind == Expr::Kind::member) {
-        std::string base = dottedName(*e.args[0]);
-        return base.empty() ? base : base + "." + e.text;
-    }
-    return {};
-}
-
 class Loader {
 public:
     Loader(const File& f, const Toolchains& toolchains) : f_(f), toolchains_(toolchains), ctx_{f.path, {}, nullptr} {}
@@ -413,7 +403,7 @@ public:
         std::vector<std::string> order;
         for (const auto& s : f_.stmts) {
             if (s.kind != Stmt::Kind::block || s.keyword != "config") continue;
-            const std::string name = s.label ? dottedName(*s.label) : std::string();
+            const std::string name = s.label ? DottedName(*s.label) : std::string();
             if (name.empty()) fail(s.pos, "a configuration needs a name: config <name> { ... }");
             // Parts of letters, digits, _ and - joined by "." (DSL-005).
             if (auto bad = BadNamePart(name, true)) fail(s.pos, BadNameMessage("configuration", name, *bad, true));
@@ -538,7 +528,7 @@ private:
         chain_.push_back(name);
         Resolved r;
         if (s.base) {
-            const std::string base = dottedName(*s.base);
+            const std::string base = DottedName(*s.base);
             const Pos at = s.base->pos;
             if (base.empty()) fail(at, std::format("the base of the configuration \"{}\" is the name of a configuration: config <name> : <base> {{ ... }}", name));
             if (base == "host") {

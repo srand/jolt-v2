@@ -1,6 +1,7 @@
 #include "download/credentials.hpp"
 
 #include "dsl/eval.hpp"
+#include "util/text.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
@@ -16,11 +17,6 @@
 namespace jolt::download {
 
 namespace {
-
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
 
 bool digits(std::string_view s) { return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; }); }
 
@@ -224,7 +220,7 @@ std::optional<Endpoint> EndpointOf(const std::string& url) {
     std::string authority;
     auto scheme = url.find("://");
     if (scheme != std::string::npos) {
-        e.scheme = lower(url.substr(0, scheme));
+        e.scheme = util::Lower(url.substr(0, scheme));
         if (e.scheme != "https" && e.scheme != "http" && e.scheme != "ssh") return std::nullopt;
         std::size_t start = scheme + 3;
         std::size_t end = url.find_first_of("/?#", start);
@@ -243,7 +239,7 @@ std::optional<Endpoint> EndpointOf(const std::string& url) {
             e.user = authority.substr(0, at);
             authority = authority.substr(at + 1);
         }
-        e.host = lower(authority);
+        e.host = util::Lower(authority);
         // A single letter is a drive, as git takes C:/path.
         if (e.host.size() < 2 || e.host.find(':') != std::string::npos) return std::nullopt;
         return e;
@@ -255,13 +251,13 @@ std::optional<Endpoint> EndpointOf(const std::string& url) {
     if (authority.starts_with("[")) {
         auto close = authority.find(']');
         if (close == std::string::npos) return std::nullopt;
-        e.host = lower(authority.substr(0, close + 1));
+        e.host = util::Lower(authority.substr(0, close + 1));
         std::string rest = authority.substr(close + 1);
         if (rest.starts_with(":")) e.port = rest.substr(1);
         else if (!rest.empty()) return std::nullopt;
     } else {
         auto colon = authority.rfind(':');
-        e.host = lower(authority.substr(0, colon));
+        e.host = util::Lower(authority.substr(0, colon));
         if (colon != std::string::npos) e.port = authority.substr(colon + 1);
     }
     if (e.host.empty() || (!e.port.empty() && !digits(e.port))) return std::nullopt;
@@ -353,18 +349,7 @@ std::vector<std::string> Credentials::Values() const {
     return handed_;
 }
 
-std::string Credentials::Redact(std::string text) const {
-    std::vector<std::string> values = Values();
-    std::sort(values.begin(), values.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-    for (const auto& v : values) {
-        if (v.empty()) continue;
-        for (std::size_t at = 0; (at = text.find(v, at)) != std::string::npos;) {
-            text.replace(at, v.size(), "****");
-            at += 4;
-        }
-    }
-    return text;
-}
+std::string Credentials::Redact(std::string text) const { return util::Redact(std::move(text), Values()); }
 
 std::vector<std::string> Credentials::HostsOf(const std::vector<std::string>& urls) const {
     std::set<std::string> out;

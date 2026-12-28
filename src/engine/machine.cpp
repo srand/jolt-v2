@@ -8,6 +8,8 @@
 
 #include "files/sys.hpp"
 #include "util/errors.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/os.hpp>
 #if !defined(_WIN32)
@@ -101,11 +103,6 @@ private:
     }
 };
 
-std::string upper(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return s;
-}
-
 std::vector<std::pair<std::string, std::string>> processEnvironment() {
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& e : os::Environ()) {
@@ -159,27 +156,6 @@ std::optional<std::string> refusedFile(const std::string& file) {
 }
 #endif
 
-// p with its symbolic links resolved, as far as it exists, made absolute
-// (std::filesystem's weakly_canonical); p itself if it can't be.
-std::string weaklyCanonical(const std::string& p) {
-    auto [abs, err] = filepath::Abs(p);
-    if (err) return p;
-    std::string head = abs.str(), tail;
-    for (;;) {
-        if (auto [real, rerr] = filepath::EvalSymlinks(head); !rerr) return tail.empty() ? real.str() : filepath::Join(real, tail).str();
-        std::string parent = filepath::Dir(head).str();
-        if (parent == head) return abs.str();
-        tail = tail.empty() ? filepath::Base(head).str() : filepath::Join(filepath::Base(head), tail).str();
-        head = parent;
-    }
-}
-
-// A secret's name: an identifier in lower case (SANDBOX-007).
-bool secretName(const std::string& n) {
-    if (n.empty() || !(std::islower(static_cast<unsigned char>(n[0])) || n[0] == '_')) return false;
-    return std::all_of(n.begin(), n.end(), [](char c) { return std::islower(static_cast<unsigned char>(c)) || std::isdigit(static_cast<unsigned char>(c)) || c == '_'; });
-}
-
 }  // namespace
 
 std::variant<MachineFile, std::string> LoadMachineFile(const std::string& file) {
@@ -205,7 +181,7 @@ bool OffersKvm(const Machine& m) {
 #endif
 }
 
-std::string SecretVariable(const std::string& name) { return "JOLT_SECRET_" + upper(name); }
+std::string SecretVariable(const std::string& name) { return "JOLT_SECRET_" + util::Upper(name); }
 
 SecretValue LookUpSecret(const Machine& m, const std::string& name) {
     SecretValue out;
@@ -268,7 +244,7 @@ std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m
         if (!k.starts_with("JOLT_SECRET_") || k.size() == 12) continue;
         std::string name = k.substr(12);
         for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (secretName(name) && SecretVariable(name) == k) caps.insert("secret." + name);
+        if (util::IsLowerIdentifier(name) && SecretVariable(name) == k) caps.insert("secret." + name);
     }
     if (m.secrets_dir) {
         if (auto [fi, serr] = os::Stat(*m.secrets_dir); !serr && fi->IsDir()) {
@@ -276,7 +252,7 @@ std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m
             auto [entries, rerr] = os::ReadDir(*m.secrets_dir);
             for (const auto& entry : entries) {
                 std::string name = entry->Name().str();
-                if (!secretName(name)) continue;
+                if (!util::IsLowerIdentifier(name)) continue;
                 std::string file = below(*m.secrets_dir, name);
                 // A regular file, or a symbolic link to one.
                 if (auto [efi, eerr] = os::Stat(file); eerr || !efi->Mode().IsRegular()) continue;
@@ -305,21 +281,6 @@ bool CapsWatch::Check(std::string* error) {
     return true;
 }
 
-std::string Redact(std::string text, const std::vector<std::string>& secrets) {
-    std::vector<std::string> values;
-    for (const auto& s : secrets) {
-        if (!s.empty()) values.push_back(s);
-    }
-    std::sort(values.begin(), values.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-    for (const auto& v : values) {
-        for (std::size_t at = 0; (at = text.find(v, at)) != std::string::npos;) {
-            text.replace(at, v.size(), "****");
-            at += 4;
-        }
-    }
-    return text;
-}
-
 DeviceLock& DeviceLock::operator=(DeviceLock&& o) noexcept {
     if (this != &o) {
         if (f_) f_->Close();
@@ -338,7 +299,7 @@ std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(con
     // Shared by every user's builds and workers on the machine.
     os::Chmod(dir, os::ModeSticky | 0777);
     // By the device's path, whatever name a build or worker gives it.
-    std::string real = weaklyCanonical(path);
+    std::string real = util::WeaklyCanonical(path);
     std::string file = below(dir, ident::Hex(ident::HashBytes(real)).substr(0, 32) + ".lock");
     auto [f, err] = os::OpenFile(file, os::O_RDWR_ | os::O_CREATE_, 0666);
     if (err) return std::format("can't open the lock of the device {}: {}: {}", path, file, util::ErrnoText(err));

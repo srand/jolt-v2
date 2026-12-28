@@ -2,12 +2,13 @@
 #include "files/paths.hpp"
 
 #include "cache/links.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
-#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -24,13 +25,6 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
-// The C library's text of the error's errno, as strerror(3) words it; the
-// error's own text if it has none.
-std::string errnoText(const gopp::error& e) {
-    if (auto* en = errors::As<syscall::Errno>(e)) return std::strerror(en->Code);
-    return e.Error().str();
-}
-
 // Copies the file from to the new file to, with from's permission bits;
 // with overwrite, to may exist and is replaced, otherwise it may not exist.
 gopp::error copyFile(const std::string& from, const std::string& to, bool overwrite) {
@@ -44,12 +38,6 @@ gopp::error copyFile(const std::string& from, const std::string& to, bool overwr
     if (!werr) werr = out->Chmod(fi->Mode() & (fs::ModePerm | fs::ModeSetuid | fs::ModeSetgid | fs::ModeSticky));
     auto closeErr = out->Close();
     return werr ? werr : closeErr;
-}
-
-// Whether path is a regular file, following a symbolic link.
-bool isRegularFile(const std::string& path) {
-    auto [fi, err] = os::Stat(path);
-    return !err && fi->Mode().IsRegular();
 }
 
 }  // namespace
@@ -150,7 +138,7 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
         auto got = local_.Get({d});
         auto t = got.contains(d) ? Tree::Decode(got.at(d)) : std::nullopt;
         if (!t) return std::format("the tree {} isn't held here", ident::Hex(d));
-        if (auto err = os::MkdirAll(at, 0777)) return std::format("{}: can't create the directory: {}", at, errnoText(err));
+        if (auto err = os::MkdirAll(at, 0777)) return std::format("{}: can't create the directory: {}", at, util::ErrnoText(err));
         // An empty directory: an empty tree object (CACHE-005), which a
         // link's copy may name.
         if (copies && t->entries.empty() && !rel.empty()) {
@@ -175,7 +163,7 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
                 break;
             case EntryKind::symlink:
                 if (copies) break;  // below
-                if (auto err = os::Symlink(e.target, p)) return std::format("{}: can't create the link: {}", p, errnoText(err));
+                if (auto err = os::Symlink(e.target, p)) return std::format("{}: can't create the link: {}", p, util::ErrnoText(err));
                 break;
             case EntryKind::file:
             case EntryKind::executable: {
@@ -184,7 +172,7 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
                     // An executable copy beside the object, as links share
                     // their permissions.
                     std::string x = from + ".x";
-                    if (!isRegularFile(x)) {
+                    if (!util::IsRegularFile(x)) {
                         std::string tmp = x + ".tmp";
                         copyFile(from, tmp, true);
                         os::Chmod(tmp, 0555);
@@ -194,7 +182,7 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
                 }
                 if (os::Link(from, p)) {
                     // Another file system: a read-only copy.
-                    if (auto err = copyFile(from, p, false)) return std::format("{}: can't place the file: {}", p, errnoText(err));
+                    if (auto err = copyFile(from, p, false)) return std::format("{}: can't place the file: {}", p, util::ErrnoText(err));
                     if (auto [fi, serr] = os::Stat(p); !serr) os::Chmod(p, fi->Mode() & ~fs::FileMode(0222));
                 }
                 break;

@@ -1,5 +1,6 @@
 #include "pkgconfig/pkgconfig.hpp"
 #include "files/paths.hpp"
+#include "util/files.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -28,12 +29,6 @@ std::string trim(std::string_view s) {
     while (a < b && isSpace(s[a])) ++a;
     while (b > a && isSpace(s[b - 1])) --b;
     return std::string(s.substr(a, b - a));
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
 }
 
 // The directory p is in: "" for a name without one ("t.pc"), as
@@ -323,7 +318,7 @@ std::variant<const Module*, std::monostate, std::string> Resolver::Find(const st
         // Inside a root, read below it (SANDBOX-008).
         const std::string at = root_.empty() ? file : filepath::Join(root_, file).str();
         if (auto [fi, err] = gos::Stat(at); err || !fi->Mode().IsRegular()) continue;
-        auto text = readFile(at);
+        auto text = util::ReadFile(at);
         if (!text) return std::format("{}: can't be read", file);
         auto m = Parse(*text, name, file, d.relocate);
         if (auto* e = std::get_if<std::string>(&m)) return *e;
@@ -774,7 +769,7 @@ int Main(const std::vector<std::string>& args, const std::vector<SearchDir>& dir
 std::vector<SearchDir> JobSearch() {
     std::vector<SearchDir> dirs;
     // One directory a line.
-    const std::string text = readFile(filepath::Join(JobDir, "path").str()).value_or("");
+    const std::string text = util::ReadFile(filepath::Join(JobDir, "path").str()).value_or("");
     for (std::size_t k = 0; k < text.size();) {
         std::size_t end = std::min(text.find('\n', k), text.size());
         std::string line = text.substr(k, end - k);

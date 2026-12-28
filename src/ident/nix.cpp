@@ -9,6 +9,7 @@
 #endif
 
 #include "files/sys.hpp"
+#include "util/files.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/errors.hpp>
@@ -39,29 +40,15 @@ namespace {
 
 constexpr std::string_view storeDir = "/nix/store/";
 
-// p without "." and ".." elements and doubled slashes, as
-// std::filesystem::path::lexically_normal gave it: with a trailing slash
-// where p ends with one, or with a "." or ".." that leaves one.
-std::string normal(std::string_view p) {
-    if (p.empty()) return {};
-    std::string s = filepath::Clean(p).str();
-    const bool trailing = p.ends_with('/') || p.ends_with("/.") || (p.ends_with("/..") && !s.ends_with(".."));
-    if (trailing && s != "/" && s != ".") s += '/';
-    return s;
-}
-
 // b relative to a, or b if it is absolute (std::filesystem::path's /).
 std::string under(const std::string& a, const std::string& b) {
     if (filepath::IsAbs(b) || a.empty()) return b;
     return a.ends_with('/') ? a + b : a + "/" + b;
 }
 
-// Whether the file exists, following links (std::filesystem::exists).
-bool exists(const std::string& p) { return !os::Stat(p).second; }
-
 // The store path a path is in: /nix/store/<hash>-<name>.
 std::optional<std::string> storePathOf(const std::string& p) {
-    std::string s = normal(p);
+    std::string s = util::CleanKeepingSlash(p);
     if (!s.starts_with(storeDir)) return std::nullopt;
     auto end = s.find('/', storeDir.size());
     return s.substr(0, end);
@@ -71,7 +58,7 @@ bool hashChar(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z');
 
 }  // namespace
 
-bool InNixStore(const std::string& p) { return normal(p).starts_with(storeDir); }
+bool InNixStore(const std::string& p) { return util::CleanKeepingSlash(p).starts_with(storeDir); }
 
 std::vector<std::pair<std::string, std::string>> NixVariables(const std::vector<std::pair<std::string, std::string>>& env) {
     static const std::set<std::string> names = {"NIX_CFLAGS_COMPILE", "NIX_CFLAGS_LINK",       "NIX_LDFLAGS",
@@ -155,7 +142,7 @@ std::vector<std::string> lines(const std::string& text) {
 std::variant<std::vector<std::string>, std::string> requisites(const std::string& exe, const std::set<std::string>& roots) {
     std::vector<std::string> query = {"--query", "--requisites"};
     for (const auto& r : roots) {
-        if (exists(r)) query.push_back(r);
+        if (util::Exists(r)) query.push_back(r);
     }
     if (query.size() == 2) return std::vector<std::string>{};
     auto r = nixStore(exe, query);
@@ -368,7 +355,7 @@ constexpr std::string_view closureHeader = "jolt store closure 1\n";
 std::set<std::string> existingRoots(const std::set<std::string>& roots) {
     std::set<std::string> out;
     for (const auto& r : roots) {
-        if (exists(r)) out.insert(r);
+        if (util::Exists(r)) out.insert(r);
     }
     return out;
 }
@@ -986,7 +973,7 @@ std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const 
 
 std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell& shell) {
     std::string what = std::format("the Nix shell \"{}\" of jolt.workspace", shell.file);
-    const std::string file = normal(under(shell.root, shell.file));
+    const std::string file = util::CleanKeepingSlash(under(shell.root, shell.file));
     if (auto [fi, err] = os::Stat(file); err || !fi->Mode().IsRegular()) return std::format("{} doesn't exist: there is no file {}", what, file);
     // The client's Nix programs, all of them before any runs.
     std::string path = EnvValue(shell.client, "PATH").value_or("");

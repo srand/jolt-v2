@@ -1,5 +1,7 @@
 #include "engine/compdb.hpp"
 #include "files/paths.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/os.hpp>
 
@@ -15,33 +17,11 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
-std::string quote(std::string_view s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"': o += "\\\""; break;
-        case '\\': o += "\\\\"; break;
-        case '\n': o += "\\n"; break;
-        case '\r': o += "\\r"; break;
-        case '\t': o += "\\t"; break;
-        default:
-            if (c < 0x20) o += std::format("\\u{:04x}", c);
-            else o += static_cast<char>(c);
-        }
-    }
-    return o + "\"";
-}
-
 std::string errText(const gopp::error& err) { return err ? std::string(err.Error().view()) : std::string(); }
 
 std::string suffix() {
     static thread_local std::mt19937_64 rng(std::random_device{}());
     return std::format("{:016x}", rng());
-}
-
-bool isDir(const std::string& p) {
-    auto [fi, err] = os::Stat(p);
-    return !err && fi->IsDir();
 }
 
 // A directory itself, not a link to one.
@@ -99,17 +79,17 @@ std::string CompdbJson(const std::vector<CompdbEntry>& entries) {
     for (std::size_t k = 0; k < entries.size(); ++k) {
         const CompdbEntry& e = entries[k];
         s += "  {\n";
-        s += "    \"directory\": " + quote(e.directory) + ",\n";
-        s += "    \"file\": " + quote(e.file) + ",\n";
+        s += "    \"directory\": " + util::JsonQuote(e.directory) + ",\n";
+        s += "    \"file\": " + util::JsonQuote(e.file) + ",\n";
         s += "    \"arguments\": [";
-        for (std::size_t a = 0; a < e.arguments.size(); ++a) s += (a ? ", " : "") + quote(e.arguments[a]);
+        for (std::size_t a = 0; a < e.arguments.size(); ++a) s += (a ? ", " : "") + util::JsonQuote(e.arguments[a]);
         s += "],\n";
         // A header source's entry has no output (CXX-012 rule 4).
         if (e.output.empty()) {
             s.erase(s.size() - 2);  // the arguments' ",\n"
             s += "\n";
         } else {
-            s += "    \"output\": " + quote(e.output) + "\n";
+            s += "    \"output\": " + util::JsonQuote(e.output) + "\n";
         }
         s += k + 1 < entries.size() ? "  },\n" : "  }\n";
     }
@@ -159,9 +139,9 @@ CompdbEntry CompdbHeaderEntry(const CompdbEntry& compile, const std::string& lan
 }
 
 std::optional<std::string> CompdbOutputError(const std::string& given, const std::string& path) {
-    if (isDir(path)) return std::format("-o {}: it is a directory", given);
+    if (util::IsDirectory(path)) return std::format("-o {}: it is a directory", given);
     const std::string dir = filepath::Dir(path).str();
-    if (!isDir(dir)) return std::format("-o {}: its directory {} doesn't exist", given, dir);
+    if (!util::IsDirectory(dir)) return std::format("-o {}: its directory {} doesn't exist", given, dir);
     return std::nullopt;
 }
 

@@ -24,6 +24,9 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/files.hpp"
+#include "util/process.hpp"
+#include "util/text.hpp"
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
@@ -41,34 +44,9 @@ namespace gos = gopp::os;
 
 namespace {
 
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
-
 int fail(const std::string& message) {
     (void)gos::Stderr.WriteString(message + "\n");
     return 1;
-}
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
-std::vector<std::string> lines(const std::string& text) {
-    std::vector<std::string> out;
-    for (std::size_t k = 0; k < text.size();) {
-        std::size_t nl = text.find('\n', k);
-        std::string l = text.substr(k, nl == std::string::npos ? std::string::npos : nl - k);
-        k = nl == std::string::npos ? text.size() : nl + 1;
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        if (!l.empty()) out.push_back(l);
-    }
-    return out;
 }
 
 std::vector<std::string> dirsIn(const std::string& dir) {
@@ -137,9 +115,9 @@ struct Package {
 std::vector<Package> packagesOf(const std::string& packages, const std::string& list) {
     std::vector<Package> out;
     if (packages.empty()) return out;
-    auto text = readFile(list);
+    auto text = util::ReadFile(list);
     if (!text) return out;
-    for (const auto& l : lines(*text)) {
+    for (const auto& l : util::Lines(*text)) {
         // <id>/<version> and the package's sha512, which only the job's
         // fingerprint needs.
         Package p;
@@ -201,9 +179,9 @@ int csc(const Options& o) {
             }
         }
     }
-    auto own = readFile(value("args"));
+    auto own = util::ReadFile(value("args"));
     if (!own) return fail(std::format("can't read {}", value("args")));
-    for (const auto& l : lines(*own)) args.push_back(l);
+    for (const auto& l : util::Lines(*own)) args.push_back(l);
     const std::string rsp = filepath::Join(tmp, "jolt-dotnet-csc.rsp").str();
     if (gos::WriteFile(rsp, ResponseFile(args), 0666)) return fail(std::format("can't write {}", rsp));
     ident::OutputOptions opts;
@@ -216,7 +194,7 @@ int csc(const Options& o) {
     int status = -1;
     opts.wait_status = &status;
     (void)ident::Output({value("dotnet"), cscDll, "-noconfig", "-nologo", "@" + rsp}, opts);
-    return exitCode(status);
+    return util::ExitCode(status);
 }
 
 int bin(const Options& o) {
@@ -233,7 +211,7 @@ int bin(const Options& o) {
         const std::string file = filepath::Base(from).str();
         auto [it, added] = owner.emplace(Lower(file), who);
         if (!added) return std::format("{} and {} both have {} for {}", it->second, who, file, libDir);
-        auto data = readFile(from);
+        auto data = util::ReadFile(from);
         if (!data) return std::format("can't read {}", from);
         if (gos::WriteFile(filepath::Join(lib, file).str(), *data, 0666)) return std::format("can't write {}{}", libDir, file);
         return std::nullopt;

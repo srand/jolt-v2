@@ -5,6 +5,8 @@
 #include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 
@@ -40,11 +42,6 @@ std::vector<std::string> subdirs(const std::string& dir) {
     }
     std::sort(out.begin(), out.end());
     return out;
-}
-
-bool isDir(const std::string& p) {
-    auto [fi, err] = os::Stat(p);
-    return !err && fi->IsDir();
 }
 
 // QueryDotnet, kept in dir between runs (IDENT-003), as zig's answer is.
@@ -84,7 +81,7 @@ std::optional<std::string> MissingFramework(const std::string& root, const std::
     bool ref = false, runtime = false;
     const std::string packs = filepath::Join(root, "packs", "Microsoft.NETCore.App.Ref").str();
     for (const auto& v : subdirs(packs)) {
-        if (v.starts_with(prefix) && isDir(filepath::Join(packs, v, "ref", target_framework).str())) ref = true;
+        if (v.starts_with(prefix) && util::IsDirectory(filepath::Join(packs, v, "ref", target_framework).str())) ref = true;
     }
     for (const auto& v : subdirs(filepath::Join(root, "shared", "Microsoft.NETCore.App").str())) {
         if (v.starts_with(prefix)) runtime = true;
@@ -165,7 +162,7 @@ std::variant<DotnetToolchain, std::string> DiscoverDotnet(const std::string& exe
                                                           bool probe, bool* discovered) {
     DotnetToolchain t;
     auto [real, err] = CanonicalPath(exe);
-    if (err) return std::format("{} can't be resolved: {}", exe, ErrorMessage(err));
+    if (err) return std::format("{} can't be resolved: {}", exe, util::ErrnoText(err));
     t.exe = real;
     t.root = filepath::Dir(t.exe).str();
     auto q = cachedQueryDotnet(t.exe, env, cache_dir, probe, discovered);

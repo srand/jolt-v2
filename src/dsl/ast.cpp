@@ -170,4 +170,13 @@ std::string Dump(const File& f) {
     return out;
 }
 
+std::string DottedName(const Expr& e) {
+    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
+    if (e.kind == Expr::Kind::member) {
+        std::string base = DottedName(*e.args[0]);
+        return base.empty() ? base : base + "." + e.text;
+    }
+    return {};
+}
+
 }  // namespace jolt::dsl

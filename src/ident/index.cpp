@@ -3,6 +3,7 @@
 #include "files/paths.hpp"
 
 #include "files/sys.hpp"
+#include "util/files.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
@@ -170,25 +171,13 @@ std::int64_t mtimeOf(const files::Stat_t& st) { return st.Mtim.Nano(); }
 
 bool isRegular(const files::Stat_t& st) { return (st.Mode & syscall::S_IFMT_) == syscall::S_IFREG_; }
 
-// p without "." and ".." elements and doubled slashes, as
-// std::filesystem::path::lexically_normal gave it: with a trailing slash
-// where p ends with one, or with a "." or ".." that leaves one. The index
-// file's name and the keys of files outside the workspace are made from it.
-std::string normal(std::string_view p) {
-    if (p.empty()) return {};
-    std::string s = filepath::Clean(p).str();
-    const bool trailing = p.ends_with('/') || p.ends_with("/.") || (p.ends_with("/..") && !s.ends_with(".."));
-    if (trailing && s != "/" && s != ".") s += '/';
-    return s;
-}
-
 // std::filesystem::absolute(p).lexically_normal(): p after the working
 // directory unless it is absolute; p if there is none.
 std::string absoluteNormal(const std::string& p) {
-    if (filepath::IsAbs(p)) return normal(p);
+    if (filepath::IsAbs(p)) return util::CleanKeepingSlash(p);
     auto [wd, err] = filepath::Getwd();
-    if (err) return normal(p);
-    return normal(wd.str() + "/" + p);
+    if (err) return util::CleanKeepingSlash(p);
+    return util::CleanKeepingSlash(wd.str() + "/" + p);
 }
 
 constexpr std::int64_t racyNs = 2'000'000'000;

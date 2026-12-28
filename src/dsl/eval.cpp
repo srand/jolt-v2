@@ -2189,15 +2189,6 @@ std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, cons
 
 namespace {
 
-std::string dottedName(const Expr& e) {
-    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
-    if (e.kind == Expr::Kind::member) {
-        std::string base = dottedName(*e.args[0]);
-        return base.empty() ? base : base + "." + e.text;
-    }
-    return {};
-}
-
 // "a", "b" or "c".
 std::string oneOf(const std::vector<Value>& values) {
     std::string s;
@@ -2224,7 +2215,7 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
     const Value& subject = std::get<Value>(r);
 
     // The values the subject can have, where Jolt knows them.
-    std::string name = dottedName(*s.value);
+    std::string name = DottedName(*s.value);
     std::optional<std::vector<Value>> possible;
     auto strings = [](const std::vector<std::string>& v) {
         std::vector<Value> out;

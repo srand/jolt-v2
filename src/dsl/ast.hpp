@@ -187,4 +187,7 @@ struct File {
 std::string Dump(const File& f);
 std::string Dump(const Expr& e);
 
+// The name an expression is, a.b.c of its parts; "" if it is anything else.
+std::string DottedName(const Expr& e);
+
 }  // namespace jolt::dsl

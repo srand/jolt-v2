@@ -1,11 +1,13 @@
 #include "golang/modules.hpp"
 #include "files/paths.hpp"
+#include "util/errors.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
-#include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http.hpp>
 #include <gopp/os.hpp>
@@ -16,7 +18,6 @@
 #include <array>
 #include <format>
 #include <set>
-#include <system_error>
 
 namespace jolt::golang {
 
@@ -39,28 +40,6 @@ const std::vector<FieldDecl> modulesFields = [] {
     p.type = ValueType::Of(ValueType::Kind::string);
     return std::vector<FieldDecl>{d, p};
 }();
-
-std::string hexOf(std::span<const gopp::byte> b) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    for (auto c : b) {
-        auto v = static_cast<unsigned char>(c);
-        out += digits[v >> 4];
-        out += digits[v & 15];
-    }
-    return out;
-}
-
-std::string sha256Hex(std::string_view data) {
-    auto sum = gopp::sha256::Sum256(data);
-    return hexOf(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(sum.data()), sum.size()));
-}
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-    return s;
-}
 
 std::vector<std::string> fieldsOf(std::string_view s) {
     std::vector<std::string> out;
@@ -110,19 +89,6 @@ std::optional<std::vector<std::string>> tokens(std::string_view s) {
 bool isDirectory(const std::string& p) {
     return p == "." || p == ".." || p.starts_with("./") || p.starts_with("../") || p.starts_with("/") || p.starts_with(".\\") ||
            p.starts_with("..\\") || (p.size() > 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' && (p[2] == '\\' || p[2] == '/'));
-}
-
-// An error's text as std::error_code's message gives it for a system
-// call's errno ("No such file or directory"), or as the error gives it.
-std::string errorText(const gopp::error& err) {
-    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
-    return err.Error().str();
-}
-
-std::optional<std::string> readAll(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
 }
 
 std::optional<std::string> writeAll(const std::string& p, std::string_view data) {
@@ -212,11 +178,11 @@ std::vector<std::string> ModulesOutputs() { return {"modcache/"}; }
 
 std::variant<std::string, std::string> ProxyURL(const std::string& goproxy) {
     using R = std::variant<std::string, std::string>;
-    if (trim(goproxy).empty()) return R(std::in_place_index<0>, DefaultProxy);
+    if (util::TrimBlanks(goproxy).empty()) return R(std::in_place_index<0>, DefaultProxy);
     std::string_view v = goproxy;
     while (!v.empty()) {
         std::size_t sep = v.find_first_of(",|");
-        std::string_view entry = trim(v.substr(0, sep));
+        std::string_view entry = util::TrimBlanks(v.substr(0, sep));
         if (entry.starts_with("https://") && entry.size() > std::string_view("https://").size()) {
             std::string out(entry);
             while (out.ends_with("/")) out.pop_back();
@@ -288,7 +254,7 @@ std::variant<GoMod, ParseError> ParseGoMod(std::string_view text) {
             r.new_path = t[left + 1];
             if (t.size() - left - 1 == 2) r.new_version = t[left + 2];
             r.line = line;
-            r.text = std::string(trim(raw));
+            r.text = std::string(util::TrimBlanks(raw));
             if (!block.empty()) r.text = verb + " " + r.text;
             m.replaces.push_back(std::move(r));
         }
@@ -312,7 +278,7 @@ std::variant<GoMod, ParseError> ParseGoMod(std::string_view text) {
             } else {
                 std::string verb = (*t)[0];
                 t->erase(t->begin());
-                std::string_view raw = trim(l);
+                std::string_view raw = util::TrimBlanks(l);
                 if (auto e = directive(verb, *t, raw)) return *e;
             }
         }
@@ -388,7 +354,7 @@ std::variant<std::string, std::string> Hash1(std::vector<std::pair<std::string, 
         if (name.find('\n') != std::string::npos) {
             return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("the file name \"{}\" holds a newline", name));
         }
-        summary += sha256Hex(content) + "  " + name + "\n";
+        summary += util::Sha256Hex(content) + "  " + name + "\n";
     }
     auto sum = gopp::sha256::Sum256(summary);
     std::span<const gopp::byte> b(reinterpret_cast<const gopp::byte*>(sum.data()), sum.size());
@@ -468,7 +434,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
             if (auto* e = std::get_if<1>(&h)) return std::format("{}: the zip from {}: {}", what, url, *e);
             hash = std::get<0>(h);
         } else {
-            auto text = readAll(file);
+            auto text = util::ReadFile(file);
             if (!text) return std::format("{}: can't read {}", what, file);
             hash = HashMod(*text);
         }
@@ -477,7 +443,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
         }
         const std::string at = filepath::Join(modcache, "cache", "download", Escape(f.path), "@v").str();
         (void)gos::MkdirAll(at, 0777);
-        if (auto err = gos::Rename(file, filepath::Join(at, Escape(f.version) + ext))) return std::format("{}: can't keep its {}: {}", what, ext, errorText(err));
+        if (auto err = gos::Rename(file, filepath::Join(at, Escape(f.version) + ext))) return std::format("{}: can't keep its {}: {}", what, ext, util::ErrnoText(err));
         if (f.zip) {
             if (auto e = writeAll(filepath::Join(at, Escape(f.version) + ".ziphash").str(), hash)) return std::format("{}: {}", what, *e);
             std::string dir = filepath::Join(modcache, Escape(f.path) + "@" + Escape(f.version)).str();

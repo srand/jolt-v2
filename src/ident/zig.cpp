@@ -5,6 +5,7 @@
 #include "ident/kept.hpp"
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
+#include "util/errors.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -123,7 +124,7 @@ std::variant<ZigToolchain, std::string> DiscoverZig(const std::string& exe, Work
                                                     const std::string& nix_store_path, bool probe, bool* discovered) {
     ZigToolchain t;
     auto [real, err] = CanonicalPath(exe);
-    if (err) return std::format("{} can't be resolved: {}", exe, ErrorMessage(err));
+    if (err) return std::format("{} can't be resolved: {}", exe, util::ErrnoText(err));
     t.exe = real;
     auto q = cachedQueryZig(t.exe, env, cache_dir, probe, discovered);
     if (auto* e = std::get_if<std::string>(&q)) return *e;

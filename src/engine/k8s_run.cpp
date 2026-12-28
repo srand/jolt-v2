@@ -9,6 +9,7 @@
 #include "k8s/helm.hpp"
 #include "k8s/k8s.hpp"
 #include "k8s/manifests.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 
@@ -24,18 +25,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;
 
 namespace {
-
-std::optional<std::string> readFile(const std::string& p) {
-    auto [data, err] = os::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
-std::optional<std::string> writeFile(const std::string& p, std::string_view data) {
-    os::MkdirAll(filepath::Dir(p).str(), 0777);
-    if (auto err = os::WriteFile(p, gopp::as_bytes(data), 0644)) return std::format("{}: {}", p, err.Error().str());
-    return std::nullopt;
-}
 
 std::string trim(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
@@ -151,7 +140,7 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
     auto readInput = [&](const dsl::Value& v, bool* absent = nullptr) -> std::variant<std::string, std::string> {
         using R = std::variant<std::string, std::string>;
         if (v.producer.empty()) {
-            auto text = readFile(Slash(root, v.text));
+            auto text = util::ReadFile(Slash(root, v.text));
             if (!text) return R(std::in_place_index<1>, std::format("{} can't be read", v.text));
             return R(std::in_place_index<0>, std::move(*text));
         }
@@ -162,7 +151,7 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
             if (absent) *absent = true;
             return R(std::in_place_index<1>, *e);
         }
-        auto bytes = readFile(at);
+        auto bytes = util::ReadFile(at);
         os::Remove(at);
         if (!bytes) return R(std::in_place_index<1>, std::format("{} can't be read", v.text));
         return R(std::in_place_index<0>, std::move(*bytes));
@@ -198,8 +187,8 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
     auto publishStream = [&](const std::vector<k8s::Object>& objects) -> std::optional<std::string> {
         const std::string file = k8s::ManifestsFile(req.task);
         const std::string name = std::find(job.outputs.begin(), job.outputs.end(), file) != job.outputs.end() ? file : job.outputs.front();
-        if (auto e = writeFile(Slash(out, name), k8s::WriteStream(objects))) return e;
-        if (auto e = writeFile(Slash(out, name + std::string(k8s::SourcesSuffix)), k8s::WriteSources(objects))) return e;
+        if (auto e = util::WriteFileBelow(Slash(out, name), k8s::WriteStream(objects))) return e;
+        if (auto e = util::WriteFileBelow(Slash(out, name + std::string(k8s::SourcesSuffix)), k8s::WriteSources(objects))) return e;
         outFiles.push_back(name);
         outFiles.push_back(name + std::string(k8s::SourcesSuffix));
         return std::nullopt;
@@ -288,7 +277,7 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
         std::sort(names.begin(), names.end());
         if (names.empty()) return attempt.Failed(std::format("schemas {} holds no *_openapi.json document", s->text));
         for (const auto& n : names) {
-            auto text = readFile(Slash(dir, n));
+            auto text = util::ReadFile(Slash(dir, n));
             if (!text) return attempt.Failed(std::format("{}/{} can't be read", s->text, n));
             if (auto e = schemas.AddOpenApi(*text)) return attempt.Failed(std::format("{}/{}: {}", s->text, n, *e));
         }
@@ -317,7 +306,7 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
             return attempt.Failed(std::format("{} error{} in the manifests:\n{}", errors.size(), errors.size() == 1 ? "" : "s", all));
         }
         const std::string file = job.outputs.front();
-        if (auto e = writeFile(Slash(out, file), "")) return attempt.Failed(*e);
+        if (auto e = util::WriteFileBelow(Slash(out, file), "")) return attempt.Failed(*e);
         outFiles.push_back(file);
     } else if (job.kind == "helm.pull") {
         // ---- K8S-005 rules 2 and 3

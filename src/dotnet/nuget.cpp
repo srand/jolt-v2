@@ -1,5 +1,7 @@
 #include "dotnet/nuget.hpp"
 #include "files/paths.hpp"
+#include "util/files.hpp"
+#include "util/text.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/crypto/sha256.hpp>
@@ -22,12 +24,6 @@ namespace gos = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
-    return s;
-}
 
 bool digits(std::string_view s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
@@ -78,12 +74,6 @@ std::string quote(std::string_view s) {
     return out + "\"";
 }
 
-std::optional<std::string> readAll(const std::string& p) {
-    auto [data, err] = gos::ReadFile(p);
-    if (err) return std::nullopt;
-    return std::string(gopp::asStringView(data));
-}
-
 // The line of a byte offset of text.
 int lineAt(std::string_view text, std::size_t offset) {
     offset = std::min(offset, text.size());
@@ -95,7 +85,7 @@ int lineAt(std::string_view text, std::size_t offset) {
 // ---- versions
 
 std::optional<Version> ParseVersion(std::string_view text) {
-    std::string_view s = trim(text);
+    std::string_view s = util::Trim(text);
     if (s.empty()) return std::nullopt;
     if (auto plus = s.find('+'); plus != std::string_view::npos) {
         std::string_view meta = s.substr(plus + 1);
@@ -150,7 +140,7 @@ int Compare(const Version& a, const Version& b) {
 }
 
 std::optional<Range> ParseRange(std::string_view text) {
-    std::string_view s = trim(text);
+    std::string_view s = util::Trim(text);
     Range r;
     if (s.empty()) return r;  // any version
     if (s.front() != '[' && s.front() != '(') {
@@ -174,7 +164,7 @@ std::optional<Range> ParseRange(std::string_view text) {
         return r;
     }
     if (inner.find(',', comma + 1) != std::string_view::npos) return std::nullopt;
-    std::string_view lo = trim(inner.substr(0, comma)), hi = trim(inner.substr(comma + 1));
+    std::string_view lo = util::Trim(inner.substr(0, comma)), hi = util::Trim(inner.substr(comma + 1));
     if (!lo.empty()) {
         auto v = ParseVersion(lo);
         if (!v) return std::nullopt;
@@ -220,7 +210,7 @@ Framework ParseFramework(std::string_view text) {
     Framework f;
     f.text = std::string(text);
     f.family = "other";
-    std::string t = Lower(trim(text));
+    std::string t = Lower(util::Trim(text));
     auto version = [&](std::string_view v, bool dotted) -> bool {
         if (dotted) {
             auto parts = split(v, '.');
@@ -501,7 +491,7 @@ std::variant<std::string, std::string> Get(const std::string& url, const std::st
     download::Options po = o;
     po.progress = nullptr;
     if (auto e = download::Fetch(j, tmp_file, po)) return std::variant<std::string, std::string>(std::in_place_index<1>, *e);
-    auto text = readAll(tmp_file);
+    auto text = util::ReadFile(tmp_file);
     (void)gos::Remove(tmp_file);
     if (!text) return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("{}: can't read what it answered", url));
     return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(*text));
@@ -616,7 +606,7 @@ std::optional<std::string> FetchPackages(const Lock& lock, const std::string& so
         j.url = url;
         j.redirect = "follow";
         if (auto err = download::Fetch(j, file, o)) return std::format("{}: {}", what, *err);
-        auto data = readAll(file);
+        auto data = util::ReadFile(file);
         if (!data) return std::format("{}: can't read {}", what, file);
         const std::string actual = Sha512Base64(*data);
         if (actual != e.sha512) {
@@ -701,7 +691,7 @@ std::variant<Nuspec, std::string> ParseNuspec(std::string_view xml) {
         if (xml[k] != '<') {
             std::size_t lt = xml.find('<', k);
             std::string_view chunk = xml.substr(k, lt == std::string_view::npos ? std::string_view::npos : lt - k);
-            if (stack.empty() && !trim(chunk).empty()) return bad("text outside the root element");
+            if (stack.empty() && !util::Trim(chunk).empty()) return bad("text outside the root element");
             text += decodeEntities(chunk);
             if (lt == std::string_view::npos) break;
             k = lt;
@@ -742,11 +732,11 @@ std::variant<Nuspec, std::string> ParseNuspec(std::string_view xml) {
         std::string_view tag = xml.substr(k + 1, end - k - 1);
         k = end + 1;
         if (tag.starts_with("/")) {
-            std::string name = localName(trim(tag.substr(1)));
+            std::string name = localName(util::Trim(tag.substr(1)));
             if (stack.empty() || stack.back() != name) return bad(std::format("</{}> closes no open element", name));
             const std::string p = path();
-            if (p == "/package/metadata/id") n.id = std::string(trim(text));
-            if (p == "/package/metadata/version") n.version = std::string(trim(text));
+            if (p == "/package/metadata/id") n.id = std::string(util::Trim(text));
+            if (p == "/package/metadata/version") n.version = std::string(util::Trim(text));
             stack.pop_back();
             text.clear();
             continue;
@@ -764,7 +754,7 @@ std::variant<Nuspec, std::string> ParseNuspec(std::string_view xml) {
             if (a >= tag.size()) break;
             std::size_t eq = tag.find('=', a);
             if (eq == std::string_view::npos) return bad(std::format("an attribute of <{}> has no value", name));
-            std::string an = localName(trim(tag.substr(a, eq - a)));
+            std::string an = localName(util::Trim(tag.substr(a, eq - a)));
             std::size_t vq = eq + 1;
             while (vq < tag.size() && std::isspace(static_cast<unsigned char>(tag[vq]))) ++vq;
             if (vq >= tag.size() || (tag[vq] != '"' && tag[vq] != '\'')) return bad(std::format("the attribute {} of <{}> isn't quoted", an, name));

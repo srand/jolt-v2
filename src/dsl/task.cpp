@@ -14,16 +14,6 @@ struct Fail {
     Error err;
 };
 
-// The dotted name of a name or member expression, or "" if it isn't one.
-std::string dottedName(const Expr& e) {
-    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
-    if (e.kind == Expr::Kind::member) {
-        std::string base = dottedName(*e.args[0]);
-        return base.empty() ? base : base + "." + e.text;
-    }
-    return {};
-}
-
 Value evalOrThrow(const Expr& e, const Scope& scope, const EvalContext& ctx, std::optional<ValueType> t = std::nullopt) {
     auto r = Evaluate(e, scope, ctx, t);
     if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
@@ -333,7 +323,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
     std::vector<PresetDef> out;
     for (const auto& s : f->stmts) {
         if (s.kind != Stmt::Kind::block || s.keyword != "preset") continue;
-        std::string name = s.label ? dottedName(*s.label) : std::string();
+        std::string name = s.label ? DottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a preset needs a name: preset <name> { ... }"};
         if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("preset", name, *bad)};  // DSL-004
         if (s.base) return Error{f->path, s.base->pos, "a preset doesn't inherit; it uses other presets with use preset.<name>"};
@@ -390,7 +380,7 @@ std::variant<std::vector<OverrideDef>, Error> CollectOverrides(std::shared_ptr<c
     std::vector<OverrideDef> out;
     for (const auto& s : f->stmts) {
         if (s.kind != Stmt::Kind::block || s.keyword != "override") continue;
-        std::string name = s.label ? dottedName(*s.label) : std::string();
+        std::string name = s.label ? DottedName(*s.label) : std::string();
         // The word after override names the kind of definition it amends,
         // and task is the only one.
         if (s.name.empty() && s.label) {
@@ -469,7 +459,7 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
     std::vector<TaskDef> out;
     for (const auto& s : f->stmts) {
         if (s.kind != Stmt::Kind::block || s.keyword != "task") continue;
-        std::string name = s.label ? dottedName(*s.label) : std::string();
+        std::string name = s.label ? DottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a task needs a name: task <name> { ... }"};
         if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("task", name, *bad)};  // DSL-004
         TaskDef t;
@@ -480,7 +470,7 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
         t.ast = f;
         t.abstract_ = s.abstract_;
         if (s.base) {
-            t.base = dottedName(*s.base);
+            t.base = DottedName(*s.base);
             t.base_pos = s.base->pos;
             if (t.base.empty()) return Error{f->path, s.base->pos, "a task inherits from a task named by its name: task <name> : <base> { ... }"};
         }

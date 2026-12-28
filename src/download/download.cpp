@@ -3,6 +3,8 @@
 #include "files/paths.hpp"
 
 #include "cache/links.hpp"
+#include "util/errors.hpp"
+#include "util/text.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
@@ -31,7 +33,6 @@
 #include <map>
 #include <memory>
 #include <set>
-#include <system_error>
 
 namespace jolt::download {
 
@@ -45,13 +46,6 @@ using dsl::ValueType;
 
 namespace {
 
-// An error's text as std::error_code's message gives it for a system
-// call's errno ("No such file or directory"), or as the error gives it.
-std::string errorText(const gopp::error& err) {
-    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
-    return err.Error().str();
-}
-
 const std::vector<FieldDecl> fields = {
     field("method", str(), {"GET", "POST"}, true),
     field("url", str(), {}, true),
@@ -63,11 +57,6 @@ const std::vector<FieldDecl> fields = {
     field("strip", ValueType::Of(ValueType::Kind::integer)),
     field("filename", str()),
 };
-
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
 
 // The formats Jolt unpacks, by extension (DOWNLOAD-001 rule 10): a tar
 // archive, uncompressed or compressed; a zip archive; a single compressed
@@ -174,7 +163,7 @@ std::string described(const Kind& k) {
 std::optional<gopp::url::URL> httpURL(const std::string& s) {
     auto [u, err] = gopp::url::Parse(s);
     if (err) return std::nullopt;
-    std::string scheme = lower(u.Scheme.str());
+    std::string scheme = util::Lower(u.Scheme.str());
     if ((scheme != "http" && scheme != "https") || u.Host.str().empty()) return std::nullopt;
     return u;
 }
@@ -483,7 +472,7 @@ public:
                 if (!serr && fi->IsDir() && to.starts_with(from + "/")) {
                     return std::format("the link \"{}\" points to \"{}\", a directory that holds it", l.entry, l.target);
                 }
-                if (auto err = copy(from, to)) return std::format("the link \"{}\": {}", l.entry, errorText(err));
+                if (auto err = copy(from, to)) return std::format("the link \"{}\": {}", l.entry, util::ErrnoText(err));
                 done.insert(l.path);
             }
         }
@@ -661,7 +650,7 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
         if (auto at = authority.rfind('@'); at != std::string::npos) {
             return FieldError{"url", in(std::format("{} for the host {} has user information; a recipe gives no credentials: add an entry for the "
                                                     "host to the credentials block of client.conf or worker.conf",
-                                                    n("url"), lower(authority.substr(at + 1))))};
+                                                    n("url"), util::Lower(authority.substr(at + 1))))};
         }
     }
     if (!u) return FieldError{"url", in(std::format("{} \"{}\" isn't an absolute http:// or https:// URL", n("url"), j.url))};
@@ -669,7 +658,7 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
     if (!hexOnly) return FieldError{"sha256", in(std::format("{} \"{}\" isn't 64 lower-case hexadecimal characters", n("sha256"), j.sha256))};
     if (auto it = f.find("headers"); it != f.end()) {
         for (const auto& [name, v] : it->second.entries) {
-            std::string l = lower(name);
+            std::string l = util::Lower(name);
             if (l == "authorization" || l == "proxy-authorization" || l == "cookie") {
                 return FieldError{name, in(std::format("the header \"{}\" carries credentials, which jobs can't receive", name))};
             }
@@ -707,7 +696,7 @@ std::vector<std::string> Outputs(const Job& j) {
 std::vector<std::vector<std::string>> Influences(const Job& j) {
     std::vector<std::vector<std::string>> out = {{"method", j.method}, {"url", j.url}};
     std::vector<std::pair<std::string, std::string>> headers;
-    for (const auto& [k, v] : j.headers) headers.emplace_back(lower(k), v);
+    for (const auto& [k, v] : j.headers) headers.emplace_back(util::Lower(k), v);
     std::sort(headers.begin(), headers.end());
     for (const auto& [k, v] : headers) out.push_back({"header", k, v});
     out.push_back({"body", j.body});

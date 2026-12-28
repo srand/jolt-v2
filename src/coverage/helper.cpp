@@ -15,6 +15,7 @@
 #include "coverage/coverage.hpp"
 #include "files/paths.hpp"
 #include "ident/run.hpp"
+#include "util/process.hpp"
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
@@ -50,13 +51,6 @@ struct Options {
 
 // The helper's own errors, on its stderr.
 void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
-
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
 
 // The regular files below dir whose names end with ext, relative to dir, sorted.
 std::vector<std::string> filesBelow(const std::string& dir, const std::string& ext) {
@@ -101,7 +95,7 @@ public:
         opts.wait_status = &status;
         (void)ident::Output(o_.program, opts);
         // A test that fails publishes no coverage data (rule 16).
-        if (int code = exitCode(status); code != 0) return code;
+        if (int code = util::ExitCode(status); code != 0) return code;
         return o_.mode == "gcc" ? gcc() : clang();
     }
 

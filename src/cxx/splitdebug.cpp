@@ -4,6 +4,7 @@
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
+#include "util/process.hpp"
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
@@ -51,13 +52,6 @@ std::optional<std::string> buildIdIn(std::string_view f, std::uint64_t offset, s
     return std::nullopt;
 }
 
-int exitCode(int status) {
-    if (status == -1) return 127;
-    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
-    if (ws.Exited()) return ws.ExitStatus();
-    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
-}
-
 void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
 
 // Runs argv, what it prints going to the helper's stdout and stderr, each
@@ -74,7 +68,7 @@ int run(const std::vector<std::string>& argv) {
     opts.failed_output = &failed;
     auto out = ident::Output(argv, opts);
     const std::string output = out ? *out : failed;
-    const int code = exitCode(status);
+    const int code = util::ExitCode(status);
     if (code == 127 && output.empty()) printErr(std::format("jolt-split-debug: can't run {}\n", argv.empty() ? std::string() : argv[0]));
     return code;
 }
