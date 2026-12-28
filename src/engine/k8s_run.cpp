@@ -3,6 +3,7 @@
 // or a sandbox, as it performs an http job (DOWNLOAD-001 rule 19): no job
 // gets network access, and they take no CPUs of the limit.
 #include "engine/execute.hpp"
+#include "engine/job_attempt.hpp"
 #include "engine/terminal.hpp"
 #include "files/paths.hpp"
 #include "k8s/helm.hpp"
@@ -15,7 +16,6 @@
 #include <chrono>
 #include <format>
 #include <map>
-#include <random>
 #include <set>
 
 namespace jolt::engine {
@@ -24,24 +24,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;
 
 namespace {
-
-std::string slash(const std::string& a, const std::string& b) {
-    if (!b.empty() && (b.front() == '/' || filepath::IsAbs(b))) return b;
-    if (a.empty()) return b;
-    return a.back() == '/' ? a + b : a + "/" + b;
-}
-
-std::string randomSuffix() {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    return std::format("{:016x}", rng());
-}
-
-// ENGINE-006: the job's line, then its output if there is any.
-std::string report(const char* state, const std::string& name, std::chrono::steady_clock::duration d, const std::string& output = {}) {
-    std::string line = std::format("{} {} ({})\n", state, name, TotalTimeText(d));
-    if (!output.empty()) line += output.ends_with('\n') ? output : output + "\n";
-    return line;
-}
 
 std::optional<std::string> readFile(const std::string& p) {
     auto [data, err] = os::ReadFile(p);
@@ -151,40 +133,17 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
         if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
         inf.inputs.push_back(std::get<ident::FileId>(id));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the job, outside any sandbox and without a command or CPUs,
     // below its own stage.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, std::chrono::steady_clock::now() - start));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
-    const std::string out = slash(stage, "out");
-    const std::string tmp = slash(stage, "tmp");
+    const std::string out = Slash(stage, "out");
+    const std::string tmp = Slash(stage, "tmp");
     std::size_t tmpCount = 0;
 
     // A file: of the workspace, or of a job's output, read through a copy
@@ -192,12 +151,12 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
     auto readInput = [&](const dsl::Value& v, bool* absent = nullptr) -> std::variant<std::string, std::string> {
         using R = std::variant<std::string, std::string>;
         if (v.producer.empty()) {
-            auto text = readFile(slash(root, v.text));
+            auto text = readFile(Slash(root, v.text));
             if (!text) return R(std::in_place_index<1>, std::format("{} can't be read", v.text));
             return R(std::in_place_index<0>, std::move(*text));
         }
         auto f = fpOf(v.producer);
-        const std::string at = slash(tmp, std::to_string(tmpCount++));
+        const std::string at = Slash(tmp, std::to_string(tmpCount++));
         if (!f) return R(std::in_place_index<1>, std::format("{} isn't another job's output", v.text));
         if (auto e = cache_.ExtractFile(ident::Hex(*f), v.text, at)) {
             if (absent) *absent = true;
@@ -239,8 +198,8 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
     auto publishStream = [&](const std::vector<k8s::Object>& objects) -> std::optional<std::string> {
         const std::string file = k8s::ManifestsFile(req.task);
         const std::string name = std::find(job.outputs.begin(), job.outputs.end(), file) != job.outputs.end() ? file : job.outputs.front();
-        if (auto e = writeFile(slash(out, name), k8s::WriteStream(objects))) return e;
-        if (auto e = writeFile(slash(out, name + std::string(k8s::SourcesSuffix)), k8s::WriteSources(objects))) return e;
+        if (auto e = writeFile(Slash(out, name), k8s::WriteStream(objects))) return e;
+        if (auto e = writeFile(Slash(out, name + std::string(k8s::SourcesSuffix)), k8s::WriteSources(objects))) return e;
         outFiles.push_back(name);
         outFiles.push_back(name + std::string(k8s::SourcesSuffix));
         return std::nullopt;
@@ -251,14 +210,14 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
         // ---- K8S-001 rules 3 and 4
         std::vector<k8s::Object> objects;
         for (const auto& f : listField(job, "files")) {
-            if (auto e = readManifests(f, objects)) return failed(*e);
+            if (auto e = readManifests(f, objects)) return attempt.Failed(*e);
         }
-        if (auto e = publishStream(objects)) return failed(*e);
+        if (auto e = publishStream(objects)) return attempt.Failed(*e);
     } else if (job.kind == "k8s.images") {
         // ---- K8S-004
         std::vector<k8s::Object> objects;
         for (const auto& f : listField(job, "manifests")) {
-            if (auto e = readManifests(f, objects)) return failed(*e);
+            if (auto e = readManifests(f, objects)) return attempt.Failed(*e);
         }
         std::vector<k8s::Image> images;
         for (const auto& img : listField(job, k8s::ImagesField)) {
@@ -271,7 +230,7 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
                 else if (k == "image") i.image = v.Plain();
                 else if (k == "digest") {
                     auto text = readInput(v);
-                    if (auto* e = std::get_if<1>(&text)) return failed(std::format("the digest of the image of \"{}\": {}", i.task, *e));
+                    if (auto* e = std::get_if<1>(&text)) return attempt.Failed(std::format("the digest of the image of \"{}\": {}", i.task, *e));
                     i.digest = trim(std::get<0>(text));
                 }
             }
@@ -282,7 +241,7 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
             for (const auto& [k, v] : r->entries) repositories[k] = v.Plain();
         }
         auto pinned = k8s::PinImages(objects, images, repositories);
-        if (auto* e = std::get_if<std::string>(&pinned)) return failed(*e);
+        if (auto* e = std::get_if<std::string>(&pinned)) return attempt.Failed(*e);
         const k8s::Pinned& p = std::get<k8s::Pinned>(pinned);
         const dsl::Value* strictField = field(job, "strict");
         const bool strict = strictField && strictField->b;
@@ -291,65 +250,61 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
             lines += std::format("{}: the image \"{}\" of {} at {} matches no image of a direct dependency and holds no digest\n", strict ? "error" : "warning",
                                  u.ref, u.object, u.path);
         }
-        if (strict && !p.unpinned.empty()) {
-            res.error = std::format("{}: {}", req.name, trim(lines));
-            print_(report("failed", req.name, std::chrono::steady_clock::now() - start));
-            return res;
-        }
+        if (strict && !p.unpinned.empty()) return attempt.Failed(trim(lines));
         shownOutput = lines;
-        if (auto e = publishStream(p.objects)) return failed(*e);
+        if (auto e = publishStream(p.objects)) return attempt.Failed(*e);
     } else if (job.kind == "k8s.validate") {
         // ---- K8S-006
         std::vector<k8s::Object> objects;
         for (const auto& f : listField(job, "manifests")) {
-            if (auto e = readManifests(f, objects)) return failed(*e);
+            if (auto e = readManifests(f, objects)) return attempt.Failed(*e);
         }
         k8s::Schemas schemas;
         // The OpenAPI documents below schemas: of the workspace, or of a
         // job's output, copied into tmp.
         const dsl::Value* s = field(job, "schemas");
-        if (!s) return failed("it has no schemas");
-        std::string dir = slash(root, s->text);
+        if (!s) return attempt.Failed("it has no schemas");
+        std::string dir = Slash(root, s->text);
         if (!s->producer.empty()) {
-            dir = slash(tmp, "schemas");
+            dir = Slash(tmp, "schemas");
             // A directory of a job's output, or its whole output: the
             // root of a laid-out artifact, as rule.tree's tree.dir is
             // (DSL-037), is the empty path.
             std::string path = s->text;
             while (path.ends_with('/')) path.pop_back();
             auto f = fpOf(s->producer);
-            if (!f) return failed(std::format("{} isn't another job's output", s->text));
+            if (!f) return attempt.Failed(std::format("{} isn't another job's output", s->text));
             os::MkdirAll(dir, 0777);
             auto e = path.empty() ? cache_.Extract(ident::Hex(*f), dir) : cache_.ExtractFile(ident::Hex(*f), path + "/", dir);
-            if (e) return failed(std::format("schemas {}: {}", s->text, *e));
+            if (e) return attempt.Failed(std::format("schemas {}: {}", s->text, *e));
         }
         auto [entries, derr] = os::ReadDir(dir);
-        if (derr) return failed(std::format("schemas {} can't be read: {}", s->text, derr.Error().str()));
+        if (derr) return attempt.Failed(std::format("schemas {} can't be read: {}", s->text, derr.Error().str()));
         std::vector<std::string> names;
         for (const auto& e : entries) {
             std::string n = e->Name().str();
             if (n.ends_with("_openapi.json") && !e->IsDir()) names.push_back(n);
         }
         std::sort(names.begin(), names.end());
-        if (names.empty()) return failed(std::format("schemas {} holds no *_openapi.json document", s->text));
+        if (names.empty()) return attempt.Failed(std::format("schemas {} holds no *_openapi.json document", s->text));
         for (const auto& n : names) {
-            auto text = readFile(slash(dir, n));
-            if (!text) return failed(std::format("{}/{} can't be read", s->text, n));
-            if (auto e = schemas.AddOpenApi(*text)) return failed(std::format("{}/{}: {}", s->text, n, *e));
+            auto text = readFile(Slash(dir, n));
+            if (!text) return attempt.Failed(std::format("{}/{} can't be read", s->text, n));
+            if (auto e = schemas.AddOpenApi(*text)) return attempt.Failed(std::format("{}/{}: {}", s->text, n, *e));
         }
         for (const auto& c : listField(job, "crds")) {
             std::vector<k8s::Object> crds;
-            if (auto e = readManifests(c, crds)) return failed(*e);
+            if (auto e = readManifests(c, crds)) return attempt.Failed(*e);
             for (const auto& o : crds) {
                 if (!k8s::Schemas::IsCrd(o)) {
-                    return failed(std::format("{}: document {} ({}) isn't a CustomResourceDefinition", o.source, o.position, o.Label()));
+                    return attempt.Failed(std::format("{}: document {} ({}) isn't a CustomResourceDefinition", o.source, o.position, o.Label()));
                 }
-                if (auto e = schemas.AddCrd(o.root.get())) return failed(std::format("{}: document {} ({}): {}", o.source, o.position, o.Label(), *e));
+                if (auto e = schemas.AddCrd(o.root.get())) return attempt.Failed(std::format("{}: document {} ({}): {}", o.source, o.position, o.Label(), *e));
             }
         }
         for (const auto& o : objects) {
             if (!k8s::Schemas::IsCrd(o)) continue;
-            if (auto e = schemas.AddCrd(o.root.get())) return failed(std::format("{}: document {} ({}): {}", o.source, o.position, o.Label(), *e));
+            if (auto e = schemas.AddCrd(o.root.get())) return attempt.Failed(std::format("{}: document {} ({}): {}", o.source, o.position, o.Label(), *e));
         }
         const dsl::Value* strictField = field(job, "strict");
         const bool strict = !strictField || strictField->b;
@@ -359,19 +314,19 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
         if (!errors.empty()) {
             std::string all;
             for (const auto& e : errors) all += (all.empty() ? "" : "\n") + e;
-            return failed(std::format("{} error{} in the manifests:\n{}", errors.size(), errors.size() == 1 ? "" : "s", all));
+            return attempt.Failed(std::format("{} error{} in the manifests:\n{}", errors.size(), errors.size() == 1 ? "" : "s", all));
         }
         const std::string file = job.outputs.front();
-        if (auto e = writeFile(slash(out, file), "")) return failed(*e);
+        if (auto e = writeFile(Slash(out, file), "")) return attempt.Failed(*e);
         outFiles.push_back(file);
     } else if (job.kind == "helm.pull") {
         // ---- K8S-005 rules 2 and 3
         const dsl::Value* chart = field(job, "chart");
         const dsl::Value* version = field(job, "version");
         const dsl::Value* digest = field(job, "digest");
-        if (!chart || !version || !digest || job.outputs.size() != 2) return failed("it needs chart, version and digest");
+        if (!chart || !version || !digest || job.outputs.size() != 2) return attempt.Failed("it needs chart, version and digest");
         k8s::LockEntry entry{chart->Plain(), version->Plain(), digest->Plain()};
-        const std::string archive = slash(out, job.outputs[0]);
+        const std::string archive = Slash(out, job.outputs[0]);
         std::optional<std::string> e;
         {
             TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
@@ -381,30 +336,28 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
             e = k8s::PullChart(entry, archive, tmp, o);
             if (e && o.credentials) e = o.credentials->Redact(*e);
         }
-        if (e) return failed(*e);
+        if (e) return attempt.Failed(*e);
         std::string dir = job.outputs[1];
         if (dir.ends_with("/")) dir.pop_back();
-        if (auto ue = k8s::UnpackChart(archive, slash(out, dir))) return failed(std::format("{}: {}", job.outputs[0], *ue));
+        if (auto ue = k8s::UnpackChart(archive, Slash(out, dir))) return attempt.Failed(std::format("{}: {}", job.outputs[0], *ue));
         outFiles.push_back(job.outputs[0]);
         // The chart's files, and its empty directories (CACHE-005).
         std::vector<std::string> below;
-        if (auto werr = filepath::WalkDir(slash(out, dir), [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (auto werr = filepath::WalkDir(Slash(out, dir), [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
                 if (err) return err;
-                if (p == slash(out, dir)) return nullptr;
+                if (p == Slash(out, dir)) return nullptr;
                 if (d->Type().IsRegular()) below.push_back(std::string(p).substr(out.size() + 1));
                 return nullptr;
             })) {
-            return failed(std::format("{}: {}", dir, werr.Error().str()));
+            return attempt.Failed(std::format("{}: {}", dir, werr.Error().str()));
         }
-        if (below.empty()) return failed(std::format("{} holds no files", job.outputs[0]));
+        if (below.empty()) return attempt.Failed(std::format("{} holds no files", job.outputs[0]));
         outFiles.insert(outFiles.end(), below.begin(), below.end());
     } else {
-        return failed(std::format("there is no primitive named \"{}\"", job.kind));
+        return attempt.Failed(std::format("there is no primitive named \"{}\"", job.kind));
     }
     std::sort(outFiles.begin(), outFiles.end());
-    if (auto e = cache_.Store(fp, out, outFiles, shownOutput)) return failed(*e);
-    print_(report("succeeded", req.name, std::chrono::steady_clock::now() - start, shownOutput));
-    return res;
+    return attempt.Store(outFiles, shownOutput);
 }
 
 }  // namespace jolt::engine

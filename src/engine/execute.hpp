@@ -1587,6 +1587,11 @@ private:
                                                        const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr);
     std::shared_ptr<const CandidateList> candidateListByContent(const CandidateView& candidates, const std::string& root);
     std::shared_ptr<const CandidateList> makeCandidateList(const CandidateView& candidates, const std::string& root);
+    // Completes a job's influences with its outputs, the build's salt and
+    // its taint, gives res their fingerprint, and looks it up: true if that
+    // answers the request, false if the job is to run. Without use_cache it
+    // runs even if the cache has it.
+    bool lookedUp(const RunRequest& req, ident::JobInfluences& inf, RunResult& res, bool use_cache = true);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

@@ -4,6 +4,7 @@
 // CPUs of the limit (ENGINE-005).
 #include "cmake/template.hpp"
 #include "engine/execute.hpp"
+#include "engine/job_attempt.hpp"
 #include "engine/terminal.hpp"
 #include "files/paths.hpp"
 
@@ -14,7 +15,6 @@
 #include <chrono>
 #include <format>
 #include <map>
-#include <random>
 
 namespace jolt::engine {
 
@@ -22,22 +22,6 @@ namespace os = gopp::os;
 namespace filepath = jolt::paths;
 
 namespace {
-
-std::string slash(const std::string& a, const std::string& b) {
-    if (!b.empty() && (b.front() == '/' || filepath::IsAbs(b))) return b;
-    if (a.empty()) return b;
-    return a.back() == '/' ? a + b : a + "/" + b;
-}
-
-std::string randomSuffix() {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    return std::format("{:016x}", rng());
-}
-
-// ENGINE-006: the job's line.
-std::string report(const char* state, const std::string& name, std::chrono::steady_clock::duration d) {
-    return std::format("{} {} ({})\n", state, name, TotalTimeText(d));
-}
 
 }  // namespace
 
@@ -92,20 +76,8 @@ RunResult Executor::runCMakeTemplate(const RunRequest& req, const std::string& r
         inf.inputs.push_back(std::move(fid));
         text1({"template"});
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     // Once per fingerprint in a build: the same template and values of a
     // task in two configurations are expanded once.
     const auto once = buildingOnce(fp);
@@ -117,34 +89,23 @@ RunResult Executor::runCMakeTemplate(const RunRequest& req, const std::string& r
 
     // ---- the expansion, outside any sandbox and without a command or
     // CPUs, below the job's own stage.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, std::chrono::steady_clock::now() - start));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
-    std::string from = slash(root, tmpl.text);
+    std::string from = Slash(root, tmpl.text);
     if (!tmpl.producer.empty()) {
-        from = slash(slash(stage, "tmp"), "template");
+        from = Slash(Slash(stage, "tmp"), "template");
         if (auto err = cache_.ExtractFile(ident::Hex(req.producers.at(tmpl.producer)), tmpl.text, from)) {
-            return failed(std::format("the template {} isn't a file of its job's output: {}", tmpl.String(), *err));
+            return attempt.Failed(std::format("the template {} isn't a file of its job's output: {}", tmpl.String(), *err));
         }
         auto [info, serr] = os::Stat(from);
-        if (serr) return failed(std::format("the template {} can't be read: {}", tmpl.String(), serr.Error().str()));
-        if (!info->Mode().IsRegular()) return failed(std::format("the template {} isn't a file", tmpl.String()));
+        if (serr) return attempt.Failed(std::format("the template {} can't be read: {}", tmpl.String(), serr.Error().str()));
+        if (!info->Mode().IsRegular()) return attempt.Failed(std::format("the template {} isn't a file", tmpl.String()));
         executable = (info->Mode().Perm() & 0111) != 0;
     }
     auto [data, rerr] = os::ReadFile(from);
-    if (rerr) return failed(std::format("the template {} can't be read: {}", shown, rerr.Error().str()));
+    if (rerr) return attempt.Failed(std::format("the template {} can't be read: {}", shown, rerr.Error().str()));
     cmake::tmpl::Expanded out = cmake::tmpl::Expand(gopp::asStringView(data), values);
     // A reference without a value fails the job, without its output
     // (rule 5): each by the template's line and its name.
@@ -154,20 +115,18 @@ RunResult Executor::runCMakeTemplate(const RunRequest& req, const std::string& r
             if (!why.empty()) why += "\n";
             why += std::format("{}:{}: no value for {}", shown, m.line, m.name);
         }
-        return failed(why);
+        return attempt.Failed(why);
     }
     const std::string& rel = job.outputs.front();
-    const std::string at = slash(slash(stage, "out"), rel);
+    const std::string at = Slash(Slash(stage, "out"), rel);
     os::MkdirAll(filepath::Dir(at).str(), 0777);
     if (auto werr = os::WriteFile(at, std::string_view(out.text), executable ? 0777 : 0666)) {
-        return failed(std::format("{} can't be written: {}", rel, werr.Error().str()));
+        return attempt.Failed(std::format("{} can't be written: {}", rel, werr.Error().str()));
     }
     // Written with the template's executable flag, as configure_file
     // copies the template's permissions, whatever the umask leaves.
     if (executable) os::Chmod(at, 0755);
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {rel}, "")) return failed(*e);
-    print_(report("succeeded", req.name, std::chrono::steady_clock::now() - start));
-    return res;
+    return attempt.Store({rel});
 }
 
 }  // namespace jolt::engine

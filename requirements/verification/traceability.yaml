@@ -353,6 +353,8 @@ requirements:
       - src/engine/discover.cpp
       - src/engine/cpus.hpp
       - src/engine/cpus.cpp
+      - src/engine/job_attempt.hpp
+      - src/engine/job_attempt.cpp
     evidence:
       # Rule 14: a job waiting for CPUs that another process holds, or for
       # -j's, stops waiting when it is cancelled, and the interrupt ends
@@ -924,6 +926,8 @@ requirements:
       - src/files/acl.hpp
       - src/files/acl.cpp
       - src/sandbox/linux.cpp
+      - src/engine/job_attempt.hpp
+      - src/engine/job_attempt.cpp
     evidence:
       - kind: unit
         ref: tests/files/acl_test.cpp#CACHE001

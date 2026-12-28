@@ -1,4 +1,5 @@
 #include "engine/execute.hpp"
+#include "engine/job_attempt.hpp"
 #include "files/paths.hpp"
 
 #include "builtin/builtin.hpp"
@@ -75,7 +76,6 @@
 #include <sstream>
 #include <numeric>
 #include <tuple>
-#include <random>
 #include <ranges>
 #include <set>
 #include <type_traits>
@@ -133,6 +133,8 @@ void lockTest(TestLocks& l, const std::string& instance, const cmake::testrun::E
 
 namespace {
 
+constexpr auto& slash = Slash;  // job_attempt.hpp
+
 // Hands a job's CPUs to req.hold_cpus when its run ends, if it is set,
 // instead of giving them back: declared after the grant, so that it runs
 // first (ENGINE-003 rule 8).
@@ -143,15 +145,6 @@ struct CpusToCaller {
         if (req.hold_cpus && !grant.Cpus().empty()) req.hold_cpus(std::move(grant));
     }
 };
-
-// a / b as std::filesystem's operator/ writes it: b itself if it is
-// absolute (on Windows also C:/...), otherwise b after a and a separator,
-// without cleaning.
-std::string slash(const std::string& a, const std::string& b) {
-    if (!b.empty() && (b.front() == '/' || filepath::IsAbs(b))) return b;
-    if (a.empty()) return b;
-    return a.back() == '/' ? a + b : a + "/" + b;
-}
 
 // Where a job sees its staging directory's out, tmp, home, deps and tools
 // (SANDBOX-001 rule 18).
@@ -490,49 +483,9 @@ std::string parentPath(const std::string& p) {
 // p's last element as std::filesystem's filename gives it.
 std::string fileName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 
-std::string randomSuffix() {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    return std::format("{:016x}", rng());
-}
-
-// ENGINE-006: the job's line, then its output if there is any.
-std::string report(const char* state, const std::string& name, const std::string& took, const std::string& output) {
-    std::string s = std::format("{} {} ({})\n", state, name, took);
-    if (!output.empty()) s += output.ends_with('\n') ? output : output + "\n";
-    return s;
-}
-
 std::string seconds(std::chrono::steady_clock::duration d) {
     return TotalTimeText(d);
 }
-
-// What stops the work a job does itself, without a command: its downloads,
-// fetches and pushes (ENGINE-003 rule 10). Its context is done once
-// cancel, if set, stops the job, as a second interrupt does; then the job
-// is cancelled and publishes nothing (CACHE-INV-002).
-class TransferStop {
-public:
-    explicit TransferStop(std::shared_ptr<sandbox::Cancel> cancel) : cancel_(std::move(cancel)) {
-        auto [ctx, stop] = gopp::context::WithCancel(gopp::context::Background());
-        ctx_ = ctx;
-        stop_ = stop;
-        if (cancel_) cancel_->Attach([stop] { stop(); });
-    }
-    ~TransferStop() {
-        if (cancel_) cancel_->Detach();
-        stop_();
-    }
-    TransferStop(const TransferStop&) = delete;
-    TransferStop& operator=(const TransferStop&) = delete;
-
-    const gopp::ptr<gopp::context::Context>& Ctx() const { return ctx_; }
-    bool Stopped() const { return cancel_ && cancel_->Stopped(); }
-
-private:
-    std::shared_ptr<sandbox::Cancel> cancel_;
-    gopp::ptr<gopp::context::Context> ctx_;
-    gopp::context::CancelFunc stop_;
-};
 
 }  // namespace
 
@@ -1639,7 +1592,7 @@ std::variant<std::shared_ptr<const Executor::Root>, std::monostate, std::string>
         if (auto e = cache_.Check(hex, archive)) return std::format("{}: the image of its root task \"{}\": {}", req.name, image.task, *e);
         // Unpacked beside the cache's other partial data, which is removed
         // if this process dies (CACHE-001), then renamed into place.
-        const std::string tmp = slash(slash(cache_.Dir(), "tmp"), std::format("{}-root-{}", os::Getpid(), randomSuffix()));
+        const std::string tmp = slash(slash(cache_.Dir(), "tmp"), std::format("{}-root-{}", os::Getpid(), RandomSuffix()));
         struct Cleanup {
             std::string p;
             ~Cleanup() { os::RemoveAll(p); }
@@ -1716,7 +1669,7 @@ std::vector<std::pair<std::string, std::string>> Executor::rootEnvironment(const
 std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const std::vector<std::string>& argv,
                                                           const std::vector<std::pair<std::string, std::string>>& env) {
     using Out = std::variant<std::string, std::string>;
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("root-{}", randomSuffix()));
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("root-{}", RandomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"tmp", "home", "scratch"});
     if (auto* e = std::get_if<std::string>(&stageMade)) return Out(std::in_place_index<1>, std::format("can't create {}: {}", stage, *e));
     // Held while the command runs, and removed when it ends (CACHE-001).
@@ -2649,6 +2602,23 @@ std::atomic<bool> auditByDefault{false};
 bool AuditByDefault() { return auditByDefault.load(std::memory_order_relaxed); }
 void SetAuditByDefault(bool audit) { auditByDefault.store(audit, std::memory_order_relaxed); }
 
+bool Executor::lookedUp(const RunRequest& req, ident::JobInfluences& inf, RunResult& res, bool use_cache) {
+    inf.outputs = req.job->outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return true;
+    if (use_cache && (req.inspect ? cache_.Contains(fp) : cache_.Has(fp))) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return true;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    return req.lookup_only;
+}
+
 RunResult Executor::runHttp(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -2669,47 +2639,17 @@ RunResult Executor::runHttp(const RunRequest& req) {
         for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the request, outside any sandbox and without CPUs (ENGINE-005).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}\nrequest: {} {}", req.name, dj.method, dj.url));
     std::string file = slash(slash(stage, "tmp"), dj.filename);
     {
@@ -2723,12 +2663,12 @@ RunResult Executor::runHttp(const RunRequest& req) {
         o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = download::Fetch(dj, file, o)) {
             transfer.End();
-            return failed(o.credentials->Redact(*e));
+            return attempt.Failed(o.credentials->Redact(*e));
         }
     }
     std::vector<std::string> files;
     if (dj.extract) {
-        if (auto e = download::Unpack(dj, file, slash(slash(stage, "out"), "tree"))) return failed(std::format("{}: {}", dj.url, *e));
+        if (auto e = download::Unpack(dj, file, slash(slash(stage, "out"), "tree"))) return attempt.Failed(std::format("{}: {}", dj.url, *e));
         // Its files, symbolic links, kept as links (CACHE-004), and empty
         // directories (CACHE-005).
         treeEntries(slash(slash(stage, "out"), "tree"), slash(stage, "out"), true, files);
@@ -2736,14 +2676,11 @@ RunResult Executor::runHttp(const RunRequest& req) {
     } else {
         os::MkdirAll(slash(slash(stage, "out"), "file"), 0777);
         if (auto err = os::Rename(file, slash(slash(slash(stage, "out"), "file"), dj.filename))) {
-            return failed(std::format("can't keep {}: {}", dj.filename, errText(err)));
+            return attempt.Failed(std::format("can't keep {}: {}", dj.filename, errText(err)));
         }
         files.push_back("file/" + dj.filename);
     }
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 RunResult Executor::runPerlFetch(const RunRequest& req) {
@@ -2770,48 +2707,19 @@ RunResult Executor::runPerlFetch(const RunRequest& req) {
         arg.push_back({ident::ArgPart::Kind::text, part, {}});
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the archives, fetched by Jolt outside any sandbox and without
     // CPUs (PERL-001 rule 5, ENGINE-005).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     // A mirror that isn't https fails the job before anything is fetched.
-    if (auto e = perl::CheckMirror(mirror)) return failed(*e);
+    if (auto e = perl::CheckMirror(mirror)) return attempt.Failed(*e);
     auto parsed = perl::ParseModules(modules);
-    if (auto* e = std::get_if<perl::ModulesError>(&parsed)) return failed(std::format("{}:{}: the entry \"{}\": {}", lock, e->line, e->entry, e->message));
+    if (auto* e = std::get_if<perl::ModulesError>(&parsed)) return attempt.Failed(std::format("{}:{}: the entry \"{}\": {}", lock, e->line, e->entry, e->message));
     debug(std::format("run {}\nmirror: {}", req.name, mirror));
     const std::string archives = slash(slash(stage, "out"), "archives");
     {
@@ -2821,7 +2729,7 @@ RunResult Executor::runPerlFetch(const RunRequest& req) {
         o.ctx = stop.Ctx();
         if (auto e = perl::FetchArchives(std::get<std::vector<perl::Module>>(parsed), mirror, archives, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(*e);
+            return attempt.Failed(*e);
         }
     }
     os::MkdirAll(archives, 0777);
@@ -2831,10 +2739,7 @@ RunResult Executor::runPerlFetch(const RunRequest& req) {
         // An empty modules file: the empty directory is the artifact (CACHE-005).
         treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
     }
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 RunResult Executor::runDotnetPackages(const RunRequest& req) {
@@ -2858,48 +2763,19 @@ RunResult Executor::runDotnetPackages(const RunRequest& req) {
         arg.push_back({ident::ArgPart::Kind::text, lockText, {}});
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the packages, fetched by Jolt outside any sandbox and without
     // CPUs (DOTNET-001 rule 8, ENGINE-005).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
-    if (!source.starts_with("https://")) return failed(std::format("the NuGet source \"{}\" isn't an https URL", source));
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
+    if (!source.starts_with("https://")) return attempt.Failed(std::format("the NuGet source \"{}\" isn't an https URL", source));
     auto parsed = dotnet::ParseLock(lockText);
     if (auto* e = std::get_if<dotnet::LockError>(&parsed)) {
-        return failed(std::format("{}{}: {}", lockPath, e->line ? std::format(":{}", e->line) : std::format(": the field {}", e->field), e->message));
+        return attempt.Failed(std::format("{}{}: {}", lockPath, e->line ? std::format(":{}", e->line) : std::format(": the field {}", e->field), e->message));
     }
     debug(std::format("run {}\nsource: {}", req.name, source));
     const std::string dir = slash(slash(stage, "out"), "packages");
@@ -2912,15 +2788,12 @@ RunResult Executor::runDotnetPackages(const RunRequest& req) {
         o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = dotnet::FetchPackages(std::get<dotnet::Lock>(parsed), source, dir, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(o.credentials->Redact(*e));
+            return attempt.Failed(o.credentials->Redact(*e));
         }
     }
     std::vector<std::string> files;
     treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 RunResult Executor::runJavaArtifacts(const RunRequest& req) {
@@ -2950,49 +2823,20 @@ RunResult Executor::runJavaArtifacts(const RunRequest& req) {
         arg.push_back({ident::ArgPart::Kind::text, text, {}});
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the jars, fetched by Jolt outside any sandbox and without CPUs
     // (JAVA-001 rule 7, ENGINE-005).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     // A repository that isn't https fails the job before anything is
     // fetched (SEC-INV-001).
-    if (!java::HttpsUrl(repository)) return failed(std::format("the Maven repository \"{}\" isn't an https URL", repository));
+    if (!java::HttpsUrl(repository)) return attempt.Failed(std::format("the Maven repository \"{}\" isn't an https URL", repository));
     auto parsed = java::ParseLock(text);
-    if (auto* e = std::get_if<java::LockError>(&parsed)) return failed(std::format("the lock file {}: {}", lockPath, e->String()));
+    if (auto* e = std::get_if<java::LockError>(&parsed)) return attempt.Failed(std::format("the lock file {}: {}", lockPath, e->String()));
     const java::Lock& lock = std::get<java::Lock>(parsed);
     debug(std::format("run {}\nrepository: {}", req.name, repository));
     const std::string dir = slash(slash(stage, "out"), java::ArtifactsDir);
@@ -3004,17 +2848,14 @@ RunResult Executor::runJavaArtifacts(const RunRequest& req) {
         o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = java::FetchJars(lock, repository, dir, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(o.credentials->Redact(*e));
+            return attempt.Failed(o.credentials->Redact(*e));
         }
     }
     os::MkdirAll(dir, 0777);
     std::vector<std::string> files;
     for (const auto& [key, e] : lock.entries) files.push_back(std::string(java::ArtifactsDir) + "/" + e.coordinate.JarPath());
     if (files.empty()) treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 RunResult Executor::runGit(const RunRequest& req) {
@@ -3038,48 +2879,25 @@ RunResult Executor::runGit(const RunRequest& req) {
         for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the checkout, with the machine's git, outside any sandbox and
     // without CPUs (DSL-015, ENGINE-005).
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    attempt.Begin();
     git::Programs progs;
     auto exe = findProgram("git");
-    if (!exe) return failed(std::format("the host program \"git\" isn't on the PATH of {}", machineName()));
+    if (!exe) return attempt.Failed(std::format("the host program \"git\" isn't on the PATH of {}", machineName()));
     progs.git = absoluteNormal(*exe);
     if (gj.lfs) {
         auto lfs = findProgram("git-lfs");
         if (!lfs) {
-            return failed(std::format("{} at {}: the host program \"git-lfs\", which fetches its LFS objects, isn't on the PATH of {}", gj.url, gj.rev,
+            return attempt.Failed(std::format("{} at {}: the host program \"git-lfs\", which fetches its LFS objects, isn't on the PATH of {}", gj.url, gj.rev,
                                       machineName()));
         }
         progs.lfs = absoluteNormal(*lfs);
@@ -3091,14 +2909,8 @@ RunResult Executor::runGit(const RunRequest& req) {
     }
     // The machine's OpenSSH client, for ssh URLs (DOWNLOAD-003 rule 3).
     if (auto ssh = findProgram("ssh")) progs.ssh = absoluteNormal(*ssh);
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}\ngit: {} at {}", req.name, gj.url, gj.rev));
     {
         TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
@@ -3108,20 +2920,17 @@ RunResult Executor::runGit(const RunRequest& req) {
         o.credentials = credentials();  // DOWNLOAD-003 rules 2 and 3
         if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), o)) {
             transfer.End();
-            return failed(o.credentials->Redact(*e));
+            return attempt.Failed(o.credentials->Redact(*e));
         }
     }
     // Its files, symbolic links, kept as links (CACHE-004), and empty
     // directories (CACHE-005).
     std::vector<std::string> files;
     if (auto err = treeEntries(slash(slash(stage, "out"), "tree"), slash(stage, "out"), true, files)) {
-        return failed(std::format("can't read the checkout: {}", errText(err)));
+        return attempt.Failed(std::format("can't read the checkout: {}", errText(err)));
     }
     std::sort(files.begin(), files.end());
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 namespace {
@@ -3341,45 +3150,21 @@ RunResult Executor::runImport(const RunRequest& req) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});
     }
     for (const auto& root : depRoots) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "dependency", {}}, {ident::ArgPart::Kind::text, root, {}}});
-    inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the import, outside any sandbox and without CPUs (ENGINE-005).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     const std::string configureHex = ident::Hex(configureFp);
     auto manifest = cache_.Read(configureHex);
-    if (auto* e = std::get_if<std::string>(&manifest)) return failed(*e);
+    if (auto* e = std::get_if<std::string>(&manifest)) return attempt.Failed(*e);
     std::set<std::string> files;
     for (const auto& f : std::get<cache::Artifact>(manifest).files) files.insert(f.path);
-    if (auto e = cache_.Extract(configureHex, slash(stage, "tmp"))) return failed(*e);
+    if (auto e = cache_.Extract(configureHex, slash(stage, "tmp"))) return attempt.Failed(*e);
     std::string build = slash(slash(stage, "tmp"), configured.text);
     auto graph = cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
         std::string p = filepath::IsAbs(rel) ? rel : slash(build, rel);
@@ -3391,7 +3176,7 @@ RunResult Executor::runImport(const RunRequest& req) {
         }
         return readWhole(p);
     });
-    if (auto* e = std::get_if<std::string>(&graph)) return failed(*e);
+    if (auto* e = std::get_if<std::string>(&graph)) return attempt.Failed(*e);
     const auto& g = std::get<cmake::ninja::Graph>(graph);
 
     cmake::ninja::ImportOptions o;
@@ -3430,12 +3215,10 @@ RunResult Executor::runImport(const RunRequest& req) {
     o.dependencies = depRoots;
     o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
     auto edges = cmake::ninja::Import(g, o);
-    if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
+    if (auto* e = std::get_if<std::string>(&edges)) return attempt.Failed(*e);
     const std::string edgesFile = native::EdgesFileOf(job.kind);
     writeText(slash(slash(stage, "out"), edgesFile), native::EncodeEdges(job.kind, std::get<std::vector<cmake::ninja::Imported>>(edges)));
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {edgesFile}, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store({edgesFile});
 }
 
 RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& root) {
@@ -3545,37 +3328,14 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         for (const auto& in : job.inputs) inputs.push_back(text(in.text));
         inf.run.push_back(std::move(inputs));
     }
-    inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the import, outside any sandbox and without CPUs (ENGINE-005).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     // Where the build directory's files are: the workspace, or the
     // generating job's artifact or the dependency's, extracted.
@@ -3589,10 +3349,10 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     } else {
         const std::string hex = ident::Hex(req.producers.at(file.producer));
         auto manifest = cache_.Read(hex);
-        if (auto* e = std::get_if<std::string>(&manifest)) return failed(*e);
+        if (auto* e = std::get_if<std::string>(&manifest)) return attempt.Failed(*e);
         for (const auto& f : std::get<cache::Artifact>(manifest).files) artifactFiles.insert(f.path);
-        if (!artifactFiles.contains(file.text)) return failed(std::format("the Ninja build file {} isn't in the output of {}", file.text, file.producer));
-        if (auto e = cache_.Extract(hex, slash(stage, "tmp"))) return failed(*e);
+        if (!artifactFiles.contains(file.text)) return attempt.Failed(std::format("the Ninja build file {} isn't in the output of {}", file.text, file.producer));
+        if (auto e = cache_.Extract(hex, slash(stage, "tmp"))) return attempt.Failed(*e);
         const std::string base = slash(slash(stage, "tmp"), dirText);
         parsed = cmake::ninja::Parse(name, [&](const std::string& rel) -> std::optional<std::string> {
             if (filepath::IsAbs(rel)) return std::nullopt;
@@ -3603,7 +3363,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
             return at && artifactFiles.contains(at->text);
         };
     }
-    if (auto* e = std::get_if<std::string>(&*parsed)) return failed(std::format("{}: {}", file.text, *e));
+    if (auto* e = std::get_if<std::string>(&*parsed)) return attempt.Failed(std::format("{}: {}", file.text, *e));
     const auto& g = std::get<cmake::ninja::Graph>(*parsed);
 
     cmake::ninja::ImportOptions o;
@@ -3639,11 +3399,11 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
             for (const auto& p : e.outputs) outputs.insert(normal(filepath::IsAbs(p) ? p : slash(jobBuild, p)));
         }
         for (const auto& x : targets) {
-            if (!outputs.contains(normal(filepath::IsAbs(x) ? x : slash(jobBuild, x)))) return failed(std::format("{} has no target \"{}\"", file.text, x));
+            if (!outputs.contains(normal(filepath::IsAbs(x) ? x : slash(jobBuild, x)))) return attempt.Failed(std::format("{} has no target \"{}\"", file.text, x));
         }
     } else {
         auto edges = cmake::ninja::Import(g, o);
-        if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
+        if (auto* e = std::get_if<std::string>(&edges)) return attempt.Failed(*e);
         result.edges = std::get<std::vector<cmake::ninja::Imported>>(std::move(edges));
         // Where a compile's candidate headers are (rule 9): the tree the
         // build file's paths reach, through ../ or by absolute paths into
@@ -3666,9 +3426,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     }
     result.files = cmake::ninja::TargetFiles(g, o);
     writeText(slash(slash(stage, "out"), ninja::EdgesFile), ninja::Encode(result));
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {ninja::EdgesFile}, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store({ninja::EdgesFile});
 }
 
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
@@ -3689,7 +3447,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
         if (!cache_.Contains(ident::Hex(fp))) return std::format("{}: its artifact isn't in the local cache", req.name);
         text = readWhole(slash(cache_.FilesDir(ident::Hex(fp)), listing));
     } else {
-        std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix()));
+        std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), RandomSuffix()));
         os::MkdirAll(parentPath(file), 0777);
         if (auto e = cache_.ExtractFile(ident::Hex(fp), listing, file)) return std::format("{}: {}", req.name, *e);
         text = readWhole(file);
@@ -3739,7 +3497,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::crea
         return out;
     };
     if (job.kind == "meson.test_list") {
-        std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.targets", ident::Hex(fp).substr(0, 16), randomSuffix()));
+        std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.targets", ident::Hex(fp).substr(0, 16), RandomSuffix()));
         if (req.inspect) {
             l.targets = readWhole(slash(cache_.FilesDir(ident::Hex(fp)), cmake::testrun::MesonTargetsFile)).value_or("");
         } else if (!cache_.ExtractFile(ident::Hex(fp), cmake::testrun::MesonTargetsFile, file)) {
@@ -3861,21 +3619,10 @@ RunResult Executor::runReport(const RunRequest& req) {
         auto it = req.after_failure->find(producer);
         return it == req.after_failure->end() ? nullptr : &it->second;
     };
-    inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    // After a failure, it runs without a lookup (ENGINE-018 rule 5).
+    if (lookedUp(req, inf, res, !req.after_failure)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (!req.after_failure && (req.inspect ? cache_.Contains(fp) : cache_.Has(fp))) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     if (job.outputs.size() != 1) {
         res.error = std::format("{}: the job writes one report", req.name);
         return res;
@@ -3891,22 +3638,10 @@ RunResult Executor::runReport(const RunRequest& req) {
         res.cancelled = true;
         return res;
     }
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    const std::string after = req.after_failure ? ", after a failure" : "";  // ENGINE-018 rule 5
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start) + after, ""));
-        return res;
-    };
+    // ENGINE-018 rule 5: its line says so.
+    JobAttempt attempt(cache_, print_, req, res, {.failed_note = req.after_failure ? ", after a failure" : ""});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     std::vector<std::string> reports;
     for (std::size_t k = 0; k < reportInputs.size(); ++k) {
@@ -3916,13 +3651,13 @@ RunResult Executor::runReport(const RunRequest& req) {
             // A report it doesn't get, as a crashed suite's, is left out.
             if (!*from || !isRegular(slash(**from, in.text))) continue;
             auto text = readWhole(slash(**from, in.text));
-            if (!text) return failed(std::format("can't read {}", slash(**from, in.text)));
+            if (!text) return attempt.Failed(std::format("can't read {}", slash(**from, in.text)));
             reports.push_back(std::move(*text));
             continue;
         }
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, file)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, file)) return attempt.Failed(*e);
         auto text = readWhole(file);
-        if (!text) return failed(std::format("can't read {}", file));
+        if (!text) return attempt.Failed(std::format("can't read {}", file));
         reports.push_back(std::move(*text));
     }
     if (testReport) {
@@ -3944,18 +3679,16 @@ RunResult Executor::runReport(const RunRequest& req) {
         reports = std::move(plain);
     }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged, testReport ? job.kind.substr(0, job.kind.find('.')) + ".test job" : job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : job.kind == "lint.report" ? "lint.run job" : "suite job")) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, testReport ? job.kind.substr(0, job.kind.find('.')) + ".test job" : job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : job.kind == "lint.report" ? "lint.run job" : "suite job")) return attempt.Failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     // After a failure, its report goes only into session artifacts
     // (ENGINE-018 rule 5, CACHE-INV-002).
     if (req.after_failure) {
         if (req.session_out) req.session_out(slash(stage, "out"));
-        print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start) + after, ""));
+        print_(JobLine("succeeded", req.name, attempt.Took() + ", after a failure"));
         return res;
     }
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs.front()}, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store({job.outputs.front()});
 }
 
 RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& root) {
@@ -4007,21 +3740,9 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
     for (const auto& e : exclude) arg({"exclude", e});
     arg({"workspace", req.workspace});
     for (const auto& w : req.included_workspaces) arg({"included", w});
-    inf.outputs = job.outputs;
     inf.caps = job.caps;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the merge and the report, outside any sandbox, on the CPUs it
     // declares (rule 18, DSL-014), taken before it is staged (ENGINE-005).
@@ -4032,20 +3753,9 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
         res.cancelled = true;
         return res;
     }
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     // Merged in the order of their fingerprints: the merge doesn't depend
     // on it (rule 8), and the data the job writes don't either.
@@ -4054,11 +3764,11 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
         const auto& in = data[k];
         const std::string file = slash(slash(stage, "tmp"), std::to_string(k));
         const std::string from = in.text.ends_with("/") ? in.text + coverage::DataFile : in.text;
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), from, file)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), from, file)) return attempt.Failed(*e);
         auto text = readWhole(file);
-        if (!text) return failed(std::format("can't read {}", from));
+        if (!text) return attempt.Failed(std::format("can't read {}", from));
         auto d = coverage::Decode(*text);
-        if (auto* e = std::get_if<std::string>(&d)) return failed(std::format("the coverage data {}: {}", from, *e));
+        if (auto* e = std::get_if<std::string>(&d)) return attempt.Failed(std::format("the coverage data {}: {}", from, *e));
         coverage::Merge(merged, std::get<coverage::Data>(d));
     }
     const std::string out = slash(stage, "out");
@@ -4079,11 +3789,9 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
         writeText(at, text);
     }
     std::vector<std::string> files;
-    if (auto err = treeEntries(out, out, false, files)) return failed(std::format("the report can't be read: {}", errText(err)));
+    if (auto err = treeEntries(out, out, false, files)) return attempt.Failed(std::format("the report can't be read: {}", errText(err)));
     std::sort(files.begin(), files.end());
-    if (auto e = cache_.Store(fp, out, files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 RunResult Executor::runOciPull(const RunRequest& req) {
@@ -4107,20 +3815,8 @@ RunResult Executor::runOciPull(const RunRequest& req) {
         for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     if (job.outputs.size() != 2) {
         res.error = std::format("{}: the job writes an archive and a digest", req.name);
         return res;
@@ -4128,30 +3824,12 @@ RunResult Executor::runOciPull(const RunRequest& req) {
 
     // ---- the requests, outside any sandbox and without CPUs (ENGINE-005):
     // no job gets network access.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}\npull: {}@{} for {}", req.name, pj.image, pj.digest, pj.platform));
     std::variant<std::string, std::string> pulled;
     {
@@ -4161,12 +3839,9 @@ RunResult Executor::runOciPull(const RunRequest& req) {
         o.ctx = stop.Ctx();
         pulled = oci::Pull(pj, slash(slash(stage, "out"), job.outputs[0]), slash(stage, "tmp"), o);
     }
-    if (pulled.index() == 1) return failed(std::get<1>(pulled));
+    if (pulled.index() == 1) return attempt.Failed(std::get<1>(pulled));
     writeText(slash(slash(stage, "out"), job.outputs[1]), std::get<0>(pulled) + "\n");
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs[0], job.outputs[1]}, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store({job.outputs[0], job.outputs[1]});
 }
 
 RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
@@ -4246,44 +3921,20 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
         if (failure) return failNow(*failure);
         if (walked) return failNow(std::format("the directory {} can't be read: {}", pj.dir.text, errText(walked)));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the copy and the patches, outside any sandbox and without a
     // command or CPUs: everything is written below the job's own stage.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     const std::string tree = slash(slash(stage, "out"), "tree");
     os::MkdirAll(tree, 0777);
     if (!pj.dir.producer.empty()) {
         std::string below = pj.dir.text.empty() || pj.dir.text.ends_with('/') ? pj.dir.text : pj.dir.text + "/";
-        if (auto e = cache_.ExtractFile(ident::Hex(*producerOf(pj.dir)), below, tree)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(*producerOf(pj.dir)), below, tree)) return attempt.Failed(*e);
     } else {
         const std::string base = pj.dir.text.empty() ? root : slash(root, pj.dir.text);
         std::optional<std::string> failure;
@@ -4314,8 +3965,8 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
             }
             return nullptr;
         });
-        if (failure) return failed(*failure);
-        if (walked) return failed(std::format("the directory {} can't be copied: {}", pj.dir.text, errText(walked)));
+        if (failure) return attempt.Failed(*failure);
+        if (walked) return attempt.Failed(std::format("the directory {} can't be copied: {}", pj.dir.text, errText(walked)));
     }
     std::vector<std::string> notes;
     for (std::size_t k = 0; k < pj.patches.size(); ++k) {
@@ -4323,32 +3974,32 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
         std::string file = slash(root, p.text);
         if (!p.producer.empty()) {
             file = slash(slash(stage, "tmp"), std::format("patch-{}", k));
-            if (auto e = cache_.ExtractFile(ident::Hex(*producerOf(p)), p.text, file)) return failed(*e);
+            if (auto e = cache_.ExtractFile(ident::Hex(*producerOf(p)), p.text, file)) return attempt.Failed(*e);
         }
         auto text = readWhole(file);
-        if (!text) return failed(std::format("the patch file {} can't be read", p.text));
+        if (!text) return attempt.Failed(std::format("the patch file {} can't be read", p.text));
         auto parsed = patch::Parse(*text);
-        if (auto* e = std::get_if<patch::ParseError>(&parsed)) return failed(std::format("{}:{}: {}", p.text, e->line, e->message));
+        if (auto* e = std::get_if<patch::ParseError>(&parsed)) return attempt.Failed(std::format("{}:{}: {}", p.text, e->line, e->message));
         auto applied = patch::Apply(std::get<std::vector<patch::FilePatch>>(parsed), p.text, pj.strip, tree);
-        if (auto* e = std::get_if<std::string>(&applied)) return failed(*e);
+        if (auto* e = std::get_if<std::string>(&applied)) return attempt.Failed(*e);
         for (auto& n : std::get<patch::Applied>(applied).notes) notes.push_back(std::move(n));
     }
     // Its files, symbolic links (CACHE-004) and empty directories (CACHE-005).
     std::vector<std::string> files;
-    if (auto err = treeEntries(tree, slash(stage, "out"), true, files)) return failed(std::format("the patched tree can't be read: {}", errText(err)));
+    if (auto err = treeEntries(tree, slash(stage, "out"), true, files)) return attempt.Failed(std::format("the patched tree can't be read: {}", errText(err)));
     if (files.empty()) files.push_back("tree");  // an empty tree/ (CACHE-005)
     std::sort(files.begin(), files.end());
     std::string output;
     for (const auto& n : notes) output += n + "\n";
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, output)) return failed(*e);
+    if (auto e = cache_.Store(fp, slash(stage, "out"), files, output)) return attempt.Failed(*e);
     {
         // Its line and its notes; --mute leaves out the notes of a job that
         // succeeded (ENGINE-006 rule 31).
-        const std::string took = seconds(std::chrono::steady_clock::now() - start);
+        const std::string took = attempt.Took();
         if (!job_lines_) {
-            print_(report("succeeded", req.name, took, output));
+            print_(JobLine("succeeded", req.name, took, output));
         } else {
-            const std::string line = report("succeeded", req.name, took, "");
+            const std::string line = JobLine("succeeded", req.name, took);
             std::vector<sandbox::OutputPart> parts;
             if (!output.empty()) parts.push_back({output, false});
             job_lines_(line, line, parts, true);
@@ -4505,20 +4156,8 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
         inf.inputs.push_back(fid);
         placed[k].push_back(std::move(i));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     // Once per fingerprint in a build (FILES-001-S09).
     const auto once = buildingOnce(fp);
     std::lock_guard building(*once);
@@ -4529,21 +4168,9 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
 
     // ---- the layout, outside any sandbox and without a command or CPUs
     // (FILES-001 rule 8): everything is written below the job's own stage.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     // What each source of a job's output places: every file, link and
     // empty directory below a directory (CACHE-004, CACHE-005).
@@ -4552,11 +4179,11 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
         const files::TreeEntry& e = tj.entries[k];
         if (e.source.producer.empty()) continue;
         auto listed = outputEntries(ident::Hex(*producerOf(e.source)), e.source.text);
-        if (auto* err = std::get_if<std::string>(&listed)) return failed(std::format("the source of \"{}\": {}", e.dest, *err));
+        if (auto* err = std::get_if<std::string>(&listed)) return attempt.Failed(std::format("the source of \"{}\": {}", e.dest, *err));
         auto& [items, dir] = std::get<0>(listed);
         isDir[k] = dir;
         if (!dir && e.dest == ".") {
-            return failed(std::format("the destination \".\" places a directory's contents, and its source {} is a file", e.source.text));
+            return attempt.Failed(std::format("the destination \".\" places a directory's contents, and its source {} is a file", e.source.text));
         }
         for (auto& i : items) {
             i.path = placedAt(e.dest, i.path);
@@ -4574,8 +4201,8 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
     }
     std::vector<files::Item> all;
     for (auto& p : placed) all.insert(all.end(), p.begin(), p.end());
-    if (auto c = files::FindConflict(all)) return failed(files::ConflictMessage(*c));
-    if (auto bad = files::BadLink(all)) return failed(*bad);
+    if (auto c = files::FindConflict(all)) return attempt.Failed(files::ConflictMessage(*c));
+    if (auto bad = files::BadLink(all)) return attempt.Failed(*bad);
     const std::string tree = slash(slash(stage, "out"), "tree");
     os::MkdirAll(tree, 0777);
     for (std::size_t k = 0; k < tj.entries.size(); ++k) {
@@ -4587,10 +4214,10 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
             while (from.ends_with('/')) from.pop_back();
             if (isDir[k]) {
                 os::MkdirAll(to, 0777);
-                if (auto err = from.empty() ? cache_.Extract(hex, to) : cache_.ExtractFile(hex, from + "/", to)) return failed(*err);
+                if (auto err = from.empty() ? cache_.Extract(hex, to) : cache_.ExtractFile(hex, from + "/", to)) return attempt.Failed(*err);
             } else {
                 os::MkdirAll(filepath::Dir(to).str(), 0777);
-                if (auto err = cache_.ExtractFile(hex, from, to)) return failed(*err);
+                if (auto err = cache_.ExtractFile(hex, from, to)) return attempt.Failed(*err);
             }
             continue;
         }
@@ -4605,17 +4232,15 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
             } else if (auto [info, ierr] = os::Stat(at); !ierr) {
                 if (auto ce = os::Chmod(at, info->Mode().Perm() | 0200)) why = errText(ce);
             }
-            if (!why.empty()) return failed(std::format("{} can't be placed at {}: {}", relativeTo(i.from, root), i.path, why));
+            if (!why.empty()) return attempt.Failed(std::format("{} can't be placed at {}: {}", relativeTo(i.from, root), i.path, why));
         }
     }
     // Its files, symbolic links (CACHE-004) and empty directories (CACHE-005).
     std::vector<std::string> outFiles;
-    if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return failed(std::format("the tree can't be read: {}", errText(err)));
+    if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return attempt.Failed(std::format("the tree can't be read: {}", errText(err)));
     if (outFiles.empty()) outFiles.push_back("tree");  // an empty tree/ (CACHE-005)
     std::sort(outFiles.begin(), outFiles.end());
-    if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(outFiles);
 }
 
 RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root, const std::vector<dsl::LayoutEntry>& entries) {
@@ -4688,20 +4313,8 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
         inf.inputs.push_back(fid);
         found[k].push_back(Found{src.text, std::move(i)});
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     const auto once = buildingOnce(fp);
     std::lock_guard building(*once);
     if (cache_.Has(fp)) {
@@ -4711,20 +4324,9 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
 
     // ---- the layout, outside any sandbox and without a command or CPUs
     // (FILES-001 rule 8).
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     // The files of the sources of jobs' outputs: every file, link and
     // empty directory below a directory (CACHE-004, CACHE-005), a
@@ -4734,7 +4336,7 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
         if (e.source.producer.empty()) continue;
         const std::string listedAt = e.pattern ? dsl::PatternDir(e) : e.source.text;
         auto listed = outputEntries(hexes[k], listedAt);
-        if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
+        if (auto* err = std::get_if<std::string>(&listed)) return attempt.Failed(*err);
         auto& [items, dir] = std::get<0>(listed);
         std::string base = listedAt;
         while (base.ends_with('/')) base.pop_back();
@@ -4757,7 +4359,7 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
     for (std::size_t k = 0; k < entries.size(); ++k) {
         for (auto& f : found[k]) {
             auto at = dsl::PlaceOf(entries[k], f.path);
-            if (at.index() != 0) return failed(std::get<1>(at));
+            if (at.index() != 0) return attempt.Failed(std::get<1>(at));
             std::string place = std::get<0>(at);
             if (place.empty()) continue;  // the root itself
             f.item.path = place;
@@ -4766,8 +4368,8 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
             origin.emplace_back(k, f.path);
         }
     }
-    if (auto c = files::FindConflict(all)) return failed(files::ConflictMessage(*c));
-    if (auto bad = files::BadLink(all)) return failed(*bad);
+    if (auto c = files::FindConflict(all)) return attempt.Failed(files::ConflictMessage(*c));
+    if (auto bad = files::BadLink(all)) return attempt.Failed(*bad);
     const std::string tree = slash(slash(stage, "out"), "tree");
     os::MkdirAll(tree, 0777);
     for (std::size_t n = 0; n < all.size(); ++n) {
@@ -4789,16 +4391,14 @@ RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root
         } else if (auto [info, ierr] = os::Stat(at); !ierr) {
             if (auto ce = os::Chmod(at, info->Mode().Perm() | 0200)) why = errText(ce);
         }
-        if (!why.empty()) return failed(std::format("{} can't be placed at {}: {}", path, i.path, why));
+        if (!why.empty()) return attempt.Failed(std::format("{} can't be placed at {}: {}", path, i.path, why));
     }
     // Its files, symbolic links (CACHE-004) and empty directories (CACHE-005).
     std::vector<std::string> outFiles;
-    if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return failed(std::format("the tree can't be read: {}", errText(err)));
+    if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return attempt.Failed(std::format("the tree can't be read: {}", errText(err)));
     if (outFiles.empty()) outFiles.push_back("tree");  // an empty tree/ (CACHE-005)
     std::sort(outFiles.begin(), outFiles.end());
-    if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(outFiles);
 }
 
 RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
@@ -4872,20 +4472,8 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
         }
         inf.run.push_back(std::move(arg));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     const auto once = buildingOnce(fp);
     std::lock_guard building(*once);
     if (cache_.Has(fp)) {
@@ -4895,15 +4483,9 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
 
     // ---- the layout, without a command, a sandbox or CPUs: each file at
     // its place below the job's own stage.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     std::vector<std::pair<std::string, cache::LocalCache::Linked>> linked;
     // The hard links to the cache's files go with the stage; removed so,
     // their files' records keep their change times (CACHE-001 rule 11).
@@ -4914,11 +4496,6 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
             for (const auto& [hex, l] : linked) cache.RemovePlaced(hex, l);
         }
     } unlink{cache_, linked};
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
     debug(std::format("run {}", req.name));
     const std::string out = slash(stage, "out");
     struct Placed {
@@ -4933,12 +4510,12 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
         if (auto w = workspace.find(k); w != workspace.end()) {
             for (const auto& [path, i] : w->second) {
                 auto at = dsl::PlaceOf(e, path);
-                if (at.index() != 0) return failed(std::get<1>(at));
+                if (at.index() != 0) return attempt.Failed(std::get<1>(at));
                 std::string place = std::get<0>(at);
                 if (place.empty()) continue;
                 auto [it, added] = placed.try_emplace(place, Placed{k, path, i});
                 if (added || (it->second.path == path && hexes[it->second.entry].empty())) continue;
-                return failed(std::format("{} is the place of both {} and {} in the artifact \"{}\"", place, it->second.path, path,
+                return attempt.Failed(std::format("{} is the place of both {} and {} in the artifact \"{}\"", place, it->second.path, path,
                                           job.fields.contains("artifact") ? job.fields.at("artifact").Plain() : std::string()));
             }
             continue;
@@ -4947,7 +4524,7 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
         // match it, none if none do (DSL-037 rule 3).
         const std::string listedAt = e.pattern ? dsl::PatternDir(e) : e.source.text;
         auto listed = outputEntries(hexes[k], listedAt);
-        if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
+        if (auto* err = std::get_if<std::string>(&listed)) return attempt.Failed(*err);
         auto& [items, dir] = std::get<0>(listed);
         std::string base = listedAt;
         while (base.ends_with('/')) base.pop_back();
@@ -4964,7 +4541,7 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
             const std::string path = !dir ? base : base.empty() ? i.path : i.path.empty() ? base : base + "/" + i.path;
             if (e.pattern && (i.kind == files::Item::Kind::dir || !dsl::GlobMatch(e.source.text, path))) continue;
             auto at = dsl::PlaceOf(e, path);
-            if (at.index() != 0) return failed(std::get<1>(at));
+            if (at.index() != 0) return attempt.Failed(std::get<1>(at));
             std::string place = std::get<0>(at);
             if (place.empty()) continue;  // the root itself
             auto [it, added] = placed.try_emplace(place, Placed{k, path, i});
@@ -4972,7 +4549,7 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
             const Placed& other = it->second;
             if (other.item.kind == files::Item::Kind::dir && i.kind == files::Item::Kind::dir) continue;
             if (hexes[other.entry] == hexes[k] && other.path == path) continue;  // the same file
-            return failed(std::format("{} is the place of both {} and {} in the artifact \"{}\"", place, other.path, path,
+            return attempt.Failed(std::format("{} is the place of both {} and {} in the artifact \"{}\"", place, other.path, path,
                                       job.fields.contains("artifact") ? job.fields.at("artifact").Plain() : std::string()));
         }
     }
@@ -4998,20 +4575,20 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
         }
         // A symbolic link stays one, made anew (DSL-037 rule 8).
         if (p.item.kind == files::Item::Kind::link) {
-            if (auto lec = cache::PlaceLink(p.item.target, to)) return failed(std::format("{} can't be placed at {}: {}", p.path, place, lec.message()));
+            if (auto lec = cache::PlaceLink(p.item.target, to)) return attempt.Failed(std::format("{} can't be placed at {}: {}", p.path, place, lec.message()));
             continue;
         }
         // A workspace file, copied (DSL-039 rule 4).
         if (hex.empty()) {
             if (auto err = copyFile(p.item.from.empty() ? slash(root, p.path) : p.item.from, to, true)) {
-                return failed(std::format("{} can't be placed at {}: {}", p.path, place, errText(err)));
+                return attempt.Failed(std::format("{} can't be placed at {}: {}", p.path, place, errText(err)));
             }
             continue;
         }
         std::vector<cache::LocalCache::Linked> made;
         auto err = cache_.ExtractFile(hex, p.path, to, cache::LocalCache::Place::out, &made);
         for (auto& l : made) linked.emplace_back(hex, std::move(l));
-        if (err) return failed(*err);
+        if (err) return attempt.Failed(*err);
         // With a file, those its job added beside it, as the file a shared
         // library's soname names (AUTOTOOLS-001 rule 9), beside its place.
         for (const auto& a : AddedWith(cache_, hex, p.path)) {
@@ -5020,15 +4597,14 @@ RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
             made.clear();
             err = cache_.ExtractFile(hex, a, beside, cache::LocalCache::Place::out, &made);
             for (auto& l : made) linked.emplace_back(hex, std::move(l));
-            if (err) return failed(*err);
+            if (err) return attempt.Failed(*err);
         }
     }
     std::vector<std::string> outFiles;
-    if (auto err = treeEntries(out, out, true, outFiles)) return failed(std::format("the layout can't be read: {}", errText(err)));
+    if (auto err = treeEntries(out, out, true, outFiles)) return attempt.Failed(std::format("the layout can't be read: {}", errText(err)));
     std::sort(outFiles.begin(), outFiles.end());
-    if (auto e = cache_.Store(fp, out, outFiles, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    if (auto e = cache_.Store(fp, out, outFiles, "")) return attempt.Failed(*e);
+    return attempt.Succeeded();
 }
 
 RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
@@ -5127,20 +4703,8 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
         if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
         inf.inputs.push_back(std::get<ident::FileId>(id));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     const auto once = buildingOnce(fp);
     std::lock_guard building(*once);
     if (cache_.Has(fp)) {
@@ -5150,20 +4714,9 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
 
     // ---- the files, written outside any sandbox and without a command or
     // CPUs, below the job's own stage.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     std::vector<cxx::embed::File> contents;
     for (std::size_t k = 0; !headerJob && k < files.size(); ++k) {
@@ -5174,11 +4727,11 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
             // naming the file (CXX-014 rule 5).
             from = slash(slash(stage, "tmp"), std::to_string(k));
             if (auto err = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, from)) {
-                return failed(std::format("the file {} of files isn't a file of its job's output: {}", f.String(), *err));
+                return attempt.Failed(std::format("the file {} of files isn't a file of its job's output: {}", f.String(), *err));
             }
         }
         auto [data, rerr] = os::ReadFile(from);
-        if (rerr) return failed(std::format("the file {} of files can't be read: {}", f.producer.empty() ? f.text : f.String(), errText(rerr)));
+        if (rerr) return attempt.Failed(std::format("the file {} of files can't be read: {}", f.producer.empty() ? f.text : f.String(), errText(rerr)));
         contents.push_back(cxx::embed::File{ids[k], std::string(gopp::asStringView(data))});
     }
     const std::string dirName = headerJob ? cxx::embed::HeaderDir : cxx::embed::Dir;
@@ -5199,9 +4752,7 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
         for (const auto& c : contents) write(cxx::embed::CopyName(header, c.id), c.bytes);
     }
     std::sort(outFiles.begin(), outFiles.end());
-    if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(outFiles);
 }
 
 RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
@@ -5256,20 +4807,8 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
             inf.inputs.push_back(std::move(fid));
         }
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
     const auto once = buildingOnce(fp);
     std::lock_guard building(*once);
     if (cache_.Has(fp)) {
@@ -5288,43 +4827,29 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
         res.cancelled = true;
         return res;
     }
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     if (producer) {
         // The directory, with its files, links and empty directories
         // (CACHE-004, CACHE-005), placed below the stage's tmp.
         const std::string hex = ident::Hex(*producer);
         auto listed = outputEntries(hex, aj.dir.text);
-        if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
-        if (!std::get<0>(listed).second) return failed(std::format("{} isn't a directory", aj.dir.text));
+        if (auto* err = std::get_if<std::string>(&listed)) return attempt.Failed(*err);
+        if (!std::get<0>(listed).second) return attempt.Failed(std::format("{} isn't a directory", aj.dir.text));
         std::string from = aj.dir.text;
         while (from.ends_with('/')) from.pop_back();
         const std::string dir = slash(slash(stage, "tmp"), "dir");
         os::MkdirAll(dir, 0777);
-        if (auto err = from.empty() ? cache_.Extract(hex, dir) : cache_.ExtractFile(hex, from + "/", dir)) return failed(*err);
+        if (auto err = from.empty() ? cache_.Extract(hex, dir) : cache_.ExtractFile(hex, from + "/", dir)) return attempt.Failed(*err);
         auto again = files::ListDirectory(dir, true, false);
-        if (auto* err = std::get_if<std::string>(&again)) return failed(*err);
+        if (auto* err = std::get_if<std::string>(&again)) return attempt.Failed(*err);
         items = std::move(std::get<std::vector<files::Item>>(again));
     }
     const std::string name = job.outputs.front();
-    if (auto e = files::WriteArchive(items, aj.format, slash(slash(stage, "out"), name))) return failed(*e);
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {name}, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    if (auto e = files::WriteArchive(items, aj.format, slash(slash(stage, "out"), name))) return attempt.Failed(*e);
+    return attempt.Store({name});
 }
 
 std::shared_ptr<download::Credentials> Executor::credentials() const {
@@ -5423,47 +4948,17 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
         if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *e));
         inf.inputs.push_back(std::get<ident::FileId>(id));
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the fetches, outside any sandbox and without a command or CPUs
     // (ENGINE-005): no job gets network access.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     const std::string dir = slash(slash(stage, "out"), f.dir);
     os::MkdirAll(dir, 0777);
@@ -5475,18 +4970,15 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
         o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = f.fetch(dir, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(o.credentials->Redact(*e));
+            return attempt.Failed(o.credentials->Redact(*e));
         }
     }
     // Its files, and an empty directory for nothing to fetch (CACHE-005).
     std::vector<std::string> files;
-    if (auto err = treeEntries(dir, slash(stage, "out"), false, files)) return failed(std::format("{} can't be read: {}", f.dir, errText(err)));
+    if (auto err = treeEntries(dir, slash(stage, "out"), false, files)) return attempt.Failed(std::format("{} can't be read: {}", f.dir, errText(err)));
     if (files.empty()) files.push_back(f.dir);
     std::sort(files.begin(), files.end());
-    if (stop.Stopped()) return failed("cancelled");
-    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    return attempt.Store(files);
 }
 
 RunResult Executor::runGoModules(const RunRequest& req, const std::string& root) {
@@ -5749,70 +5241,44 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         text1({"run-layer", std::to_string(idx)});
         inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
     }
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- the assembly, outside any sandbox and without a command.
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     std::size_t k = 0;
     for (const auto& name : usedImages) {
         const dsl::Value& a = bj.froms.at(name);
         std::string file = slash(slash(stage, "tmp"), std::format("base-{}.oci.tar", k++));
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return attempt.Failed(*e);
         bases[name] = file;
     }
     for (std::size_t d : usedStages) {
         const dsl::Value& a = bj.stage_inputs.at(d);
         std::string file = slash(slash(stage, "tmp"), std::format("stage-{}.oci.tar", d));
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return attempt.Failed(*e);
         stages[d] = file;
     }
     std::map<std::size_t, std::string> runs;
     for (const auto& [idx, a] : bj.run_layers) {
         std::string file = slash(slash(stage, "tmp"), std::format("run-{}.layer.tar", idx));
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return attempt.Failed(*e);
         runs[idx] = file;
     }
     if (producedContext) {
-        if (auto e = stageOciContext(req, bj, stage, ignoreFile.has_value(), contextDir, listing, ignoreText)) return failed(*e);
+        if (auto e = stageOciContext(req, bj, stage, ignoreFile.has_value(), contextDir, listing, ignoreText)) return attempt.Failed(*e);
         auto checkedFiles = oci::ContextFiles(plan, listing, bj.stage);
-        if (auto* e = std::get_if<oci::DockerfileError>(&checkedFiles)) return failed(where(*e));
+        if (auto* e = std::get_if<oci::DockerfileError>(&checkedFiles)) return attempt.Failed(where(*e));
     }
     oci::BuildInput input{contextDir, bases, stages, slash(stage, "tmp"), slash(stage, "out"), job.outputs, runs, {}, {}, {}};
     input.ignore = ignoreText;
     ociFetchers(input);
     auto built = oci::Build(bj, plan, input);
-    if (auto* e = std::get_if<oci::DockerfileError>(&built)) return failed(where(*e));
-    if (auto e = cache_.Store(fp, slash(stage, "out"), std::get<std::vector<std::string>>(built), "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    if (auto* e = std::get_if<oci::DockerfileError>(&built)) return attempt.Failed(where(*e));
+    return attempt.Store(std::get<std::vector<std::string>>(built));
 }
 
 RunResult Executor::runOciIndex(const RunRequest& req, const oci::BuildJob& bj) {
@@ -5841,46 +5307,21 @@ RunResult Executor::runOciIndex(const RunRequest& req, const oci::BuildJob& bj) 
     for (const auto& t : bj.tags) text1({"tag", t});
     for (const auto& [k, v] : bj.annotations) text1({"annotation", k, v});
     text1({"compression", bj.compression});
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why) {
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     std::map<std::string, std::string> archives;
     std::size_t k = 0;
     for (const auto& [platform, a] : bj.index) {
         std::string file = slash(slash(stage, "tmp"), std::format("image-{}.oci.tar", k++));
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return attempt.Failed(*e);
         archives[platform] = file;
     }
     auto built = oci::BuildIndex(bj, archives, slash(stage, "tmp"), slash(stage, "out"), job.outputs);
-    if (auto* e = std::get_if<oci::DockerfileError>(&built)) return failed(e->message);
-    if (auto e = cache_.Store(fp, slash(stage, "out"), std::get<std::vector<std::string>>(built), "")) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-    return res;
+    if (auto* e = std::get_if<oci::DockerfileError>(&built)) return attempt.Failed(e->message);
+    return attempt.Store(std::get<std::vector<std::string>>(built));
 }
 
 void Executor::ociFetchers(oci::BuildInput& in) const {
@@ -6036,20 +5477,8 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
         inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
     }
     for (const auto& c : job.caps) text1({"cap", c});
-    inf.outputs = job.outputs;
-    inf.salt = req.salt;
-    inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect || req.describe) res.influences = inf;
-    if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
-        res.hit = true;
-        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
-        return res;
-    }
-    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
-    if (req.lookup_only) return res;
 
     // ---- what the machine needs (DOCKER-004 rules 4 and 11).
     Machine fallback;
@@ -6075,22 +5504,15 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
         res.cancelled = true;
         return res;
     }
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"out", "tmp", "scratch", "step"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
+    JobAttempt attempt(cache_, print_, req, res);
+    if (!attempt.Stage(fp, {"out", "tmp", "scratch", "step"})) return res;
+    const std::string& stage = attempt.Dir();
     // Its line, and then its output, each part on its stream (ENGINE-006
     // rules 7 and 28).
     auto jobLine = [&](const char* state, const std::vector<sandbox::OutputPart>& output) {
-        const std::string took = seconds(std::chrono::steady_clock::now() - start);
-        if (!job_lines_) return print_(report(state, req.name, took, sandbox::JoinOutput(output)));
-        const std::string line = report(state, req.name, took, "");
+        const std::string took = attempt.Took();
+        if (!job_lines_) return print_(JobLine(state, req.name, took, sandbox::JoinOutput(output)));
+        const std::string line = JobLine(state, req.name, took);
         job_lines_(line, line, output, std::string_view(state) == "succeeded");
     };
     auto failed = [&](const std::string& why, const std::vector<sandbox::OutputPart>& output = {}) {
@@ -6256,7 +5678,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     if (r.cancelled) {
         res.cancelled = true;
         res.error = std::format("{}: RUN: {}", at, r.error.value_or("cancelled"));
-        print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        print_(JobLine("cancelled", req.name, attempt.Took()));
         return res;
     }
     // What it tried that the sandbox forbids, and its exit status too
@@ -6301,33 +5723,15 @@ RunResult Executor::runOciPush(const RunRequest& req) {
     if (req.inspect || req.describe) res.influences = inf;
     if (req.describe || req.inspect || req.lookup_only) return res;
 
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+    if (!attempt.Stage(ident::Hex(res.fingerprint), {"tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     std::string archive = slash(slash(stage, "tmp"), fileName(pj.archive.text));
-    if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(pj.archive.producer)), pj.archive.text, archive)) return failed(*e);
+    if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(pj.archive.producer)), pj.archive.text, archive)) return attempt.Failed(*e);
     std::variant<std::vector<oci::Pushed>, std::string> pushed;
     {
         TransferScope transfer(transfers_, req.name, true);  // ENGINE-006 rule 26
@@ -6336,14 +5740,14 @@ RunResult Executor::runOciPush(const RunRequest& req) {
         o.ctx = stop.Ctx();
         pushed = oci::Push(archive, pj.refs, slash(stage, "tmp"), o);
     }
-    if (auto* e = std::get_if<std::string>(&pushed)) return failed(*e);
+    if (auto* e = std::get_if<std::string>(&pushed)) return attempt.Failed(*e);
     // Its line names each reference and the image's digest (DOCKER-003).
     std::string line = req.name;
     for (const auto& p : std::get<std::vector<oci::Pushed>>(pushed)) {
         line += std::format(" {}@{}", p.ref, p.digest);
         debug(std::format("pushed {}: {} blob(s) uploaded", p.ref, p.uploaded));
     }
-    print_(report("succeeded", line, seconds(std::chrono::steady_clock::now() - start), ""));
+    print_(JobLine("succeeded", line, attempt.Took()));
     return res;
 }
 
@@ -6408,35 +5812,17 @@ RunResult Executor::runHttpPut(const RunRequest& req, const std::string& root) {
         authorization = publish::Authorization(pj.auth, pj.username, *v.value);
     }
 
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = Redact(std::format("{}: {}", req.name, why), secretValues);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop, .secrets = secretValues});
+    if (!attempt.Stage(ident::Hex(res.fingerprint), {"tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}\nrequest: PUT {}", req.name, pj.target));
     std::string path;
     if (!file.producer.empty()) {
         path = slash(slash(stage, "tmp"), publish::FileName(file.text));
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(file.producer)), file.text, path, cache::LocalCache::Place::link)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(file.producer)), file.text, path, cache::LocalCache::Place::link)) return attempt.Failed(*e);
     } else {
         path = slash(root, file.text);
     }
@@ -6448,10 +5834,10 @@ RunResult Executor::runHttpPut(const RunRequest& req, const std::string& root) {
         o.ctx = stop.Ctx();
         put = publish::Put(pj, path, authorization, secretValues, o);
     }
-    if (auto* e = std::get_if<std::string>(&put)) return failed(*e);
+    if (auto* e = std::get_if<std::string>(&put)) return attempt.Failed(*e);
     // Its line names the URL and the status code (PUBLISH-001 rule 4).
     res.detail = std::format("{} {}", pj.target, std::get<publish::Uploaded>(put).status);
-    if (print_published_) print_(report("succeeded", req.name + " " + res.detail, seconds(std::chrono::steady_clock::now() - start), ""));
+    if (print_published_) print_(JobLine("succeeded", req.name + " " + res.detail, attempt.Took()));
     return res;
 }
 
@@ -6521,30 +5907,12 @@ RunResult Executor::runGithubRelease(const RunRequest& req, const std::string& r
     }
     const std::vector<std::string> secretValues = {*v.value};
 
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix()));
-    auto stageMade = cache_.NewStage(stage, {"tmp"});
-    if (auto* e = std::get_if<std::string>(&stageMade)) {
-        res.error = std::format("{}: can't stage the job: {}", stage, *e);
-        return res;
-    }
-    // Held while the job runs, and removed when it ends (CACHE-001).
-    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
-    if (req.started) req.started();
-    auto start = std::chrono::steady_clock::now();
     // Stopped by a second interrupt, it is cancelled whatever failed
     // (ENGINE-003 rule 10).
     TransferStop stop(req.cancel);
-    auto failed = [&](const std::string& why) {
-        if (stop.Stopped()) {
-            res.cancelled = true;
-            res.error = std::format("{}: cancelled", req.name);
-            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-            return res;
-        }
-        res.error = Redact(std::format("{}: {}", req.name, why), secretValues);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
-        return res;
-    };
+    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop, .secrets = secretValues});
+    if (!attempt.Stage(ident::Hex(res.fingerprint), {"tmp"})) return res;
+    const std::string& stage = attempt.Dir();
     debug(std::format("run {}", req.name));
     // Each asset's local copy, by its file name, which the assets' names
     // keep apart (rule 9).
@@ -6555,7 +5923,7 @@ RunResult Executor::runGithubRelease(const RunRequest& req, const std::string& r
             continue;
         }
         std::string path = slash(slash(stage, "tmp"), publish::FileName(a.text));
-        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, path, cache::LocalCache::Place::link)) return failed(*e);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, path, cache::LocalCache::Place::link)) return attempt.Failed(*e);
         files.push_back(std::move(path));
     }
     std::variant<publish::Released, std::string> released;
@@ -6566,12 +5934,12 @@ RunResult Executor::runGithubRelease(const RunRequest& req, const std::string& r
         o.ctx = stop.Ctx();
         released = publish::Release(rj, files, *v.value, secretValues, o, [&](const std::string& line) { debug(Redact(line, secretValues)); });
     }
-    if (auto* e = std::get_if<std::string>(&released)) return failed(*e);
+    if (auto* e = std::get_if<std::string>(&released)) return attempt.Failed(*e);
     // Its line names the release's html_url and the numbers of assets
     // uploaded, replaced and kept (PUBLISH-001 rule 6).
     const auto& r = std::get<publish::Released>(released);
     res.detail = std::format("{} {} uploaded, {} replaced, {} kept", r.html_url, r.uploaded, r.replaced, r.kept);
-    if (print_published_) print_(report("succeeded", req.name + " " + res.detail, seconds(std::chrono::steady_clock::now() - start), ""));
+    if (print_published_) print_(JobLine("succeeded", req.name + " " + res.detail, attempt.Took()));
     return res;
 }
 
@@ -10396,7 +9764,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     });
     if (!candidatesRead) return res;
 
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), RandomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp", "home", "deps", "tools", "scratch"});
     if (auto* e = std::get_if<std::string>(&stageMade)) {
         res.error = std::format("{}: can't stage the job: {}", stage, *e);
@@ -13414,8 +12782,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Its line, with its staging time at the verbose level (ENGINE-006).
     // r.output is parts, joined.
     auto jobLine = [&](const char* state, const std::string& output) {
-        if (!job_lines_) return print_(report(state, lineName, took, output));
-        job_lines_(report(state, lineName, took, ""), report(state, lineName, std::format("{}, staged in {}", took, seconds(stagedFor)), ""), parts,
+        if (!job_lines_) return print_(JobLine(state, lineName, took, output));
+        job_lines_(JobLine(state, lineName, took, ""), JobLine(state, lineName, std::format("{}, staged in {}", took, seconds(stagedFor))), parts,
                    std::string_view(state) == "succeeded");
     };
     // A cmake.edge job's errors also name its edge's description (CMAKE-002).
