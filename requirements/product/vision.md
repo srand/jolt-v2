@@ -1,7 +1,6 @@
 # Product vision
 
-The product is named **Jolt**. "jopp" is a working name used only for this
-repository until the rename. "Legacy Jolt" means the current Python
+The product is named **Jolt**. "Legacy Jolt" means the current Python
 implementation.
 
 ## Problem
@@ -184,10 +183,6 @@ First release:
 
 ### Not planned
 
-- **Porting go++ to macOS and Windows.** The client and workers must run on
-  Linux, macOS and Windows, but the go++ backends they need are built in the
-  go++ project. A missing backend is a blocker in go++; do not work around it
-  with platform shims in Jolt.
 - **Compatibility with legacy Jolt.** Jolt does not run legacy Jolt's Python
   recipes and is not wire-compatible with its scheduler, workers or cache.
   A machine that has both installed gets whichever `jolt` comes first on
