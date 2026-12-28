@@ -678,6 +678,8 @@ bool ViewsDependencies();
 std::size_t PeakStagingJobs();
 void ResetPeakStagingJobs();
 
+struct LanguageSpec;  // execute.cpp: a language toolchain to discover
+
 class Executor {
 public:
     // A host program's definition, by the workspace whose rules directory
@@ -1646,68 +1648,65 @@ private:
     // The toolchain of a configuration; with own, this machine's even with
     // --remote (DIST-006).
     std::variant<Toolchain, std::string> toolchain(const dsl::Config& c, bool own = false);
+    // What this process found of a language's toolchains, each by the name
+    // of its configuration.
+    template <class T>
+    struct LanguageToolchains {
+        gopp::sync::Mutex mu;  // held while one is discovered
+        std::map<std::string, std::variant<T, std::string>> found;
+        std::map<std::string, std::variant<T, std::string>> own;  // with --remote, this machine's (DIST-006)
+    };
+    template <class T>
+    std::variant<T, std::string> languageToolchain(LanguageToolchains<T>& known, const char* kind, const dsl::Config& c, bool own,
+                                                   const std::function<std::variant<T, std::string>()>& discover);
+    template <class T, class Find>
+    std::variant<T, std::string> discoverLanguage(const dsl::Config& c, const LanguageSpec& spec, Find find);
     // The go toolchain of a configuration, found on this machine's PATH and
     // identified once per build (IDENT-001 rule 15, GO-001); with --remote,
     // with the identity the scheduler chose (DIST-001), unless own.
     std::variant<ident::GoToolchain, std::string> goToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::GoToolchain, std::string> discoverGo(const dsl::Config& c);
-    gopp::sync::Mutex goMu_;
-    std::map<std::string, std::variant<ident::GoToolchain, std::string>> goToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::GoToolchain, std::string>> ownGoToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::GoToolchain> go_;
     // The rust toolchain of a configuration, found on this machine's PATH
     // and identified once per build (RUST-001); with --remote, as for go.
     std::variant<ident::RustToolchain, std::string> rustToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::RustToolchain, std::string> discoverRust(const dsl::Config& c);
-    gopp::sync::Mutex rustMu_;
-    std::map<std::string, std::variant<ident::RustToolchain, std::string>> rustToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::RustToolchain, std::string>> ownRustToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::RustToolchain> rust_;
     // The zig toolchain of a configuration, found on this machine's PATH and
     // identified once per build (ZIG-001); with --remote, as for go.
     std::variant<ident::ZigToolchain, std::string> zigToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::ZigToolchain, std::string> discoverZig(const dsl::Config& c);
-    gopp::sync::Mutex zigMu_;
-    std::map<std::string, std::variant<ident::ZigToolchain, std::string>> zigToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::ZigToolchain, std::string>> ownZigToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::ZigToolchain> zig_;
     // The JDK of a configuration's java toolchain, found on this machine's
     // PATH and identified once per build (JAVA-001); with --remote, as for
     // go.
     std::variant<ident::JavaToolchain, std::string> javaToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::JavaToolchain, std::string> discoverJava(const dsl::Config& c);
-    gopp::sync::Mutex javaMu_;
-    std::map<std::string, std::variant<ident::JavaToolchain, std::string>> javaToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::JavaToolchain, std::string>> ownJavaToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::JavaToolchain> java_;
     // The node toolchain of a configuration, found on this machine's PATH
     // or the build's Nix environment's (NODE-001 rule 1).
     std::variant<ident::NodeToolchain, std::string> nodeToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::NodeToolchain, std::string> discoverNode(const dsl::Config& c);
-    gopp::sync::Mutex nodeMu_;
-    std::map<std::string, std::variant<ident::NodeToolchain, std::string>> nodeToolchains_;
-    std::map<std::string, std::variant<ident::NodeToolchain, std::string>> ownNodeToolchains_;
+    LanguageToolchains<ident::NodeToolchain> node_;
     // The interpreter of a configuration's python toolchain, found on this
     // machine's PATH and identified once per build (PYTHON-001); with
     // --remote, as for go.
     std::variant<ident::PythonToolchain, std::string> pythonToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::PythonToolchain, std::string> discoverPython(const dsl::Config& c);
-    gopp::sync::Mutex pythonMu_;
-    std::map<std::string, std::variant<ident::PythonToolchain, std::string>> pythonToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::PythonToolchain, std::string>> ownPythonToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::PythonToolchain> python_;
     // The interpreter of a configuration's perl toolchain, or of the
     // builtin perl if it names none, found on this machine's PATH and
     // identified once per build (PERL-001 rules 1 and 11); with --remote,
     // as for go.
     std::variant<ident::PerlToolchain, std::string> perlToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::PerlToolchain, std::string> discoverPerl(const dsl::Config& c);
-    gopp::sync::Mutex perlMu_;
-    std::map<std::string, std::variant<ident::PerlToolchain, std::string>> perlToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::PerlToolchain, std::string>> ownPerlToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::PerlToolchain> perl_;
     // The SDK of a configuration's dotnet toolchain, found on this
     // machine's PATH and identified once per build (DOTNET-001); with
     // --remote, as for go.
     std::variant<ident::DotnetToolchain, std::string> dotnetToolchain(const dsl::Config& c, bool own = false);
     std::variant<ident::DotnetToolchain, std::string> discoverDotnet(const dsl::Config& c);
-    gopp::sync::Mutex dotnetMu_;
-    std::map<std::string, std::variant<ident::DotnetToolchain, std::string>> dotnetToolchains_;     // by configuration name
-    std::map<std::string, std::variant<ident::DotnetToolchain, std::string>> ownDotnetToolchains_;  // with --remote, this machine's (DIST-006)
+    LanguageToolchains<ident::DotnetToolchain> dotnet_;
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

@@ -682,521 +682,257 @@ std::variant<T, std::string> withRemoteIdentity(const std::optional<std::variant
 
 }  // namespace
 
-std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::Config& c, bool own) {
+// The toolchain of a configuration's language, known holding what was found:
+// this machine's as discover finds it, or, with --remote unless own, one of
+// the identity the scheduler chose.
+template <class T>
+std::variant<T, std::string> Executor::languageToolchain(LanguageToolchains<T>& known, const char* kind, const dsl::Config& c, bool own,
+                                    const std::function<std::variant<T, std::string>()>& discover) {
     // A local job's, with --remote, is this machine's own (DIST-006).
     own = own && remoteToolchain_;
-    auto& known = own ? ownGoToolchains_ : goToolchains_;
+    auto& found = own ? known.own : known.found;
     {
-        std::lock_guard discovering(goMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
+        std::lock_guard discovering(known.mu);
+        if (auto it = found.find(c.name); it != found.end()) return it->second;
     }
     // With --remote, the identity the scheduler chose, waited for outside
-    // goMu_ (DIST-001).
+    // the lock (DIST-001 rule 10).
     std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "go");
-    std::lock_guard discovering(goMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::GoToolchain>(remote, [&] {
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, kind);
+    std::lock_guard discovering(known.mu);
+    if (auto it = found.find(c.name); it != found.end()) return it->second;
+    auto t = withRemoteIdentity<T>(remote, [&] {
+        if (!remote) return discover();
         // This machine's own, kept as such (DIST-001 rule 27).
-        if (!remote) return discoverGo(c);
-        if (auto it = ownGoToolchains_.find(c.name); it != ownGoToolchains_.end()) return it->second;
-        return ownGoToolchains_.emplace(c.name, discoverGo(c)).first->second;
+        if (auto it = known.own.find(c.name); it != known.own.end()) return it->second;
+        return known.own.emplace(c.name, discover()).first->second;
     });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return found.emplace(c.name, std::move(t)).first->second;
+}
+
+// What discoverLanguage looks for, and how its errors call it.
+struct LanguageSpec {
+    const char* kind;                          // go, java, ...
+    const dsl::Toolchain* named;               // the definition; an error if null
+    std::vector<const char*> programs;         // what it runs, all of them on PATH
+    std::string needs;                         // the error of a discovery that failed: needs go, needs a JDK
+    const char* versioned;                     // no <versioned> of that version
+    bool builtin = false;                      // no definition names it
+};
+
+namespace {
+
+// The program of a toolchain that errors name.
+const std::string& programOf(const ident::GoToolchain& t) { return t.exe; }
+const std::string& programOf(const ident::ZigToolchain& t) { return t.exe; }
+const std::string& programOf(const ident::DotnetToolchain& t) { return t.exe; }
+const std::string& programOf(const ident::JavaToolchain& t) { return t.javac; }
+const std::string& programOf(const ident::NodeToolchain& t) { return t.node; }
+const std::string& programOf(const ident::RustToolchain& t) { return t.rustc; }
+const std::string& programOf(const ident::PythonToolchain& t) { return t.exe; }
+const std::string& programOf(const ident::PerlToolchain& t) { return t.exe; }
+
+}  // namespace
+
+// A language's toolchain of this machine: its programs on the PATH of the
+// build's Nix environment, or of this process (IDENT-001 rule 15, DIST-005),
+// never by a variable such as JAVA_HOME or DOTNET_ROOT, identified by find,
+// and of the definition's version (DSL-023).
+template <class T, class Find>
+std::variant<T, std::string> Executor::discoverLanguage(const dsl::Config& c, const LanguageSpec& spec, Find find) {
+    if (!spec.named) return std::format("the configuration \"{}\" names no {} toolchain", c.name, spec.kind);
+    const dsl::Toolchain& named = *spec.named;
+    // Reported as toolchain.discover <configuration> <kind> (ENGINE-006 rule
+    // 23): at the default level only if a program ran, rather than a kept
+    // discovery being used (IDENT-003).
+    auto discovery = work("toolchain.discover", c.name + " " + spec.kind);
+    FailsUnlessDone failed{*discovery};
+    std::vector<std::string> exes;
+    for (const char* program : spec.programs) {
+        auto exe = findProgram(program);
+        if (!exe) {
+            const std::string names = spec.builtin ? "uses the builtin toolchain " + named.name : std::format("names the toolchain \"{}\"", named.name);
+            return std::format("the configuration \"{}\" {}, but {} isn't on the PATH of {}", c.name, names, program, machineName());
+        }
+        exes.push_back(absoluteNormal(*exe));
+    }
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    bool ran = false;
+    std::variant<T, std::string> found = find(exes, env, nixPath, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" {}: {}", c.name, spec.needs, *e);
+    const T& t = std::get<T>(found);
+    if (!dsl::ToolchainVersionMatches(named.version, t.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no {} of that version: {} is "
+                           "version {}",
+                           c.name, named.name, named.version, spec.versioned, programOf(t), t.version);
+    }
+    failed.done = true;
+    return found;
+}
+
+std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::Config& c, bool own) {
+    return languageToolchain<ident::GoToolchain>(go_, "go", c, own, [&] { return discoverGo(c); });
 }
 
 std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Config& c) {
     // On a worker, the toolchain of the identity the job needs, whose
     // configuration names no definition (DIST-001, DIST-002).
     if (goLookup_) {
-        if (auto g = goLookup_(c)) return *g;
+        if (auto t = goLookup_(c)) return *t;
     }
-    const dsl::Toolchain* named = c.GoToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no go toolchain", c.name);
-    // Reported as toolchain.discover <configuration> go (ENGINE-006 rule
-    // 23): at the default level only if go env ran, rather than a kept
-    // discovery being used (IDENT-003).
-    auto discovery = work("toolchain.discover", c.name + " go");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // On the PATH of the build's Nix environment, or of this process
-    // (IDENT-001 rule 15, DIST-005).
-    auto exe = findProgram("go");
-    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but go isn't on the PATH of {}", c.name, named->name, machineName());
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs go: {}", c.name, *e);
-    auto& g = std::get<ident::GoToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named->version, g.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no go of that version: {} is "
-                           "version {}",
-                           c.name, named->name, named->version, g.exe, g.version);
-    }
-    failed.done = true;
-    return g;
+    return discoverLanguage<ident::GoToolchain>(c, LanguageSpec{"go", c.GoToolchain(), {"go"}, "needs go", "go"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverGo(exes[0], index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::ZigToolchain, std::string> Executor::zigToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownZigToolchains_ : zigToolchains_;
-    {
-        std::lock_guard discovering(zigMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity the scheduler chose, waited for outside
-    // zigMu_ (DIST-001).
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "zig");
-    std::lock_guard discovering(zigMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::ZigToolchain>(remote, [&] { return discoverZig(c); });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::ZigToolchain>(zig_, "zig", c, own, [&] { return discoverZig(c); });
 }
 
 std::variant<ident::ZigToolchain, std::string> Executor::discoverZig(const dsl::Config& c) {
     // On a worker, the toolchain of the identity the job needs, whose
     // configuration names no definition (DIST-001, DIST-002).
     if (zigLookup_) {
-        if (auto z = zigLookup_(c)) return *z;
+        if (auto t = zigLookup_(c)) return *t;
     }
-    const dsl::Toolchain* named = c.ZigToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no zig toolchain", c.name);
-    // Reported as toolchain.discover <configuration> zig (ENGINE-006 rule
-    // 23): at the default level only if zig ran, rather than a kept
-    // discovery being used (IDENT-003).
-    auto discovery = work("toolchain.discover", c.name + " zig");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // On the PATH of the build's Nix environment, or of this process
-    // (ZIG-001 rule 1, DIST-005).
-    auto exe = findProgram("zig");
-    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but zig isn't on the PATH of {}", c.name, named->name, machineName());
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverZig(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs zig: {}", c.name, *e);
-    auto& z = std::get<ident::ZigToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named->version, z.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no zig of that version: {} is "
-                           "version {}",
-                           c.name, named->name, named->version, z.exe, z.version);
-    }
-    failed.done = true;
-    return z;
+    return discoverLanguage<ident::ZigToolchain>(c, LanguageSpec{"zig", c.ZigToolchain(), {"zig"}, "needs zig", "zig"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverZig(exes[0], index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::DotnetToolchain, std::string> Executor::dotnetToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownDotnetToolchains_ : dotnetToolchains_;
-    {
-        std::lock_guard discovering(dotnetMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity the scheduler chose, waited for outside
-    // dotnetMu_ (DIST-001 rule 10).
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "dotnet");
-    std::lock_guard discovering(dotnetMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::DotnetToolchain>(remote, [&] { return discoverDotnet(c); });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::DotnetToolchain>(dotnet_, "dotnet", c, own, [&] { return discoverDotnet(c); });
 }
 
 std::variant<ident::DotnetToolchain, std::string> Executor::discoverDotnet(const dsl::Config& c) {
-    // On a worker, the toolchain of the identity the job needs (DIST-001,
-    // DIST-002).
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
     if (dotnetLookup_) {
         if (auto t = dotnetLookup_(c)) return *t;
     }
     const dsl::Toolchain* named = c.DotnetToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no dotnet toolchain", c.name);
     // An SDK a task provides is read by the jobs that use it, where it is
     // staged (DOTNET-001 rule 4); a job that doesn't read it never uses the
     // dotnet on PATH in its place.
-    if (!named->task.empty()) {
+    if (named && !named->task.empty()) {
         return std::format("the configuration \"{}\" names the dotnet toolchain \"{}\", whose SDK the task \"{}\" provides, but the job doesn't read it",
                            c.name, named->name, named->task);
     }
-    auto discovery = work("toolchain.discover", c.name + " dotnet");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // On the PATH of the build's Nix environment, or of this process, not
-    // by the machine's DOTNET_ROOT (DOTNET-001 rule 1, DIST-005).
-    auto exe = findProgram("dotnet");
-    if (!exe) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\", but dotnet isn't on the PATH of {}", c.name, named->name, machineName());
+    std::string needs;
+    if (named) {
+        needs = std::format("names the dotnet toolchain \"{}\"{}", named->name,
+                            named->target_framework.empty() ? std::string() : std::format(" for {}", named->target_framework));
     }
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverDotnet(absoluteNormal(*exe), named->target_framework, index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) {
-        return std::format("the configuration \"{}\" names the dotnet toolchain \"{}\"{}: {}", c.name, named->name,
-                           named->target_framework.empty() ? std::string() : std::format(" for {}", named->target_framework), *e);
-    }
-    auto& t = std::get<ident::DotnetToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named->version, t.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no .NET SDK of that version: {} "
-                           "is version {}",
-                           c.name, named->name, named->version, t.exe, t.version);
-    }
-    failed.done = true;
-    return t;
+    return discoverLanguage<ident::DotnetToolchain>(c, LanguageSpec{"dotnet", named, {"dotnet"}, needs, ".NET SDK"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverDotnet(exes[0], named->target_framework, index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::JavaToolchain, std::string> Executor::javaToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownJavaToolchains_ : javaToolchains_;
-    {
-        std::lock_guard discovering(javaMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity the scheduler chose, waited for outside
-    // javaMu_ (DIST-001).
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "java");
-    std::lock_guard discovering(javaMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::JavaToolchain>(remote, [&] { return discoverJava(c); });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::JavaToolchain>(java_, "java", c, own, [&] { return discoverJava(c); });
 }
 
 std::variant<ident::JavaToolchain, std::string> Executor::discoverJava(const dsl::Config& c) {
     // On a worker, the toolchain of the identity the job needs, whose
     // configuration names no definition (DIST-001, DIST-002).
     if (javaLookup_) {
-        if (auto j = javaLookup_(c)) return *j;
+        if (auto t = javaLookup_(c)) return *t;
     }
-    const dsl::Toolchain* named = c.JavaToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no java toolchain", c.name);
-    // Reported as toolchain.discover <configuration> java (ENGINE-006 rule
-    // 23): at the default level only if javac ran, rather than a kept
-    // discovery being used (IDENT-003).
-    auto discovery = work("toolchain.discover", c.name + " java");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // On the PATH of the build's Nix environment, or of this process; never
-    // by JAVA_HOME (JAVA-001 rule 1, DIST-005).
-    auto exe = findProgram("javac");
-    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but javac isn't on the PATH of {}", c.name, named->name, machineName());
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverJava(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs a JDK: {}", c.name, *e);
-    auto& j = std::get<ident::JavaToolchain>(found);
-    // Of the definition's version (DSL-023, JAVA-001 rule 11).
-    if (!dsl::ToolchainVersionMatches(named->version, j.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no JDK of that version: {} is "
-                           "version {}",
-                           c.name, named->name, named->version, j.javac, j.version);
-    }
-    failed.done = true;
-    return j;
+    return discoverLanguage<ident::JavaToolchain>(c, LanguageSpec{"java", c.JavaToolchain(), {"javac"}, "needs a JDK", "JDK"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverJava(exes[0], index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::NodeToolchain, std::string> Executor::nodeToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownNodeToolchains_ : nodeToolchains_;
-    {
-        std::lock_guard discovering(nodeMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity the scheduler chose, waited for outside
-    // nodeMu_ (DIST-001).
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "node");
-    std::lock_guard discovering(nodeMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::NodeToolchain>(remote, [&] { return discoverNode(c); });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::NodeToolchain>(node_, "node", c, own, [&] { return discoverNode(c); });
 }
 
 std::variant<ident::NodeToolchain, std::string> Executor::discoverNode(const dsl::Config& c) {
     // On a worker, the toolchain of the identity the job needs, whose
     // configuration names no definition (DIST-001, DIST-002).
     if (nodeLookup_) {
-        if (auto n = nodeLookup_(c)) return *n;
+        if (auto t = nodeLookup_(c)) return *t;
     }
-    const dsl::Toolchain* named = c.NodeToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no node toolchain", c.name);
-    // Reported as toolchain.discover <configuration> node (ENGINE-006 rule
-    // 23): at the default level only if node ran.
-    auto discovery = work("toolchain.discover", c.name + " node");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // On the PATH of the build's Nix environment, or of this process
-    // (NODE-001 rule 1, DIST-005).
-    auto exe = findProgram("node");
-    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but node isn't on the PATH of {}", c.name, named->name, machineName());
-    auto npm = findProgram("npm");
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverNode(absoluteNormal(*exe), npm ? absoluteNormal(*npm) : std::string(), index_, cache_.Dir(), env, nixPath,
-                                     probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs node: {}", c.name, *e);
-    auto& n = std::get<ident::NodeToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named->version, n.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no node of that version: {} is "
-                           "version {}",
-                           c.name, named->name, named->version, n.node, n.version);
-    }
-    failed.done = true;
-    return n;
+    return discoverLanguage<ident::NodeToolchain>(c, LanguageSpec{"node", c.NodeToolchain(), {"node"}, "needs node", "node"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    auto npm = findProgram("npm");
+                                    return ident::DiscoverNode(exes[0], npm ? absoluteNormal(*npm) : std::string(), index_, cache_.Dir(), env, nixPath,
+                                                               probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownRustToolchains_ : rustToolchains_;
-    {
-        std::lock_guard discovering(rustMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity the scheduler chose, waited for outside
-    // rustMu_ (DIST-001).
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "rust");
-    std::lock_guard discovering(rustMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::RustToolchain>(remote, [&] {
-        // This machine's own, kept as such (DIST-001 rule 27).
-        if (!remote) return discoverRust(c);
-        if (auto it = ownRustToolchains_.find(c.name); it != ownRustToolchains_.end()) return it->second;
-        return ownRustToolchains_.emplace(c.name, discoverRust(c)).first->second;
-    });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::RustToolchain>(rust_, "rust", c, own, [&] { return discoverRust(c); });
 }
 
 std::variant<ident::RustToolchain, std::string> Executor::discoverRust(const dsl::Config& c) {
     // On a worker, the toolchain of the identity the job needs, whose
     // configuration names no definition (DIST-001, DIST-002).
     if (rustLookup_) {
-        if (auto r = rustLookup_(c)) return *r;
+        if (auto t = rustLookup_(c)) return *t;
     }
-    const dsl::Toolchain* named = c.RustToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no rust toolchain", c.name);
-    // Reported as toolchain.discover <configuration> rust (ENGINE-006 rule
-    // 23): at the default level only if rustc ran, rather than a kept
-    // discovery being used (IDENT-003).
-    auto discovery = work("toolchain.discover", c.name + " rust");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // rustc and cargo on the PATH of the build's Nix environment, or of
-    // this process (RUST-001, DIST-005).
-    auto rustc = findProgram("rustc");
-    if (!rustc) return std::format("the configuration \"{}\" names the toolchain \"{}\", but rustc isn't on the PATH of {}", c.name, named->name, machineName());
-    auto cargo = findProgram("cargo");
-    if (!cargo) return std::format("the configuration \"{}\" names the toolchain \"{}\", but cargo isn't on the PATH of {}", c.name, named->name, machineName());
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverRust(absoluteNormal(*rustc), absoluteNormal(*cargo), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs rust: {}", c.name, *e);
-    auto& r = std::get<ident::RustToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named->version, r.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no rust of that version: {} is "
-                           "version {}",
-                           c.name, named->name, named->version, r.rustc, r.version);
-    }
-    failed.done = true;
-    return r;
+    return discoverLanguage<ident::RustToolchain>(c, LanguageSpec{"rust", c.RustToolchain(), {"rustc", "cargo"}, "needs rust", "rust"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverRust(exes[0], exes[1], index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::PythonToolchain, std::string> Executor::pythonToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownPythonToolchains_ : pythonToolchains_;
-    {
-        std::lock_guard discovering(pythonMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity of the interpreter the scheduler chose
-    // among the workers' (PYTHON-001 rules 1 and 8, DIST-001 rule 10),
-    // waited for outside pythonMu_.
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "python");
-    std::lock_guard discovering(pythonMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::PythonToolchain>(remote, [&] {
-        // This machine's own, kept as such (DIST-001 rule 27).
-        if (!remote) return discoverPython(c);
-        if (auto it = ownPythonToolchains_.find(c.name); it != ownPythonToolchains_.end()) return it->second;
-        return ownPythonToolchains_.emplace(c.name, discoverPython(c)).first->second;
-    });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::PythonToolchain>(python_, "python", c, own, [&] { return discoverPython(c); });
 }
 
 std::variant<ident::PythonToolchain, std::string> Executor::discoverPython(const dsl::Config& c) {
-    // On a worker, the toolchain of the identity the job needs (DIST-001).
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
     if (pythonLookup_) {
-        if (auto p = pythonLookup_(c)) return *p;
+        if (auto t = pythonLookup_(c)) return *t;
     }
-    const dsl::Toolchain* named = c.PythonToolchain();
-    if (!named) return std::format("the configuration \"{}\" names no python toolchain", c.name);
-    // Reported as toolchain.discover <configuration> python (ENGINE-006
-    // rule 23), at the default level only if the interpreter ran.
-    auto discovery = work("toolchain.discover", c.name + " python");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // python3 on the PATH of the build's Nix environment, or of this
-    // process (PYTHON-001 rule 1, DIST-005).
-    auto exe = findProgram("python3");
-    if (!exe) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\", but python3 isn't on the PATH of {}", c.name, named->name,
-                           machineName());
-    }
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverPython(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs python: {}", c.name, *e);
-    auto& p = std::get<ident::PythonToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named->version, p.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no python3 of that version: {} "
-                           "is version {}",
-                           c.name, named->name, named->version, p.exe, p.version);
-    }
-    failed.done = true;
-    return p;
+    return discoverLanguage<ident::PythonToolchain>(c, LanguageSpec{"python", c.PythonToolchain(), {"python3"}, "needs python", "python3"},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverPython(exes[0], index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::variant<ident::PerlToolchain, std::string> Executor::perlToolchain(const dsl::Config& c, bool own) {
-    // A local job's, with --remote, is this machine's own (DIST-006).
-    own = own && remoteToolchain_;
-    auto& known = own ? ownPerlToolchains_ : perlToolchains_;
-    {
-        std::lock_guard discovering(perlMu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
-    }
-    // With --remote, the identity of the interpreter the scheduler chose
-    // among the workers' (PERL-001 rules 1 and 9, DIST-001 rule 10),
-    // waited for outside perlMu_.
-    std::optional<std::variant<ChosenToolchain, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "perl");
-    std::lock_guard discovering(perlMu_);
-    if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::PerlToolchain>(remote, [&] {
-        // This machine's own, kept as such (DIST-001 rule 27).
-        if (!remote) return discoverPerl(c);
-        if (auto it = ownPerlToolchains_.find(c.name); it != ownPerlToolchains_.end()) return it->second;
-        return ownPerlToolchains_.emplace(c.name, discoverPerl(c)).first->second;
-    });
-    return known.emplace(c.name, std::move(found)).first->second;
+    return languageToolchain<ident::PerlToolchain>(perl_, "perl", c, own, [&] { return discoverPerl(c); });
 }
 
 std::variant<ident::PerlToolchain, std::string> Executor::discoverPerl(const dsl::Config& c) {
-    // On a worker, the toolchain of the identity the job needs (DIST-001).
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
     if (perlLookup_) {
-        if (auto p = perlLookup_(c)) return *p;
+        if (auto t = perlLookup_(c)) return *t;
     }
     // The configuration's, or the builtin perl if it names none (PERL-001
     // rule 11).
-    const dsl::Toolchain& named = c.PerlToolchainOrBuiltin();
-    // Reported as toolchain.discover <configuration> perl (ENGINE-006
-    // rule 23), at the default level only if the interpreter ran.
-    auto discovery = work("toolchain.discover", c.name + " perl");
-    FailsUnlessDone failed{*discovery};
-    bool ran = false;
-    // perl on the PATH of the build's Nix environment, or of this process
-    // (PERL-001 rule 1, DIST-005).
-    auto exe = findProgram("perl");
-    if (!exe) {
-        if (!c.PerlToolchain()) return std::format("the configuration \"{}\" uses the builtin toolchain perl, but perl isn't on the PATH of {}", c.name, machineName());
-        return std::format("the configuration \"{}\" names the toolchain \"{}\", but perl isn't on the PATH of {}", c.name, named.name, machineName());
-    }
-    ident::EnvOverlay env;
-    std::string nixPath;
-    if (nix_ && nixVariables_) {
-        env = nix_->variables;
-        nixPath = nix_->Variable("PATH").value_or("");
-    }
-    auto found = ident::DiscoverPerl(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
-    if (ran) discovery->Did();
-    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs perl: {}", c.name, *e);
-    auto& p = std::get<ident::PerlToolchain>(found);
-    // Of the definition's version (DSL-023).
-    if (!dsl::ToolchainVersionMatches(named.version, p.version)) {
-        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no perl of that version: {} "
-                           "is version {}",
-                           c.name, named.name, named.version, p.exe, p.version);
-    }
-    failed.done = true;
-    return p;
+    return discoverLanguage<ident::PerlToolchain>(c, LanguageSpec{"perl", &c.PerlToolchainOrBuiltin(), {"perl"}, "needs perl", "perl", c.PerlToolchain() == nullptr},
+                                [&](const std::vector<std::string>& exes, const ident::EnvOverlay& env, const std::string& nixPath, bool* ran) {
+                                    return ident::DiscoverPerl(exes[0], index_, cache_.Dir(), env, nixPath, probe_toolchains_, ran);
+                                });
 }
 
 std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const std::string& which) {
     if (!remoteToolchain_) return std::nullopt;
-    if (which == "go") {
-        auto g = goToolchain(c, true);
-        if (auto* t = std::get_if<ident::GoToolchain>(&g)) return t->identity;
-    } else if (which == "rust") {
-        auto r = rustToolchain(c, true);
-        if (auto* t = std::get_if<ident::RustToolchain>(&r)) return t->identity;
-    } else if (which == "zig") {
-        auto z = zigToolchain(c, true);
-        if (auto* t = std::get_if<ident::ZigToolchain>(&z)) return t->identity;
-    } else if (which == "python") {
-        auto p = pythonToolchain(c, true);
-        if (auto* t = std::get_if<ident::PythonToolchain>(&p)) return t->identity;
-    } else if (which == "perl") {
-        auto p = perlToolchain(c, true);
-        if (auto* t = std::get_if<ident::PerlToolchain>(&p)) return t->identity;
-    } else if (which == "dotnet") {
-        auto d = dotnetToolchain(c, true);
-        if (auto* t = std::get_if<ident::DotnetToolchain>(&d)) return t->identity;
-    } else if (which == "java") {
-        auto j = javaToolchain(c, true);
-        if (auto* t = std::get_if<ident::JavaToolchain>(&j)) return t->identity;
-    } else if (which == "node") {
-        auto n = nodeToolchain(c, true);
-        if (auto* t = std::get_if<ident::NodeToolchain>(&n)) return t->identity;
-    } else if (which == "cxx") {
-        auto x = toolchain(c, true);
-        if (auto* t = std::get_if<Toolchain>(&x)) return t->identity;
-    }
+    auto identity = [](const auto& t) { return t.index() == 0 ? std::optional(std::get<0>(t).identity) : std::nullopt; };
+    if (which == "go") return identity(goToolchain(c, true));
+    if (which == "rust") return identity(rustToolchain(c, true));
+    if (which == "zig") return identity(zigToolchain(c, true));
+    if (which == "python") return identity(pythonToolchain(c, true));
+    if (which == "perl") return identity(perlToolchain(c, true));
+    if (which == "dotnet") return identity(dotnetToolchain(c, true));
+    if (which == "java") return identity(javaToolchain(c, true));
+    if (which == "node") return identity(nodeToolchain(c, true));
+    if (which == "cxx") return identity(toolchain(c, true));
     return std::nullopt;
 }
 
@@ -1864,7 +1600,7 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
 
 std::variant<ident::GoToolchain, std::string> Executor::rootGoToolchain(const dsl::Config& c, const Root& r) {
     const std::string key = c.name + "\n" + r.fs.digest;
-    std::lock_guard discovering(goMu_);
+    std::lock_guard discovering(go_.mu);
     if (auto it = rootGoToolchains_.find(key); it != rootGoToolchains_.end()) return it->second;
     // Reported as a job of its own, which runs the image's drivers
     // (ENGINE-006 rule 23); its error is the job's.
@@ -1917,7 +1653,7 @@ std::variant<ident::GoToolchain, std::string> Executor::rootGoToolchain(const ds
 
 std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(const dsl::Config& c, const Root& r) {
     const std::string key = c.name + "\n" + r.fs.digest;
-    std::lock_guard discovering(rustMu_);
+    std::lock_guard discovering(rust_.mu);
     if (auto it = rootRustToolchains_.find(key); it != rootRustToolchains_.end()) return it->second;
     // Reported as a job of its own, which runs the image's drivers
     // (ENGINE-006 rule 23); its error is the job's.
@@ -1989,7 +1725,7 @@ std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(cons
 
 std::variant<ident::ZigToolchain, std::string> Executor::rootZigToolchain(const dsl::Config& c, const Root& r) {
     const std::string key = c.name + "\n" + r.fs.digest;
-    std::lock_guard discovering(zigMu_);
+    std::lock_guard discovering(zig_.mu);
     if (auto it = rootZigToolchains_.find(key); it != rootZigToolchains_.end()) return it->second;
     // Reported as a job of its own, which runs the image's zig (ENGINE-006
     // rule 23); its error is the job's.
