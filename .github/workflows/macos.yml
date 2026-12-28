@@ -104,12 +104,12 @@ jobs:
       - name: Run the client
         run: |
           otool -L build/cmake/jolt
-          build/cmake/jolt --version
-          build/cmake/jolt --help | head -20
+          build/cmake/jolt --help
 
       # Each suite in a process of its own, with a time limit (go++'s
       # tests/run.py).
       - name: Test
+        if: ${{ !cancelled() }}
         timeout-minutes: 90
         run: |
           ulimit -n 10240
