@@ -64,7 +64,7 @@ set(jolt_gopp_libraries
   gopp::gopp gopp::cmd gopp::sys gopp::term gopp::zstd gopp::lz4 gopp::xz
   gopp::bzip2 gopp::yaml gopp::fsnotify gopp::protobuf gopp::grpc)
 if(NOT WIN32)
-  # go++ has x/pty only for Linux.
+  # go++ has x/pty for Linux and macOS.
   list(APPEND jolt_gopp_libraries gopp::pty)
 endif()
 foreach(library IN LISTS jolt_gopp_libraries)
