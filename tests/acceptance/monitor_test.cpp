@@ -134,6 +134,7 @@ config linux-amd64-gcc {
                                 gopp::string("NO_COLOR=1"));
         cmd->Stdout = output;
         cmd->Stderr = output;
+#if !defined(_WIN32)
         if (limit) {
             gopp::syscall::SysProcAttr attr;
             attr.Cloneflags = gopp::syscall::CLONE_NEWUSER_;
@@ -141,6 +142,7 @@ config linux-amd64-gcc {
             attr.GidMappings = {{0, static_cast<int>(gopp::os::Getgid()), 1}};
             cmd->SysProcAttr = attr;
         }
+#endif
         auto err = cmd->Start();
         ASSERT_FALSE(err) << err.Error().str();
         auto c = cmd;
@@ -381,6 +383,9 @@ TEST_F(MonitorTest, ENGINE017_S10_MonitorSendsNoEmail) {
 }
 
 TEST_F(MonitorTest, ENGINE017_S11_RunningOutOfInotifyWatchesIsAnError) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: the limit of inotify watches (docs/windows-port.md)";
+#else
     // A user namespace of jolt monitor's own, whose limit of inotify
     // watches, 2, is lower than the number of app's inputs.
     start({"monitor", "app"}, 2);
@@ -396,6 +401,7 @@ TEST_F(MonitorTest, ENGINE017_S11_RunningOutOfInotifyWatchesIsAnError) {
     EXPECT_NE(m[2].str().find("no space left on device"), std::string::npos) << text;
     EXPECT_NE(m[2].str().find("fs.inotify.max_user_watches, 2;"), std::string::npos) << text;
     EXPECT_NE(m[2].str().find("sysctl fs.inotify.max_user_watches="), std::string::npos) << text;
+#endif
 }
 
 TEST_F(MonitorTest, ENGINE017_S12_AnInputOutsideTheWorkspaceIsntWatched) {
