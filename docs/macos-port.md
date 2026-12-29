@@ -147,3 +147,10 @@ command.
 - The machine's own addresses count as its loopback (SANDBOX-001 rule 14).
 - Homebrew's CMake has its data in `share/cmake`, which its jobs read where
   no `share/cmake-<version>` is (CMAKE-001 rule 14).
+
+## Open question for the requirements
+
+- May a job list the directories that hold the files it reads, as it may its
+  working directory (SANDBOX-001 rule 14)? On Linux it can, and sees only
+  what it declared; on macOS it would see the names of undeclared files too.
+  Without it Python finds no module beside a script (DSL-025 rule 5).

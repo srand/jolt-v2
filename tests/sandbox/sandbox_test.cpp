@@ -784,9 +784,19 @@ TEST_F(SandboxTest, SANDBOX009_S01_ASandboxTheJobStartsDetectsItsOwnViolations) 
         s.scratch = Join(dir, "scratch");
         s.watched = {dir};
         s.detect = detect;
+        if (mac) s.timeout = std::chrono::seconds(60);
         return jolt::sandbox::Run(s);
     };
     Result r = build(false);
+    if (mac) {
+        // caps.sandbox changes nothing there (SANDBOX-009 rule 7), and a
+        // confined process can't confine another: the jolt in the job says
+        // so, and doesn't hang.
+        EXPECT_FALSE(r.timed_out) << r.output;
+        EXPECT_NE(r.exit_code, 0) << r.output;
+        EXPECT_NE(r.output.find("error: "), std::string::npos) << r.output;
+        return;
+    }
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_NE(r.exit_code, 0) << r.output;
     EXPECT_NE(r.output.find("read " + Join(inner, "secret.txt")), std::string::npos) << r.output;
