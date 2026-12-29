@@ -498,6 +498,9 @@ TEST_F(CpusTest, ENGINE005_S14_TheMachinesHoldBackStillWorksWithMinusJ) {
 }
 
 TEST(SANDBOX002, S04_AJobSeesTheNumberOfCpusItWasGiven) {
+#if defined(__APPLE__)
+    GTEST_SKIP() << "a job sees the machine's CPUs on macOS (SANDBOX-002 rule 13)";
+#endif
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
     auto [home, hasHome] = os::LookupEnv("HOME");
@@ -522,9 +525,6 @@ TEST(SANDBOX002, S04_AJobSeesTheNumberOfCpusItWasGiven) {
 // The external jobserver (ENGINE-005): FIFOs and character devices that hold
 // one byte per free slot, as GNU make's.
 namespace {
-#if defined(__APPLE__)
-    GTEST_SKIP() << "a job sees the machine's CPUs on macOS (SANDBOX-002 rule 13)";
-#endif
 
 // A FIFO in dir holding tokens bytes '+', and a descriptor that keeps it
 // open, to count them later.
