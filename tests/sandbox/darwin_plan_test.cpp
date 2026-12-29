@@ -1,0 +1,210 @@
+// Tests of what the macOS sandbox decides (darwin_plan.hpp), on every OS.
+// The denials are as macOS 15.7 logged them.
+#include "sandbox/darwin_plan.hpp"
+
+#include <gtest/gtest.h>
+
+#include <map>
+#include <set>
+#include <string>
+#include <variant>
+#include <vector>
+
+using namespace jolt::sandbox;
+
+namespace {
+
+// A file system in memory.
+struct FakeFiles {
+    std::map<std::string, std::string> links;
+    std::set<std::string> files, dirs;
+    mac::Files Get() const {
+        mac::Files f;
+        f.readlink = [this](const std::string& p) -> std::optional<std::string> {
+            auto it = links.find(p);
+            return it == links.end() ? std::nullopt : std::optional(it->second);
+        };
+        f.exists = [this](const std::string& p) {
+            const std::string r = mac::Resolve(p, Get());
+            return files.contains(r) || dirs.contains(r);
+        };
+        f.is_dir = [this](const std::string& p) { return dirs.contains(mac::Resolve(p, Get())); };
+        return f;
+    }
+};
+
+FakeFiles machine() {
+    FakeFiles m;
+    m.links = {{"/tmp", "private/tmp"}, {"/opt/homebrew/opt/x", "../Cellar/x/1.0"}, {"/opt/homebrew/bin/tool", "../opt/x/bin/tool"}, {"/loop", "/loop"}};
+    m.files = {"/ws/in.txt", "/ws/secret.txt", "/ws/we\"ird\\.txt", "/opt/homebrew/Cellar/x/1.0/bin/tool", "/usr/bin/true", "/usr/bin/git", "/bin/ls", "/private/etc/ssl/cert.pem"};
+    m.dirs = {"/ws", "/ws/dir", "/out", "/private/tmp", "/private/tmp/job", "/home", "/usr/local"};
+    return m;
+}
+
+Spec spec() {
+    Spec s;
+    s.argv = {"tool"};
+    s.env = {{"PATH", "/nowhere:/opt/homebrew/bin"}};
+    s.mounts = {Mount{"/ws/in.txt"}, Mount{"/opt/homebrew/bin/tool"}, Mount{"/out", true}, Mount{"/missing"}};
+    s.tmp = "/tmp/job";
+    s.home = "/home";
+    s.cwd = "/ws";
+    s.watched = {"/ws"};
+    return s;
+}
+
+mac::Access accessOf(const Spec& s, const FakeFiles& m) { return std::get<mac::Access>(mac::AccessOf(s, m.Get())); }
+
+mac::Denial denial(std::string op, std::string target, std::string program = "t") { return {std::move(program), 7, std::move(op), std::move(target), "tag"}; }
+
+bool has(const std::string& text, const std::string& what) { return text.find(what) != std::string::npos; }
+
+}  // namespace
+
+TEST(DarwinPlan, SANDBOX001_APathIsResolvedAsTheKernelResolvesIt) {
+    auto m = machine();
+    std::vector<std::string> steps;
+    EXPECT_EQ(mac::Resolve("/opt/homebrew/bin/tool", m.Get(), &steps), "/opt/homebrew/Cellar/x/1.0/bin/tool");
+    // Both links on the way are passed, which the job's programs follow.
+    for (const char* p : {"/", "/opt/homebrew/bin", "/opt/homebrew/bin/tool", "/opt/homebrew/opt", "/opt/homebrew/opt/x", "/opt/homebrew/Cellar/x/1.0/bin"}) {
+        EXPECT_NE(std::find(steps.begin(), steps.end(), p), steps.end()) << p;
+    }
+    // ".." is the parent of what the link before it names.
+    EXPECT_EQ(mac::Resolve("/tmp/../etc//./x", m.Get()), "/private/etc/x");
+    EXPECT_EQ(mac::Resolve("/..", m.Get()), "/");
+    (void)mac::Resolve("/loop/x", m.Get());  // ends
+}
+
+TEST(DarwinPlan, SANDBOX001_TheAccessIsTheMountsAndTheJobsOwnDirectories) {
+    auto a = accessOf(spec(), machine());
+    EXPECT_EQ(a.readable, (std::vector<std::string>{"/ws/in.txt", "/opt/homebrew/Cellar/x/1.0/bin/tool", "/out", "/private/tmp/job", "/home"}));
+    EXPECT_EQ(a.writable, (std::vector<std::string>{"/out", "/private/tmp/job", "/home"}));
+    EXPECT_TRUE(a.Reads("/out/x"));
+    EXPECT_FALSE(a.Reads("/output"));
+    EXPECT_FALSE(a.Reads("/ws/secret.txt"));
+}
+
+TEST(DarwinPlan, SANDBOX001_AMountAtAnotherPathIsAnError) {
+    auto s = spec();
+    s.mounts.push_back(Mount{"/ws/dir", false, "/jolt/src"});
+    auto e = mac::AccessOf(s, machine().Get());
+    ASSERT_TRUE(std::holds_alternative<std::string>(e));
+    EXPECT_TRUE(has(std::get<std::string>(e), "/ws/dir can't be shown at /jolt/src"));
+}
+
+TEST(DarwinPlan, SANDBOX001_TheProfileDeniesAllButTheJobsPaths) {
+    auto m = machine();
+    auto s = spec();
+    s.mounts.push_back(Mount{"/ws/we\"ird\\.txt"});
+    const auto p = mac::Profile(s, accessOf(s, m), "jolt-1");
+    EXPECT_TRUE(p.starts_with("(version 1)\n(import \"system.sb\")\n(deny default (with message \"jolt-1\"))\n")) << p;
+    EXPECT_TRUE(has(p, "(allow file-read* file-map-executable process-exec*\n  (subpath \"/ws/in.txt\")")) << p;
+    EXPECT_TRUE(has(p, "(subpath \"/ws/we\\\"ird\\\\.txt\")")) << p;
+    EXPECT_TRUE(has(p, "(allow file-write* file-ioctl network*\n  (subpath \"/out\")\n  (subpath \"/private/tmp/job\")\n  (subpath \"/home\"))")) << p;
+    EXPECT_FALSE(has(p, "secret"));
+    EXPECT_FALSE(has(p, "(subpath \"/ws\")"));
+    EXPECT_FALSE(has(p, "/missing"));
+    // Every parenthesis outside a string is closed.
+    int depth = 0;
+    bool quoted = false;
+    for (std::size_t k = 0; k < p.size(); ++k) {
+        if (quoted && p[k] == '\\') {
+            ++k;
+        } else if (p[k] == '"') {
+            quoted = !quoted;
+        } else if (!quoted && (p[k] == '(' || p[k] == ')')) {
+            depth += p[k] == '(' ? 1 : -1;
+            ASSERT_GE(depth, 0);
+        }
+    }
+    EXPECT_EQ(depth, 0);
+}
+
+TEST(DarwinPlan, SANDBOX011_WithoutAnAuditTheProfileIsTheSameAndLogsNothing) {
+    auto s = spec();
+    auto a = accessOf(s, machine());
+    std::string with = mac::Profile(s, a, "x"), without = mac::Profile(s, a, "");
+    EXPECT_TRUE(has(without, "(deny default (with no-log))"));
+    with.replace(with.find("(with message \"x\")"), 18, "(with no-log)");
+    EXPECT_EQ(with, without);
+}
+
+TEST(DarwinPlan, SANDBOX004_OnlyWithNetworkIsMoreThanTheLoopbackReachable) {
+    auto s = spec();
+    auto a = accessOf(s, machine());
+    const auto without = mac::Profile(s, a, "");
+    EXPECT_TRUE(has(without, "(allow network-outbound (remote ip \"localhost:*\"))"));
+    EXPECT_FALSE(has(without, "(allow network*)"));
+    // A rule for any network operation with a filter on the local address
+    // lets every connection out.
+    EXPECT_FALSE(has(without, "(allow network* (local"));
+    s.network = true;
+    EXPECT_TRUE(has(mac::Profile(s, a, ""), "(allow network*)"));
+}
+
+TEST(DarwinPlan, SANDBOX001_ADenialIsReadFromItsLogMessage) {
+    auto d = mac::ParseDenial("Sandbox: t(1259) deny(1) file-write-create /private/tmp/jolt-spike-x\nT-files");
+    ASSERT_TRUE(d);
+    EXPECT_EQ(d->program, "t");
+    EXPECT_EQ(d->pid, 1259);
+    EXPECT_EQ(d->operation, "file-write-create");
+    EXPECT_EQ(d->target, "/private/tmp/jolt-spike-x");
+    EXPECT_EQ(d->tag, "T-files");
+    d = mac::ParseDenial("2 duplicate reports for Sandbox: my (odd) prog(12) deny(1) file-read-data /a b\nc\ntag");
+    ASSERT_TRUE(d);
+    EXPECT_EQ(d->program, "my (odd) prog");
+    EXPECT_EQ(d->target, "/a b\nc");
+    EXPECT_EQ(d->tag, "tag");
+    d = mac::ParseDenial("Sandbox: init(1280) deny(1) forbidden-sandbox-reinit");
+    ASSERT_TRUE(d);
+    EXPECT_EQ(d->operation, "forbidden-sandbox-reinit");
+    EXPECT_EQ(d->target, "");
+    EXPECT_EQ(d->tag, "");
+    EXPECT_FALSE(mac::ParseDenial("Sandbox apply: init[1229] <bytes>"));
+    EXPECT_FALSE(mac::ParseDenial("Sandbox: "));
+    EXPECT_FALSE(mac::ParseDenial(""));
+}
+
+TEST(DarwinPlan, SANDBOX001_S13_AccessesThatExistBelowTheWorkspaceAreViolations) {
+    auto m = machine();
+    auto s = spec();
+    auto v = mac::Violations({denial("file-read-data", "/ws/secret.txt"), denial("file-read-metadata", "/ws/secret.txt"), denial("file-read-data", "/ws/dir"),
+                              denial("file-read-data", "/ws/nope"), denial("file-read-data", "/private/etc/ssl/cert.pem"), denial("file-read-data", "/dev/tty"),
+                              denial("file-write-data", "/dev/tty"), denial("mach-lookup", "com.apple.x"), denial("sysctl-read", "kern.bootargs")},
+                             s, accessOf(s, m), m.Get());
+    EXPECT_EQ(v, (std::vector<Violation>{{"read", "/ws/secret.txt"}, {"list", "/ws/dir"}}));
+}
+
+TEST(DarwinPlan, SANDBOX002_S10_WritingOutsideTheJobsDirectoriesIsAViolationAnywhere) {
+    auto m = machine();
+    auto s = spec();
+    auto v = mac::Violations({denial("file-write-create", "/private/tmp/scratch"), denial("file-write-unlink", "/ws/secret.txt"), denial("file-write-data", "/ws/in.txt")},
+                             s, accessOf(s, m), m.Get());
+    EXPECT_EQ(v, (std::vector<Violation>{{"write", "/private/tmp/scratch"}, {"write", "/ws/secret.txt"}, {"write", "/ws/in.txt"}}));
+}
+
+TEST(DarwinPlan, SANDBOX001_RunningAProgramIsAViolationUnlessThePathSearchFindsAnother) {
+    auto m = machine();
+    m.files.insert("/usr/bin/tool");
+    auto s = spec();
+    auto v = mac::Violations({denial("process-exec*", "/usr/bin/true"), denial("process-exec*", "/usr/bin/tool"), denial("process-exec*", "/usr/bin/nope")}, s,
+                             accessOf(s, m), m.Get());
+    EXPECT_EQ(v, (std::vector<Violation>{{"execute", "/usr/bin/true"}}));
+}
+
+TEST(DarwinPlan, SANDBOX001_S31_AConnectionIsNamedByItsPortAndProgram) {
+    auto m = machine();
+    auto s = spec();
+    auto v = mac::Violations({denial("network-outbound", "remote:*:443", "nc"), denial("network-outbound", "remote:*:443", "nc"),
+                              denial("system-socket", "domain:32 type:2 protocol:2", "nc")},
+                             s, accessOf(s, m), m.Get());
+    ASSERT_EQ(v, (std::vector<Violation>{{"connect", "port 443 (nc)"}}));
+    EXPECT_EQ(ViolationsText(v), "the sandbox forbids what it tried: connect to port 443 (nc)");
+}
+
+TEST(DarwinPlan, SANDBOX001_ALookupIsNamedByItsProgram) {
+    auto m = machine();
+    auto s = spec();
+    auto v = mac::Violations({denial("network-outbound", "/private/var/run/mDNSResponder", "curl")}, s, accessOf(s, m), m.Get());
+    EXPECT_EQ(ViolationsText(v), "the sandbox forbids what it tried: look up a host name (curl)");
+}

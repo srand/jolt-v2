@@ -24,6 +24,7 @@
 #include "cxx/resources.hpp"
 #include "oci/oci.hpp"
 #include "publish/put.hpp"
+#include "sandbox/sandbox.hpp"
 #include "engine/client_config.hpp"
 #include "engine/compdb.hpp"
 #include "engine/discover.hpp"
@@ -848,6 +849,9 @@ public:
         // Whether the build audits (SANDBOX-011 rule 1): as its command
         // line says, else as the workspace root's jolt.workspace says.
         audit_ = opts_.audit.value_or(settings_.audit.value_or(AuditByDefault()));
+        if (audit_) {
+            if (auto e = sandbox::AuditUnavailable()) return early(1, *e);  // SANDBOX-011 rule 9
+        }
         executor_->SetAudit(audit_);
         executor_->SetMsvcMachine(opts_.msvc_machine);    // CXX-009
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002

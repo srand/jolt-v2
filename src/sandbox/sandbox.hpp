@@ -260,6 +260,11 @@ std::vector<std::pair<std::string, std::string>> JobEnvironmentOf(bool windows, 
 // answer; Diagnose turns it into the reason.
 std::optional<std::string> Unavailable();
 
+// Why this account can't start a build that audits on this machine, if it
+// can't: on macOS only an administrator's can read what the sandbox denied
+// (SANDBOX-011 rule 9).
+std::optional<std::string> AuditUnavailable();
+
 // What the sandbox needs of the kernel, tried in a child of this process
 // that runs this executable again, started as Run starts the sandbox's PID 1:
 // a user namespace with this user mapped to root, the mount, PID, UTS, IPC,

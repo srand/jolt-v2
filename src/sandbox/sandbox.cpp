@@ -5,6 +5,7 @@
 #include <gopp/os.hpp>
 
 #include <functional>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -52,6 +53,10 @@ std::vector<std::pair<std::string, std::string>> JobEnvironment(const std::strin
     return JobEnvironmentOf(false, path, home, tmp, "");
 #endif
 }
+
+#if !defined(__APPLE__)
+std::optional<std::string> AuditUnavailable() { return std::nullopt; }
+#endif
 
 void Cancel::Stop() {
     std::function<void()> kill;

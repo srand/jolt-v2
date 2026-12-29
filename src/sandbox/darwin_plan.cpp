@@ -1,0 +1,247 @@
+#include "sandbox/darwin_plan.hpp"
+
+#include <gopp/path/filepath.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+#include <set>
+
+namespace jolt::sandbox::mac {
+
+namespace {
+
+bool under(std::string_view path, std::string_view dir) {
+    if (dir == "/") return path.starts_with('/');
+    return path == dir || (path.size() > dir.size() && path.starts_with(dir) && path[dir.size()] == '/');
+}
+bool underAny(std::string_view path, const std::vector<std::string>& dirs) {
+    return std::any_of(dirs.begin(), dirs.end(), [&](const auto& d) { return under(path, d); });
+}
+
+std::string join(const std::string& dir, std::string_view name) { return dir == "/" ? "/" + std::string(name) : dir + "/" + std::string(name); }
+
+// path's elements, last first.
+void pushElements(std::string_view path, std::vector<std::string>& out) {
+    std::vector<std::string> v;
+    for (std::size_t at = 0; at <= path.size();) {
+        auto slash = std::min(path.find('/', at), path.size());
+        if (slash > at) v.emplace_back(path.substr(at, slash - at));
+        at = slash + 1;
+    }
+    out.insert(out.end(), v.rbegin(), v.rend());
+}
+
+std::string_view base(std::string_view path) { return path.substr(path.rfind('/') + 1); }
+
+void add(std::vector<std::string>& out, std::set<std::string>& seen, std::string s) {
+    if (seen.insert(s).second) out.push_back(std::move(s));
+}
+
+}  // namespace
+
+std::string Resolve(const std::string& path, const Files& files, std::vector<std::string>* steps) {
+    std::vector<std::string> rest;
+    pushElements(path, rest);
+    std::string at = "/";
+    int links = 0;
+    while (!rest.empty()) {
+        std::string name = std::move(rest.back());
+        rest.pop_back();
+        if (name == ".") continue;
+        if (name == "..") {
+            at = at.substr(0, std::max<std::size_t>(at.rfind('/'), 1));
+            continue;
+        }
+        if (steps) steps->push_back(at);
+        std::string next = join(at, name);
+        // As the kernel's, a chain of links has an end.
+        if (auto target = links < 40 ? files.readlink(next) : std::nullopt) {
+            ++links;
+            if (steps) steps->push_back(next);
+            pushElements(*target, rest);
+            if (target->starts_with('/')) at = "/";
+            continue;
+        }
+        at = std::move(next);
+    }
+    return at;
+}
+
+bool Access::Reads(std::string_view path) const { return underAny(path, readable); }
+
+std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files) {
+    Access a;
+    std::set<std::string> readable, writable, passed;
+    auto allow = [&](const std::string& path, bool write) {
+        if (path.empty() || !files.exists(path)) return;
+        std::vector<std::string> steps;
+        const std::string real = Resolve(path, files, &steps);
+        for (auto& s : steps) add(a.passed, passed, std::move(s));
+        add(a.readable, readable, real);
+        if (write) add(a.writable, writable, real);
+    };
+    for (const auto& m : spec.mounts) {
+        if (!m.at.empty() && m.at != m.path) {
+            return std::format("{} can't be shown at {}: a job sees every path at its real one on macOS (SANDBOX-001 rule 18)", m.path, m.at);
+        }
+        allow(m.path, m.writable);
+    }
+    allow(spec.tmp, true);
+    allow(spec.home, true);
+    // Its working directory can be entered, whatever is in it.
+    if (!spec.cwd.empty()) {
+        std::vector<std::string> steps;
+        const std::string real = Resolve(spec.cwd, files, &steps);
+        for (auto& s : steps) add(a.passed, passed, std::move(s));
+        add(a.passed, passed, real);
+    }
+    return a;
+}
+
+std::string Quote(std::string_view text) {
+    std::string out = "\"";
+    for (char c : text) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + '"';
+}
+
+namespace {
+
+// (<head> (<filter> "<path>")...), or nothing without paths.
+void rule(std::string& out, std::string_view head, std::string_view filter, const std::vector<std::string>& paths) {
+    if (paths.empty()) return;
+    out += std::format("(allow {}", head);
+    for (const auto& p : paths) out += std::format("\n  ({} {})", filter, Quote(p));
+    out += ")\n";
+}
+
+}  // namespace
+
+std::string Profile(const Spec& spec, const Access& access, std::string_view tag) {
+    std::string out = "(version 1)\n(import \"system.sb\")\n";
+    out += tag.empty() ? "(deny default (with no-log))\n" : std::format("(deny default (with message {}))\n", Quote(tag));
+    // Its own processes, and semaphores and shared memory between them.
+    out +=
+        "(allow process-fork)\n(allow process-info* (target same-sandbox))\n(allow signal (target same-sandbox))\n(allow sysctl-read)\n"
+        "(allow ipc-posix-sem* ipc-posix-shm*)\n";
+    // Whether a path exists, so that one that doesn't gives ENOENT and
+    // isn't a denial (SANDBOX-001 rules 7 and 14); the status of one that
+    // does, and all else of it, is denied outside what the job reads.
+    out += "(allow file-test-existence)\n";
+    rule(out, "file-read* file-map-executable process-exec*", "subpath", access.readable);
+    rule(out, "file-read-metadata", "literal", access.passed);
+    rule(out, "file-write* file-ioctl network*", "subpath", access.writable);
+    // The devices and files of SANDBOX-002, besides system.sb's, and what
+    // /bin/sh reads of the machine: which shell it is.
+    out +=
+        "(allow file-read* file-write-data file-ioctl\n  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal "
+        "\"/dev/urandom\")\n  (subpath \"/dev/fd\") (literal \"/dev/stdin\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))\n"
+        "(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/var/select/sh\"))\n"
+        "(allow file-read-metadata (literal \"/dev\") (literal \"/private\") (literal \"/private/etc\") (literal \"/private/var\") (literal \"/private/tmp\"))\n";
+    if (spec.network) {
+        std::vector<std::string> files;
+        for (const auto& f : NetworkFiles()) files.push_back(f);
+        out += "(allow network*)\n(system-network)\n";
+        rule(out, "file-read*", "subpath", files);
+    } else {
+        // Outbound only to the loopback: a filter on the local address, too,
+        // would let any connection through.
+        out += "(allow network-outbound (remote ip \"localhost:*\"))\n(allow network-bind network-inbound (local ip \"localhost:*\"))\n";
+    }
+    return out;
+}
+
+std::string MarkerProfile(const std::string& path, std::string_view tag) {
+    return std::format("(version 1)\n(allow default)\n(deny file-read-data (with message {}) (literal {}))\n", Quote(tag), Quote(path));
+}
+
+std::optional<std::string> FindProgram(const std::string& argv0, const std::vector<std::pair<std::string, std::string>>& env,
+                                       const std::function<bool(const std::string&)>& is_file) {
+    if (argv0.find('/') != std::string::npos) return argv0;
+    if (argv0.empty()) return std::nullopt;
+    for (const auto& [k, v] : env) {
+        if (k != "PATH") continue;
+        for (std::size_t at = 0; at <= v.size();) {
+            const auto colon = std::min(v.find(':', at), v.size());
+            if (colon > at) {
+                std::string p = gopp::filepath::Join(v.substr(at, colon - at), argv0).str();
+                if (is_file(p)) return p;
+            }
+            at = colon + 1;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Denial> ParseDenial(std::string_view message) {
+    constexpr std::string_view start = "Sandbox: ", verb = ") deny(";
+    const auto s = message.find(start);
+    if (s == std::string_view::npos || (s != 0 && !message.substr(0, s).ends_with(" for "))) return std::nullopt;
+    message.remove_prefix(s + start.size());
+    Denial d;
+    // The tag is the last line, as a path may hold a newline.
+    if (auto nl = message.rfind('\n'); nl != std::string_view::npos) {
+        d.tag = message.substr(nl + 1);
+        message = message.substr(0, nl);
+    }
+    const auto v = message.find(verb);
+    if (v == std::string_view::npos) return std::nullopt;
+    const auto open = message.rfind('(', v);
+    if (open == std::string_view::npos) return std::nullopt;
+    d.program = message.substr(0, open);
+    const std::string_view pid = message.substr(open + 1, v - open - 1);
+    if (auto [p, ec] = std::from_chars(pid.data(), pid.data() + pid.size(), d.pid); ec != std::errc{} || p != pid.data() + pid.size()) return std::nullopt;
+    const auto close = message.find(") ", v + verb.size());
+    if (close == std::string_view::npos) return std::nullopt;
+    message.remove_prefix(close + 2);
+    const auto space = message.find(' ');
+    d.operation = message.substr(0, space);
+    if (space != std::string_view::npos) d.target = message.substr(space + 1);
+    return d;
+}
+
+std::vector<Violation> Violations(const std::vector<Denial>& denials, const Spec& spec, const Access& access, const Files& files) {
+    std::vector<std::string> watched;
+    for (const auto& w : spec.watched) {
+        if (w.starts_with('/')) watched.push_back(Resolve(w, files));
+    }
+    // Whether the job's PATH has a program of that name that it can run: a
+    // search of PATH then goes on to it (SANDBOX-001 rule 6). macOS doesn't
+    // say what a process ran after a denial.
+    auto runs = [&](std::string_view name) {
+        return FindProgram(std::string(name), spec.env, [&](const std::string& p) { return files.exists(p) && access.Reads(Resolve(p, files)); }).has_value();
+    };
+    std::vector<Violation> out;
+    auto report = [&](std::string what, std::string target) {
+        Violation v{std::move(what), std::move(target)};
+        if (std::find(out.begin(), out.end(), v) == out.end()) out.push_back(std::move(v));
+    };
+    for (const auto& d : denials) {
+        const std::string_view op = d.operation;
+        if (op.starts_with("network-outbound")) {
+            if (d.target == "/private/var/run/mDNSResponder") {
+                report("lookup", std::format("a host name ({})", d.program));
+            } else if (d.target.starts_with("remote:")) {
+                report("connect", std::format("port {} ({})", d.target.substr(d.target.rfind(':') + 1), d.program));
+            }
+            continue;
+        }
+        if (!d.target.starts_with('/')) continue;
+        if (op.starts_with("process-exec")) {
+            if (files.exists(d.target) && !runs(base(d.target))) report("execute", d.target);
+        } else if (op.starts_with("file-write")) {
+            // A device can't be written or made: opening it is reading it,
+            // and no job's directory is below /dev (SANDBOX-001 rule 7).
+            if (!under(d.target, "/dev")) report("write", d.target);
+        } else if (op.starts_with("file-read") || op == "file-map-executable") {
+            if (!underAny(d.target, watched) || !files.exists(d.target)) continue;
+            report(op == "file-read-data" && files.is_dir(d.target) ? "list" : "read", d.target);
+        }
+    }
+    return out;
+}
+
+}  // namespace jolt::sandbox::mac
