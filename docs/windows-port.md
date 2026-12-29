@@ -159,6 +159,16 @@ the jobserver as a named semaphore, no devices) is another branch's.
   job's SID to it and removes it afterwards, as to files, which only an
   administrator may (`Granted::GrantNul`). go, cargo, cmake (libuv) and
   Jolt's own helpers open it for the programs they start.
+- [x] The mount manager's device (zig's own path) and the drives' roots
+  (node's `lstat`) get such an entry too, for jobs other than C/C++
+  compiles, archives and links (`Spec::resolves_paths`,
+  `Granted::GrantDevices`).
+- [x] Named pipes (SANDBOX-002 rule 16): a device map of go++'s
+  `SysProcAttr.DeviceMap` leads `\\.\pipe\` to the AppContainer's own
+  `LOCAL`. Child processes don't inherit it: `DeviceMapper` sets it on
+  each, and `engine/launcher.hpp` holds ninja until it is set.
+- [x] rustc sets `LIB` for the linker to what it finds of Visual Studio
+  itself: a launcher as `link` sets the toolchain's (`JOLT_LAUNCH_LIB`).
 - [x] Directories of the workspace and of the stage that hold an input can
   be listed (`Spec::listed`), as go, cargo and python need.
 - [x] Time limit (SANDBOX-003 rule 3): `CTRL_BREAK_EVENT` to the command's

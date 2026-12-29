@@ -175,6 +175,29 @@ fails with an error naming the missing facility and how to enable it.
   an include directory that it can't see, though it may read its headers.
   A job still can't list them. This entry is set through a handle, on the
   directory alone, without a walk of the tree below it.)
+  (Amended 2026-12-29, user-approved: a job may
+  also list the directories of the workspace and the stage that hold its
+  inputs, and a job other than a C/C++ compile, archive or link those on
+  its PATH and those of the files it reads, and see the directories above
+  them up to the drive's root (SANDBOX-001 rule 20). The same kind of
+  temporary entry goes on the `NUL` device and, for such jobs, on the
+  mount manager's device and the drives' roots, which Windows Server 2025
+  denies to every AppContainer. Only an administrator may add those three;
+  for anyone else the job runs without them (SANDBOX-002 rule 15).)
+- **Named pipes** (amended 2026-12-29, user-approved;
+  SANDBOX-002 rule 16). An AppContainer may create named pipes
+  only below `\\.\pipe\LOCAL\`, and the pipe file system's root takes no
+  other ACL. ninja, zig, node and CMake name theirs elsewhere. Each process
+  of a job other than a C/C++ compile, archive or link therefore gets a
+  *device map* of Jolt's: an object directory in which `pipe` is a symbolic
+  link to `\Device\NamedPipe\LOCAL`. It takes no administrator's rights, but
+  `NtSetInformationProcess`'s `ProcessDeviceMap` is undocumented. Without
+  it, those tools fail as they did before; nothing else depends on it.
+  Windows doesn't pass the map on to child processes: Jolt learns of each
+  new process from the job object's completion port and sets it then, a
+  moment after the process started. ninja, which gives up at the first
+  failure, is started by a launcher (the jolt executable under ninja's
+  name) that holds it until its map is set.
 - Dependency artifacts and tools' files are copied per job, not
   hard-linked, as a hard link shares the cache file's ACL (SANDBOX-001
   rule 17); block cloning is to be used where the volume supports it.

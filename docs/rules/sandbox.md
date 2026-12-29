@@ -559,14 +559,22 @@ A job object is a group of processes that Windows manages as one.
   directories that hold its inputs, and sees the names of all the files
   there. It can't read those it doesn't declare. A tool that picks up
   every file it finds by name fails on such a file: declare it, or move it
-  elsewhere.
+  elsewhere. Jobs other than C and C++ compiles, archives and links can
+  also list the directories on their `PATH` and those of the programs and
+  files they read, because `cmd`, Node.js and Zig need it.
 - **The NUL device.** `NUL` is Windows's `/dev/null`. Go, Cargo, CMake,
   Node.js and .NET open it for each program they start. Windows Server 2025
   lets no AppContainer use it, so Jolt grants each job the use of it while
   the job runs. Only an administrator may do that. For such rules on such a
   machine, start `jolt` from an administrator's terminal, or run the worker
   as a service with those rights. Without them those tools fail with an
-  access-denied error; C and C++ tasks build either way.
+  access-denied error; C and C++ tasks build either way. The same goes for
+  the root directory of a drive, which Node.js looks at, and for the
+  service that says which drive a volume has, which Zig asks for its own
+  path.
+- **Named pipes.** Ninja, CMake, Zig and Node.js talk to the programs they
+  start through named pipes. Each job has its own: it can't reach another
+  job's or the machine's.
 - **Violations.** Everything else gets an access-denied error, which
   doesn't fail the job: Windows can't report it, so an
   [audit](#audits) runs the jobs there as any build does. `--audit` and
