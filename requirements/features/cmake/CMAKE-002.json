@@ -26,7 +26,8 @@
     "An imported job whose command exits with an error fails, with an error naming the job and the edge's description as Ninja shows it, and its output is shown and logged as in ENGINE-006.",
     "A build.ninja that can't be parsed fails the import job with an error naming the file, the line and what was expected there. An edge with an output outside the build directory fails the import job with an error naming the edge and the output.",
     "The same job in two workspaces whose paths differ has the same fingerprint and produces byte-identical outputs, given a deterministic compiler (CXX-001).",
-    "rule.cmake with cmake.opaque = false in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain, as with cmake.opaque = true (CMAKE-001)."
+    "rule.cmake with cmake.opaque = false in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain, as with cmake.opaque = true (CMAKE-001).",
+    "Platform exception, Windows: on a Windows execution platform rule.cmake always builds as with cmake.opaque = true (CMAKE-001), also when the task sets cmake.opaque = false: the build runs in one job there, because a job's directories are at real paths that differ from job to job (SANDBOX-001 rule 18) and CMake writes them into the files it generates. The jobs of this requirement don't exist there, and a change of one source file runs the whole build again."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -62,7 +63,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix)."
+    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix). Amendment drafted 2026-12-29, awaiting the user's approval: rule 18, the platform exception for Windows."
   },
   "open_questions": []
 }
