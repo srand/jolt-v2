@@ -106,6 +106,12 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
         add(a.passed, passed, real);
         add(a.listed, listed, real);
     }
+    // What it may only read within what it may write.
+    for (const auto& m : spec.mounts) {
+        if (m.writable || !files.exists(m.path)) continue;
+        std::string real = Resolve(m.path, files);
+        if (!writable.contains(real) && underAny(real, a.writable)) a.kept.push_back(std::move(real));
+    }
     for (const auto& w : spec.watched) {
         if (w.starts_with('/')) a.watched.push_back(Resolve(w, files));
     }
@@ -165,6 +171,11 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
     rule(out, "file-read-metadata", "literal", access.passed);
     rule(out, "file-read-data", "literal", access.listed);
     rule(out, "file-write* file-ioctl network*", "subpath", access.writable);
+    if (!access.kept.empty()) {
+        out += std::format("(deny file-write* {}", logged);
+        for (const auto& k : access.kept) out += std::format("\n  (subpath {})", Quote(k));
+        out += ")\n";
+    }
     // The devices and files of SANDBOX-002, besides system.sb's, and what
     // /bin/sh reads of the machine: which shell it is.
     out +=

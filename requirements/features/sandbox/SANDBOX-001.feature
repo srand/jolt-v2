@@ -301,3 +301,13 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
     Then the command sees the names "gen.py" and "secret.txt"
     And the job succeeds
+
+  @SANDBOX-001-S37
+  Scenario: On macOS, what a job writes doesn't name its private directory
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And a job that a rule shows its build directory at "/jolt/build"
+    And its command writes the path of its working directory to "where.txt", and prints it
+    When the user runs "jolt build gen@macos-arm64-clang" in "ws"
+    Then the job's working directory is "/private/tmp/jolt-job-<id>/build", where <id> is 12 characters
+    And the output "where.txt" holds "/private/tmp/jolt-job-000000000000/build"
+    And the build shows "/jolt/build"

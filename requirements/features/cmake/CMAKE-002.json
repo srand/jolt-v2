@@ -11,7 +11,7 @@
   ],
   "rules": [
     "With cmake.opaque = false, its default, rule.cmake (CMAKE-001) builds the project with the configure, import, imported and install jobs below instead of the single cmake job. Its params have the types, defaults and meaning CMAKE-001 gives them, except cmake.generator: the project is always generated for Ninja, and a generator other than \"Ninja\" is an evaluation error (CMAKE-001). srcdir may name a workspace directory or a directory of a direct dependency's artifact, as in CMAKE-001. In this requirement, srcdir and targets are short for cmake.srcdir and cmake.targets (DSL-008).",
-    "Its configure job runs cmake with the Ninja generator, srcdir and the cache entries of CMAKE-001 (CMAKE_MAKE_PROGRAM set to ninja), in the sandbox, with the source directory and the build directory at fixed paths that are the same on every machine. Its declared inputs are those of the cmake job of CMAKE-001, and its artifact is the build directory: build.ninja and every file configure wrote there.",
+    "Its configure job runs cmake with the Ninja generator, srcdir and the cache entries of CMAKE-001 (CMAKE_MAKE_PROGRAM set to ninja), in the sandbox, with the source directory and the build directory at fixed paths that are the same on every machine. Its declared inputs are those of the cmake job of CMAKE-001, and its artifact is the build directory: build.ninja and every file configure wrote there. Platform exception, macOS: the fixed paths are below the job's private directory, whose name Jolt replaces in what the jobs write and read (SANDBOX-001 rule 18). The files of the build directory name it with the id of twelve zeros, the same on every machine. A cmake.edge job that reads all of the source directory (rule 10) may see it as a symbolic link to the source directory, so that no copy is made for each compile.",
     "Its import job reads build.ninja from the configure job's artifact, following include and subninja, and creates one job for each build edge that the targets (or the default target all, if targets is empty) and the install step need, directly or through other edges. It executes no command, doesn't count toward the CPU limit (ENGINE-005), and its result is known from the configure job's fingerprint and the targets.",
     "Each imported job's inputs are its edge's explicit, implicit and order-only inputs; its outputs are the edge's explicit and implicit outputs; and its command is the edge's command, run with /bin/sh -c, with the build directory as its working directory. Its name as the build shows it (ENGINE-006) is the task instance, cmake.edge and the edge's first output.",
     "In imported jobs, paths below the source directory become paths of srcdir; paths below the build directory become the outputs of the imported job that builds them or, if no imported edge builds them, files of the configure job's artifact; the toolchain's drivers and archiver become the toolchain's placeholders; cmake and ninja become their host programs' placeholders. The build directory is assembled in each job's sandbox from the files it reads, at the same fixed path as at configure.",
@@ -49,7 +49,8 @@
     "CMAKE-002-S13",
     "CMAKE-002-S14",
     "CMAKE-002-S15",
-    "CMAKE-002-S16"
+    "CMAKE-002-S16",
+    "CMAKE-002-S17"
   ],
   "contracts": [],
   "decisions": [

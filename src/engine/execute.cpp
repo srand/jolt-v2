@@ -62,6 +62,7 @@
 #include "publish/put.hpp"
 #include "oci/run.hpp"
 #include "patch/patch.hpp"
+#include "sandbox/private_view.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/windows_plan.hpp"
 
@@ -174,6 +175,15 @@ std::string ReplacePrefixPaths(std::string s, const std::string& dir, const std:
         at += to.size();
     }
     return s;
+}
+
+// A file that a job of a project's build wrote, with the paths below a
+// macOS job's private directory as the fixed ones they stand for
+// (SANDBOX-001 rule 18).
+std::optional<std::string> readFixed(const std::string& file) {
+    auto text = util::ReadFile(file);
+    if (text) text = sandbox::FixedPaths(std::move(*text));
+    return text;
 }
 
 // p, lexically normal as std::filesystem's lexically_normal makes it: as
@@ -2298,7 +2308,7 @@ ident::Digest Executor::includeDir(const std::string& dir) {
 
 std::vector<std::string> DependencyFile(const std::string& file) {
     auto [data, err] = os::ReadFile(file);
-    std::string text = err ? std::string() : std::string(gopp::asStringView(data));
+    std::string text = err ? std::string() : sandbox::FixedPaths(std::string(gopp::asStringView(data)));
     // "target: prereq prereq", continued over lines with a backslash at the
     // end, with a backslash before a space in a path; several rules possible.
     std::vector<std::string> out;
@@ -2974,7 +2984,7 @@ RunResult Executor::runImport(const RunRequest& req) {
             if (!r.starts_with(seenBuild + "/")) return std::nullopt;
             p = slash(build, r.substr(seenBuild.size() + 1));
         }
-        return util::ReadFile(p);
+        return readFixed(p);
     }, windows);
     if (auto* e = std::get_if<std::string>(&graph)) return attempt.Failed(*e);
     const auto& g = std::get<cmake::ninja::Graph>(graph);
@@ -2990,17 +3000,17 @@ RunResult Executor::runImport(const RunRequest& req) {
         // The toolchain, as the configure job's native file names it, and
         // meson and its interpreter, as its regenerate edge runs them,
         // become their placeholders (MESON-002).
-        o.programs = meson::ConfiguredPrograms(util::ReadFile(slash(build, meson::NativeFile)).value_or(""), g);
+        o.programs = meson::ConfiguredPrograms(readFixed(slash(build, meson::NativeFile)).value_or(""), g);
         // Meson's default targets.
         if (!g.defaults.empty()) o.default_targets = g.defaults;
         o.command_outputs = true;
         // The links the configure job left out of its artifact, which the
         // edges that output what they name make (MESON-002 rule 17).
-        o.links = meson::ParseLinks(util::ReadFile(slash(build, meson::LinksFile)).value_or(""));
+        o.links = meson::ParseLinks(readFixed(slash(build, meson::LinksFile)).value_or(""));
     } else {
         // The toolchain, cmake and ninja, as the configure job ran them,
         // become their placeholders.
-        auto entries = cmakeCache(util::ReadFile(slash(build, "CMakeCache.txt")).value_or(""));
+        auto entries = cmakeCache(readFixed(slash(build, "CMakeCache.txt")).value_or(""));
         for (auto [entry, placeholder] : {std::pair{"CMAKE_C_COMPILER", "toolchain.cc"}, std::pair{"CMAKE_CXX_COMPILER", "toolchain.cxx"},
                                           std::pair{"CMAKE_AR", "toolchain.ar"}, std::pair{"CMAKE_SYSROOT", "toolchain.sysroot"},
                                           std::pair{"CMAKE_COMMAND", "host.cmake"}, std::pair{"CMAKE_MAKE_PROGRAM", "host.ninja"}}) {
@@ -3264,12 +3274,12 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
         // checked: jolt inspect changes nothing in the local cache
         // (ENGINE-009 rules 15 and 16).
         if (!cache_.Contains(ident::Hex(fp))) return std::format("{}: its artifact isn't in the local cache", req.name);
-        text = util::ReadFile(slash(cache_.FilesDir(ident::Hex(fp)), listing));
+        text = readFixed(slash(cache_.FilesDir(ident::Hex(fp)), listing));
     } else {
         std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), util::RandomSuffix()));
         os::MkdirAll(parentPath(file), 0777);
         if (auto e = cache_.ExtractFile(ident::Hex(fp), listing, file)) return std::format("{}: {}", req.name, *e);
-        text = util::ReadFile(file);
+        text = readFixed(file);
         os::Remove(file);
     }
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
@@ -3319,9 +3329,9 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::crea
     if (job.kind == "meson.test_list") {
         std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.targets", ident::Hex(fp).substr(0, 16), util::RandomSuffix()));
         if (req.inspect) {
-            l.targets = util::ReadFile(slash(cache_.FilesDir(ident::Hex(fp)), cmake::testrun::MesonTargetsFile)).value_or("");
+            l.targets = readFixed(slash(cache_.FilesDir(ident::Hex(fp)), cmake::testrun::MesonTargetsFile)).value_or("");
         } else if (!cache_.ExtractFile(ident::Hex(fp), cmake::testrun::MesonTargetsFile, file)) {
-            l.targets = util::ReadFile(file).value_or("");
+            l.targets = readFixed(file).value_or("");
             os::Remove(file);
         }
     }
@@ -3341,7 +3351,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::crea
             const std::string files = cache_.FilesDir(ident::Hex(p->second));
             for (const auto& f : *configuredFiles) {
                 if (f != "CTestTestfile.cmake" && !f.ends_with("/CTestTestfile.cmake")) continue;
-                auto text = util::ReadFile(slash(files, f));
+                auto text = readFixed(slash(files, f));
                 if (!text) continue;
                 for (std::string_view line : std::views::split(std::string_view(*text), '\n') | std::views::transform([](auto r) { return std::string_view(r.begin(), r.end()); })) {
                     if (!line.starts_with("add_test(")) continue;
@@ -9826,7 +9836,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (name == ".jolt") continue;
                 const std::string rel = treeText.empty() ? name : slash(treeText, name);
                 if (beyond) {
-                    fixed.push_back(sandbox::Mount{slash(root, rel), false, ninja::JobPath(rel)});
+                    fixed.push_back(sandbox::Mount{slash(root, rel), false, ninja::JobPath(rel), true});
                     wholeShown.insert(ninja::JobPath(rel));
                 }
                 // Also at its own path, where a command may name it, as
@@ -9978,7 +9988,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::string base = normal(slash(root, srcdir->text));
             srcOnHost = base;
             if (whole) {
-                fixed.push_back(sandbox::Mount{base, false, native::SourceDir});
+                fixed.push_back(sandbox::Mount{base, false, native::SourceDir, depfileEdge});
             } else {
                 // A test that reads a file of srcdir it isn't given fails
                 // with the sandbox's error naming its fixed path (CMAKE-003
@@ -10083,7 +10093,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     if (!r.starts_with(native::Seen(native::BuildDir) + "/")) return std::nullopt;
                     r = r.substr(native::Seen(native::BuildDir).size() + 1);
                 }
-                return util::ReadFile(slash(build, r));
+                return readFixed(slash(build, r));
             });
             if (auto* g = std::get_if<cmake::ninja::Graph>(&graph)) {
                 for (const auto& e : g->edges) {
@@ -11207,9 +11217,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 for (const char* sub : {"lib/pkgconfig", "share/pkgconfig"}) dirs += normal(slash(prefix, sub)) + "\n";
             }
         }
+#if defined(__APPLE__)
+        dirs = sandbox::SharedPaths(dirs, {cmake::native::DepsDir});
+#endif
         writeText(slash(pc, "path"), dirs);
         for (const auto& m : modules) writeText(slash(slash(pc, "syslib"), m->resolved.module + ".pc"), pkgconfig::Flattened(m->resolved));
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
         auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which is the job's pkg-config: {}", req.name, util::ErrnoText(serr));
@@ -12005,6 +12018,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // The staging directory's paths as the job sees them (SANDBOX-001
         // rule 18).
         text = inJob(text);
+#if defined(__APPLE__)
+        // Its fixed paths, below its private directory there.
+        text = sandbox::SharedPaths(text, {cmake::native::SourceDir, cmake::native::BuildDir, cmake::native::DepsDir, ninja::JobRoot, pkgconfig::JobDir});
+#endif
         // The directories Jolt's pkg-config searches (PKGCONFIG-001).
         if (name == pkgconfig::PathFile && pkgconfigJob) {
             writeText(slash(slash(stage, "pkgconfig"), "path"), text);
@@ -12846,7 +12863,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // 100 lines shown and all of it in the job's log (AUTOTOOLS-001 rule 18).
     std::string logged = r.output;
     if (job.kind == "autotools.configure" && failedStep == "configure") {
-        if (auto log = util::ReadFile(slash(slash(slash(stage, "out"), "build"), "config.log"))) {
+        if (auto log = readFixed(slash(slash(slash(stage, "out"), "build"), "config.log"))) {
             const std::string sep = r.output.empty() || r.output.ends_with("\n") ? "" : "\n";
             logged = r.output + sep + "config.log:\n" + *log;
             const std::string tail = autotools::LastLines(*log, 100);
@@ -13234,10 +13251,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         auto graph = links.empty() ? std::variant<cmake::ninja::Graph, std::string>(std::string())
                                    : cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
-                                         if (!filepath::IsAbs(rel)) return util::ReadFile(slash(build, rel));
+                                         if (!filepath::IsAbs(rel)) return readFixed(slash(build, rel));
                                          std::string p = normal(rel);
                                          if (!p.starts_with(native::Seen(native::BuildDir) + "/")) return std::nullopt;
-                                         return util::ReadFile(slash(build, p.substr(native::Seen(native::BuildDir).size() + 1)));
+                                         return readFixed(slash(build, p.substr(native::Seen(native::BuildDir).size() + 1)));
                                      });
         // A graph that can't be parsed fails the import job (MESON-002).
         if (auto* g = std::get_if<cmake::ninja::Graph>(&graph)) {
@@ -13446,6 +13463,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 key = sourceKey(*srcdir, p.substr(src.size() + 1));
             } else if (p.starts_with(bld + "/")) {
                 key = configured->producer + ":" + configured->text + p.substr(bld.size() + 1);
+            } else if (const std::string at = normal(slash(root, srcdir->text)); srcdir->producer.empty() && p.starts_with(at + "/")) {
+                // Where the link that a macOS job sees srcdir through leads.
+                key = sourceKey(*srcdir, p.substr(at.size() + 1));
             } else {
                 continue;
             }

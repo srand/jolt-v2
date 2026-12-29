@@ -21,6 +21,7 @@
 
 #include "files/sys.hpp"
 #include "sandbox/darwin_plan.hpp"
+#include "sandbox/private_view.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/chan.hpp>
@@ -120,11 +121,25 @@ struct Parts {
     gopp::sync::Mutex mu;
     std::vector<OutputPart> parts;
     std::function<void(std::string_view, bool)> on_output;
+    // The job's private directory shown as /jolt, in stdout and in stderr.
+    std::optional<PrivateOutput> shown[2];
 
     void Add(std::string_view data, bool to_stderr) {
         std::lock_guard lock(mu);
+        auto& p = shown[to_stderr];
+        const std::string text = p ? p->Write(data) : std::string();
+        add(p ? std::string_view(text) : data, to_stderr);
+    }
+    void Close(bool to_stderr) {
+        std::lock_guard lock(mu);
+        if (auto& p = shown[to_stderr]) add(p->Close(), to_stderr);
+    }
+
+private:
+    void add(std::string_view data, bool to_stderr) {
+        if (data.empty()) return;
         AppendOutput(parts, data, to_stderr);
-        if (on_output && !data.empty()) on_output(data, to_stderr);
+        if (on_output) on_output(data, to_stderr);
     }
 };
 
@@ -135,6 +150,7 @@ void readAll(const ptr<os::File>& r, Parts& parts, bool to_stderr) {
         if (n > 0) parts.Add(std::string_view(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(n)), to_stderr);
         if (err) break;
     }
+    parts.Close(to_stderr);
     (void)r->Close();
 }
 
@@ -506,12 +522,11 @@ std::optional<std::string> AuditUnavailable() {
     return "an audit on macOS needs an administrator's account, which can read what the sandbox denied (SANDBOX-011)";
 }
 
-Result Run(const Spec& spec) {
+namespace {
+
+// Runs spec, whose private directory is dir, if it has one.
+Result run(const Spec& spec, const std::string& dir) {
     Result res;
-    if (auto why = Unavailable()) {
-        res.error = *why;
-        return res;
-    }
     if (spec.argv.empty()) {
         res.error = "no command";
         return res;
@@ -603,6 +618,9 @@ Result Run(const Spec& spec) {
 
     auto parts = std::make_shared<Parts>();
     parts->on_output = spec.on_output;
+    if (!dir.empty()) {
+        for (auto& p : parts->shown) p.emplace(dir);
+    }
     gopp::error err = cmd->Start();
     for (const auto& w : {outW, errW, initW}) (void)w->Close();
     auto readers = std::make_shared<gopp::sync::WaitGroup>();
@@ -686,6 +704,33 @@ Result Run(const Spec& spec) {
         }
         res.violations = mac::Violations(denials, spec, access, osFiles());
     }
+    return res;
+}
+
+}  // namespace
+
+Result Run(const Spec& spec) {
+    Result res;
+    if (auto why = Unavailable()) {
+        res.error = *why;
+        return res;
+    }
+    if (!PrivateView::Needed(spec)) return run(spec, "");
+    auto made = PrivateView::Make(spec);
+    if (auto* e = std::get_if<std::string>(&made)) {
+        res.error = *e;
+        return res;
+    }
+    PrivateView& view = *std::get<0>(made);
+    res = run(view.JobSpec(), view.Dir());
+    if (auto why = view.Close(); why && !res.error) res.error = *why;
+    auto fixed = [&](std::string s) {
+        PrivateOutput o(view.Dir());
+        std::string t = o.Write(s);
+        return t + o.Close();
+    };
+    if (res.error) res.error = fixed(*res.error);
+    for (auto& v : res.violations) v.target = fixed(v.target);
     return res;
 }
 

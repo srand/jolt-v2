@@ -140,3 +140,12 @@ Feature: Build a CMake project as one job per edge of its Ninja graph, rule.cmak
     And the cmake.edge job of "libminishared.so.1.2.3" also outputs the links "libminishared.so.1" and "libminishared.so"
     And no cmake.edge job is named after "minictl", "libminishared.so.1" or "libminishared.so"
     And the install tree holds "bin/minictl" as a link to "minictl-2.0"
+
+  @CMAKE-002-S17
+  Scenario: On macOS, the jobs of a project see it in private directories
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang, cmake and ninja
+    And the project's "app.c" prints the macro DATA_DIR, which its CMakeLists.txt defines as "${CMAKE_CURRENT_SOURCE_DIR}/data"
+    When the user runs "jolt build mini@macos-arm64-clang" in the workspaces "/Users/a/ws" and "/Users/b/ws", which hold the same files and share no cache
+    Then both builds succeed
+    And the jobs have the same fingerprints in both workspaces, and their artifacts are byte-identical
+    And the installed "app" runs, and prints "/private/tmp/jolt-job-000000000000/src/data"

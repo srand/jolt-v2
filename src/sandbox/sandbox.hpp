@@ -25,6 +25,9 @@ struct Mount {
     // path that is the same on every machine, such as a CMake project's
     // source and build directories (CMAKE-002).
     std::string at = {};
+    // On macOS, which can show a file at another path only by placing it
+    // there (private_view.hpp): by a symbolic link, not a copy.
+    bool link = false;
 };
 
 // Stops a job's command at once, such as a worker stopped a second time

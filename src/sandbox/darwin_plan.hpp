@@ -36,6 +36,7 @@ std::string Resolve(const std::string& path, const Files& files, std::vector<std
 struct Access {
     std::vector<std::string> readable;  // writable's too
     std::vector<std::string> writable;
+    std::vector<std::string> kept;      // below a writable one, but only readable
     std::vector<std::string> passed;    // the directories and links on the way to them
     std::vector<std::string> listed;    // the directories it can list: its working directory and those that hold a file it reads
     std::vector<std::string> watched;   // the directories below which a denied read is a violation
@@ -43,7 +44,8 @@ struct Access {
 };
 // The access of spec: its mounts that exist, its temp and home directories
 // (SANDBOX-001 rules 2 and 4). A mount it would see elsewhere than at its
-// path can't be shown on macOS (SANDBOX-001 rule 18): an error naming it.
+// path is an error naming it: those below /jolt are in the job's private
+// directory by now (private_view.hpp, SANDBOX-001 rule 18).
 std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files);
 
 // The Seatbelt profile (SBPL) of a job: everything is denied but what
