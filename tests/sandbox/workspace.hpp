@@ -9,7 +9,9 @@
 
 #include <gopp/os.hpp>
 
+#include <algorithm>
 #include <format>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +27,26 @@ inline std::string FreshDir(const std::string& prefix) {
                            std::format("{}{}-{}", prefix, gopp::os::Getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name()));
     RemoveAll(dir);
     return dir;
+}
+
+// A workspace's configurations for Linux as ones for the machine that runs
+// the tests, on macOS, whose toolchain builds nothing for Linux. Their names
+// stay.
+inline std::string OfThisMachine(std::string text) {
+#if defined(__APPLE__)
+    // Block by block: a configuration for Windows keeps its architecture.
+    std::string out;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find("\n}", at), text.size());
+        std::string block = text.substr(at, end - at);
+        const std::regex os(R"re((\bos\s*=\s*)"linux")re"), arch(R"re((\barch\s*=\s*)"amd64")re");
+        if (std::regex_search(block, os)) block = std::regex_replace(std::regex_replace(block, os, "$1\"macos\""), arch, "$1\"arm64\"");
+        out += block + text.substr(end, 2);
+        at = end + 2;
+    }
+    return out;
+#endif
+    return text;
 }
 
 class WorkspaceTest : public ::testing::Test {
@@ -45,7 +67,7 @@ protected:
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), rel == "jolt.workspace" ? OfThisMachine(text) : text); }
 
     // Builds the requests; only evaluates them without jobs.
     engine::SessionResult run(std::vector<std::string> requests, bool jobs = true) {

@@ -919,7 +919,8 @@ std::variant<Command, std::string> archive(const FieldValues& f, const Context& 
     // for LTO objects the archiver that knows them, gcc-ar or llvm-ar, so
     // that the archive's symbol index lists their symbols (CXX-013 rule 3).
     c.run.push_back(withPlaceholder("", getBool(f, "lto") ? LtoArchiver : "toolchain.ar"));
-    c.run.push_back(text("rcsD"));
+    // Apple's ar has no D: Jolt settles what it writes (SettleArchive).
+    c.run.push_back(text(ctx.target_os == "macos" ? "rcs" : "rcsD"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
     for (const auto& o : getList(f, "objects")) {
         c.inputs.push_back(o);

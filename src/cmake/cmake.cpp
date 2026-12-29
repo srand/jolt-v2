@@ -112,10 +112,12 @@ std::vector<Value> CacheEntries(const FieldValues& f, const Context& ctx, const 
         run.push_back(prefixMapFlags("CXX"));
     }
     // Archives without timestamps, owners or modes (CXX-004).
+    // Apple's ar can't leave them out: Jolt does, once the job ran.
+    const std::string_view D = ctx.target_os == "macos" ? "" : "D";
     for (const char* lang : {"C", "CXX"}) {
-        run.push_back(text(std::format("-DCMAKE_{}_ARCHIVE_CREATE=<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>", lang)));
-        run.push_back(text(std::format("-DCMAKE_{}_ARCHIVE_APPEND=<CMAKE_AR> qD <TARGET> <LINK_FLAGS> <OBJECTS>", lang)));
-        run.push_back(text(std::format("-DCMAKE_{}_ARCHIVE_FINISH=<CMAKE_AR> sD <TARGET>", lang)));
+        run.push_back(text(std::format("-DCMAKE_{}_ARCHIVE_CREATE=<CMAKE_AR> qc{} <TARGET> <LINK_FLAGS> <OBJECTS>", lang, D)));
+        run.push_back(text(std::format("-DCMAKE_{}_ARCHIVE_APPEND=<CMAKE_AR> q{} <TARGET> <LINK_FLAGS> <OBJECTS>", lang, D)));
+        run.push_back(text(std::format("-DCMAKE_{}_ARCHIVE_FINISH=<CMAKE_AR> s{} <TARGET>", lang, D)));
     }
     // Shared libraries named lib<name>.so, found beside executables (CXX-003).
     run.push_back(text("-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON"));

@@ -15,6 +15,7 @@
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
+#include "cxx/archive.hpp"
 #include "cxx/primitives.hpp"
 #include "cxx/resources.hpp"
 #include "cxx/splitdebug.hpp"
@@ -13424,6 +13425,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     {
         std::set<std::string> seen;
         std::erase_if(files, [&](const std::string& f) { return !seen.insert(f).second; });
+    }
+    // Static libraries for macOS, without the times, owners and modes that
+    // Apple's ar puts in them (CXX-004 rule 13).
+    if (req.config && req.config->attrs.contains("os") && req.config->attrs.at("os").Plain() == "macos") {
+        for (const auto& f : files) {
+            const std::string at = slash(out, f);
+            if (auto t = typeOf(at); !f.ends_with(".a") || !t || !t->IsRegular()) continue;
+            if (auto e = cxx::SettleArchiveFile(at)) {
+                res.error = std::format("{}: {}", req.name, *e);
+                jobLine("failed", r.output);
+                return res;
+            }
+        }
     }
     std::optional<cache::LocalCache::IncludeRecord> added;  // for the shared cache, once stored
     if (depfileEdge) {

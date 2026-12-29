@@ -299,7 +299,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         configure.push_back(arg().text("CXX=").placeholder("toolchain.cxx").v);
         configure.push_back(arg().text("AR=").placeholder("toolchain.ar").v);
         // The archiver indexes archives, in deterministic mode (CXX-004).
-        configure.push_back(arg().text("RANLIB=").placeholder("toolchain.ar").text(" sD").v);
+        configure.push_back(arg().text("RANLIB=").placeholder("toolchain.ar").text(ctx.target_os == "macos" ? " s" : " sD").v);
         {
             arg a;
             a.text("CPPFLAGS=");
