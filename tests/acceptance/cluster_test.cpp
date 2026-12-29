@@ -1309,7 +1309,7 @@ TEST_F(ClusterTest, CMAKE001_RuleCmakeInPerEdgeMode) {
     for (const char* p : {"cmake", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
-    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/.keep", "");
     write("mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     write("mini/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
@@ -1333,7 +1333,7 @@ install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
 // no edge names: the worker gets the files of the tree the build file's
 // relative paths reach, project/, with the job.
 TEST_F(ClusterTest, NINJA001_ACompileOnAWorkerIncludesAHeaderNoEdgeNames) {
-    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/.keep", "");
     write("project/build/jolt.build", "task app {\n  use rule.ninja\n}\n");
     write("project/build/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
@@ -1351,7 +1351,7 @@ TEST_F(ClusterTest, NINJA001_ACompileOnAWorkerIncludesAHeaderNoEdgeNames) {
 // dependencies by paths that are the same on every machine.
 TEST_F(ClusterTest, AUTOTOOLS001_S08_TheJobsRunOnTwoWorkersWithTheSameResult) {
     if (!jolt::testing::OnPath("make")) GTEST_SKIP() << "make isn't on PATH";
-    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/.keep", "");
     write("ffi/jolt.build", "task ffi {\n  use rule.autotools { libs = [\"ffi\"] }\n}\n");
     write("ffi/configure", "#!/bin/sh\nfor a in \"$@\"; do\n  case $a in\n    --*) ;;\n    *=*) eval \"${a%%=*}=\\${a#*=}\" ;;\n  esac\ndone\n"
@@ -1559,7 +1559,7 @@ TEST_F(ClusterTest, DIST005_S01_AJobThatUsesHostProgramsRunsOnAWorkerWithoutAFin
         auto exe = jolt::testing::OnPath(p);
         if (!exe || !Canonical(*exe).starts_with("/nix/store/")) GTEST_SKIP() << p << " isn't on PATH from the Nix store";
     }
-    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>()});
     write("build/rules/.keep", "");
     write("proj/jolt.build", "task proj {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");

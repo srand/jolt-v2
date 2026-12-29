@@ -216,6 +216,9 @@ std::vector<sandbox::Mount> HelperMounts();
 
 // A program on this process's PATH, as found there.
 std::optional<std::string> OnPath(const std::string& name);
+// Whether the machine has the shell that ninja and make run a project's
+// commands with: /bin/sh, or cmd.exe, which every Windows has.
+bool HasShell();
 
 // Whether the machine's Nix store can only be read: the Nix daemon can't
 // be reached and the store's database isn't writable, as in a sandboxed

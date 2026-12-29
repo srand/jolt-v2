@@ -119,7 +119,7 @@ protected:
         for (const char* p : {"meson", "ninja", "cmake"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         prepare("pkgconfig-");
         project(ws);
     }
@@ -443,7 +443,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S03_AMesonProjectFindsTheModuleThroughJ
     for (const char* p : {"meson", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
-    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/hosts.rules", "host rm\n");
     // In one opaque job: see the open question on per-edge builds.
     write("pix/jolt.build", "task pix {\n  requires = [syslib.glib]\n  use rule.meson {\n    use host.rm\n    srcdir = \".\"\n    opaque = true\n    libs   = [\"pix\"]\n  }\n}\n");

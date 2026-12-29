@@ -108,7 +108,7 @@ protected:
         for (const char* p : {"meson", "ninja"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         makeWorkspace("meson-tests-");
         write("jolt.workspace", workspaceText);
         write("calc/jolt.build", calcBuild());

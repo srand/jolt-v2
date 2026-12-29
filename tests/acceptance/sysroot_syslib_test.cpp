@@ -162,7 +162,7 @@ TEST_F(SysrootSyslibTest, DSL040_S03_AMesonProjectFindsAPkgConfigModuleOfTheTool
     for (const char* p : {"meson", "ninja"}) {
         if (!OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
-    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     write("rules/system.rules", "syslib greet { pkgconfig = \"greet\" }\n");
     write("rules/hosts.rules", "host rm\n");
     write("pix/jolt.build", "task pix {\n  requires = [syslib.greet]\n  use rule.meson {\n    use host.rm\n    srcdir  = \".\"\n    opaque  = true\n"

@@ -447,6 +447,18 @@ std::string artifactDir(const ident::Digest& producer) {
 #endif
 }
 
+// Where a system program is on this machine: /bin/sh is Windows's cmd.exe
+// there, which CMake, Meson and Ninja run a project's commands with.
+std::string systemProgramAt(const std::string& p) {
+#if defined(_WIN32)
+    if (p == "/bin/sh") {
+        const std::string root = os::Getenv("SystemRoot").str();
+        return slash(filepath::FromOS(root.empty() ? "C:/Windows" : root).str(), "System32/cmd.exe");
+    }
+#endif
+    return p;
+}
+
 std::string fileName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 
 std::string seconds(std::chrono::steady_clock::duration d) {
@@ -8690,9 +8702,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             inf.hosts.emplace_back("system:" + p, rootIdentity(*image, p));
             continue;
         }
-        auto id = identify(p);
+        auto id = identify(systemProgramAt(p));
         if (!id) {
-            res.error = std::format("{}: {} isn't on {}", req.name, p, machineName());
+            res.error = std::format("{}: {} isn't on {}", req.name, systemProgramAt(p), machineName());
             return res;
         }
         if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back("system:" + p, *d);
@@ -10981,8 +10993,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     for (const auto& p : systemPrograms) {
         if (image) break;
-        mounts.insert(p);
-        exes.push_back(p);
+        mounts.insert(systemProgramAt(p));
+        exes.push_back(systemProgramAt(p));
     }
     // A cxx.tidy job's clang-tidy (CXX-010): a toolchain task's, staged
     // with its outputs, or this machine's.
@@ -11399,7 +11411,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
-    for (const auto& p : systemPrograms) path += (path.empty() ? "" : sep) + parentPath(p);
+    for (const auto& p : systemPrograms) path += (path.empty() ? "" : sep) + parentPath(systemProgramAt(p));
     if (gt) path += (path.empty() ? "" : sep) + slash(gt->goroot, "bin");
     if (rt) {
         path += (path.empty() ? "" : sep) + slash(rt->sysroot, "bin");

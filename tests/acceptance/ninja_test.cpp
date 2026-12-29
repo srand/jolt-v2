@@ -53,7 +53,7 @@ protected:
         for (const char* p : {"ninja", "cc"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         std::string home(gopp::os::Getenv("HOME").view());
         base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
                     "ninja-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());

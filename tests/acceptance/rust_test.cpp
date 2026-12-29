@@ -49,16 +49,7 @@ std::string plain(const jolt::dsl::Value& v) {
 
 // A program on PATH, if there is one.
 std::optional<std::string> onPath(const std::string& name) {
-    std::string p(gopp::os::Getenv("PATH").view());
-    std::size_t k = 0;
-    while (k <= p.size()) {
-        std::size_t c = p.find(':', k);
-        std::string dir = p.substr(k, c == std::string::npos ? std::string::npos : c - k);
-        if (!dir.empty() && IsRegular(Join(dir, name)) && jolt::testing::IsExecutable(Join(dir, name))) return Join(dir, name);
-        if (c == std::string::npos) break;
-        k = c + 1;
-    }
-    return std::nullopt;
+    return jolt::testing::OnPath(name);
 }
 
 std::string hexSha256(const std::string& data) {

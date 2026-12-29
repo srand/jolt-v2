@@ -76,7 +76,7 @@ protected:
         }
         // Which ninja and make run commands with, as in jolt.verify's
         // sandbox, which has only the sh that PATH finds.
-        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         std::string home(gopp::os::Getenv("HOME").view());
         base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cmake-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
         RemoveAll(base);

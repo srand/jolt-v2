@@ -79,7 +79,7 @@ protected:
         for (const char* p : {"meson", "ninja", "python3"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         auto lib = jolt::ident::Output({"python3", "-c", "import sysconfig; print(sysconfig.get_paths()['stdlib'])"});
         if (!lib || lib->empty()) GTEST_SKIP() << "python3 has no standard library";
         stdlib = *lib;

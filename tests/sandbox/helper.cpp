@@ -7,6 +7,7 @@
 #include "engine/session.hpp"
 #include "engine/sigexit.hpp"
 #include "ident/hash.hpp"
+#include "ident/nix.hpp"
 #include "ident/run.hpp"
 
 #include "dist/testcert.hpp"
@@ -1619,6 +1620,10 @@ std::optional<std::string> OnPath(const std::string& name) {
     // toolchain (docs/macos-port.md).
     if (name == "g++" || name == "gcc") return std::nullopt;
 #endif
+#if defined(_WIN32)
+    // With the extensions of PATHEXT: g++.exe, npm.cmd.
+    return ident::FindOnPath(name, os::Getenv("PATH").str());
+#else
     std::string p(os::Getenv("PATH").view());
     for (std::size_t a = 0; a <= p.size();) {
         std::size_t c = p.find(':', a);
@@ -1632,6 +1637,15 @@ std::optional<std::string> OnPath(const std::string& name) {
         a = c + 1;
     }
     return std::nullopt;
+#endif
+}
+
+bool HasShell() {
+#if defined(_WIN32)
+    return true;
+#else
+    return Exists("/bin/sh");
+#endif
 }
 
 std::string HelperProgram() {
