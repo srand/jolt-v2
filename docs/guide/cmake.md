@@ -517,22 +517,23 @@ and reach.
 
 ## On Windows
 
-When the configuration's execution platform is Windows, `rule.cmake`
-always builds as with `cmake.opaque = true`, also when the task sets
-`cmake.opaque = false`: the whole project in one job. The default mode
-shares a configured build tree among many jobs, and CMake writes the
-tree's absolute paths into it. On Linux every job sees the tree at the
-same path. On Windows each job has its directories at a path of its own,
-so a tree that one job configured is no use to another.
+`rule.cmake` works on Windows as it does elsewhere: CMake writes a Ninja
+file, and in the default mode each of its edges is a job of its own that
+runs in parallel with the others and is cached by itself.
 
-What follows from it:
+CMake writes the absolute paths of the source and build directories into
+the files it generates, and many jobs share those files. So each job sees
+the two at the same place: `J:/jolt/src` and `J:/jolt/build`. `J:` is a
+drive that Jolt makes for the job. No other program sees it, and a drive
+`J:` of your own keeps working. You meet these paths in error messages.
 
-- a change of one source file builds the whole project again;
-- `rule.cmake.test`, which needs the default mode, is an error that says
-  so. Run the tests in a configuration for Linux;
-- there is no `/bin/sh`. The project's commands run directly, or with
-  Windows' `cmd.exe`, which jobs may run there. A command written for a
-  Unix shell fails.
+There is no `/bin/sh`. The project's commands run directly, or with
+Windows' `cmd.exe`, which jobs may run there. A command written for a
+Unix shell fails.
+
+`rule.cmake.test` runs the project's tests on Windows too. A filter such as
+`cmake.test_regex` can't hold a double quote, a percent sign or a line break
+there: Jolt passes it on through `cmd.exe`, which would change it.
 
 A program in `cmake.programs` is named without its `.exe`: with `programs =
 ["info"]`, a configuration whose `os` is `windows` expects the project to

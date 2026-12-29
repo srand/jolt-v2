@@ -95,4 +95,21 @@ TEST_F(WindowsSessionTest, SANDBOX003_S02_ACommandPastItsLimitIsStopped) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
+// cmd.exe starts a program that its command names by a path without quotes,
+// though the job may not see the root of the drive.
+TEST_F(WindowsSessionTest, SANDBOX001_CmdStartsAProgramByItsPath) {
+    std::string system = os::Getenv("SystemRoot").str() + "\\System32\\";
+    Spec s = spec("cmd", {"exit", "0"});
+    s.argv = {system + "cmd.exe"};
+    s.command_line = system + "cmd.exe /C \"cd . && " + system + "where.exe /? && cd .\"";
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    s.command_line.clear();
+    s.argv = {system + "cmd.exe", "/c", system + "where.exe /?"};
+    r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
 #endif

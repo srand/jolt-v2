@@ -206,7 +206,6 @@ const char* const shapesMain = "#include <stdio.h>\n#include \"shapes.h\"\nint m
 // task links (CMAKE-001).
 TEST_F(WindowsRules, CMAKE001_ACMakeProjectIsBuiltAndLinked) {
     JOLT_NEEDS("cmake", "ninja", "g++");
-    write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  cmake.libs     = [\"shapes\"]\n  cmake.programs = [\"info\"]\n}\n");
     write("shapes/CMakeLists.txt",
           "cmake_minimum_required(VERSION 3.20)\nproject(shapes C)\n"
           "add_custom_command(OUTPUT three.c COMMAND ${CMAKE_COMMAND} -E echo \"int three(void) { return 3; }\" > three.c)\n"
@@ -218,17 +217,40 @@ TEST_F(WindowsRules, CMAKE001_ACMakeProjectIsBuiltAndLinked) {
     write("shapes/main.c", shapesMain);
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [shapes]\n  cxx.sources = [\"main.c\"]\n}\n");
     write("app/main.c", "#include <shapes.h>\nint three(void);\nint main(void) { return area(three()) == 9 ? 0 : 1; }\n");
+    // A job for each edge of its Ninja graph, or one for the project.
+    for (const char* opaque : {"false", "true"}) {
+        SCOPED_TRACE(opaque);
+        write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  cmake.libs     = [\"shapes\"]\n  cmake.programs = [\"info\"]\n  cmake.opaque   = " +
+                                       std::string(opaque) + "\n}\n");
+        auto r = run({"app"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(printed.find("cmake.edge CMakeFiles/shapes.dir/shapes.c.obj") != std::string::npos, opaque == std::string("false")) << printed;
+        // The programs of an edge are the toolchain's and the host's, not
+        // this machine's paths of them (CMAKE-002 rule 5).
+        std::string edges;
+        (void)gopp::filepath::WalkDir(Join(ws, "..", "cache"), [&](gopp::string p, auto, gopp::error) -> gopp::error {
+            if (p.str().ends_with("cmake.edges")) edges += jolt::testing::ReadFile(p.str());
+            return nullptr;
+        });
+        EXPECT_NE(edges.find("host.cmake"), std::string::npos) << edges;
+        EXPECT_NE(edges.find("toolchain.ar"), std::string::npos) << edges;
+        for (const char* path : {"\\cmake.exe", "/cmake.exe", "ar.exe", "gcc.exe"}) EXPECT_EQ(edges.find(path), std::string::npos) << path << " in " << edges;
+        EXPECT_EQ(output("app/bin/app.exe"), "");
+        EXPECT_EQ(run({"app"}).exit_code, 0);
+        EXPECT_EQ(printed.find("cxx.link"), std::string::npos) << printed;  // from the cache
+    }
+    // A header that changes compiles again what includes it, and no more.
+    write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  cmake.libs     = [\"shapes\"]\n  cmake.programs = [\"info\"]\n}\n");
+    write("shapes/shapes.h", std::string(shapesH) + "int more(void);\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(output("app/bin/app.exe"), "");
-    EXPECT_EQ(run({"app"}).exit_code, 0);
-    EXPECT_EQ(printed.find("cxx.link"), std::string::npos) << printed;  // from the cache
+    EXPECT_NE(printed.find("shapes.c.obj"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("three.c.obj"), std::string::npos) << printed;
 }
 
 // The same with Meson (MESON-001).
 TEST_F(WindowsRules, MESON001_AMesonProjectIsBuiltAndLinked) {
     JOLT_NEEDS("meson", "ninja", "g++");
-    write("shapes/jolt.build", "task shapes {\n  use rule.meson\n  meson.libs = [\"shapes\"]\n}\n");
     write("shapes/meson.build", "project('shapes', 'c')\nlib = static_library('shapes', 'shapes.c', install: true)\ninstall_headers('shapes.h')\n"
                                 "executable('info', 'main.c', link_with: lib, install: true)\n");
     write("shapes/shapes.c", shapesC);
@@ -236,18 +258,67 @@ TEST_F(WindowsRules, MESON001_AMesonProjectIsBuiltAndLinked) {
     write("shapes/main.c", shapesMain);
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [shapes]\n  cxx.sources = [\"main.c\"]\n}\n");
     write("app/main.c", "#include <shapes.h>\nint main(void) { return area(3) == 9 ? 0 : 1; }\n");
-    auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(output("app/bin/app.exe"), "");
+    for (const char* opaque : {"false", "true"}) {
+        SCOPED_TRACE(opaque);
+        write("shapes/jolt.build", "task shapes {\n  use rule.meson\n  meson.libs   = [\"shapes\"]\n  meson.opaque = " + std::string(opaque) + "\n}\n");
+        auto r = run({"app"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(printed.find("meson.edge") != std::string::npos, opaque == std::string("false")) << printed;
+        EXPECT_EQ(output("app/bin/app.exe"), "");
+    }
 }
 
-// rule.cmake.test needs the default mode, which Windows doesn't have.
-TEST_F(WindowsRules, CMAKE003_CtestIsAnErrorThatSaysWhy) {
-    write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  use rule.cmake.test\n}\n");
-    write("shapes/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(shapes C)\n");
-    auto r = run({"shapes"});
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(errors(r).find("which doesn't run on Windows"), std::string::npos) << errors(r);
+// The tests of a CMake project, a job each, and in one job; one that fails
+// is named (CMAKE-003).
+TEST_F(WindowsRules, CMAKE003_ACMakeProjectsTestsAreRun) {
+    JOLT_NEEDS("cmake", "ctest", "ninja", "gcc");
+    write("shapes/CMakeLists.txt",
+          "cmake_minimum_required(VERSION 3.20)\nproject(shapes C)\nenable_testing()\nadd_executable(t t.c)\n"
+          "add_test(NAME passes COMMAND t ${CMAKE_CURRENT_SOURCE_DIR}/data.txt)\n"
+          "add_test(NAME needs_env COMMAND t ${CMAKE_CURRENT_SOURCE_DIR}/data.txt env)\nset_tests_properties(needs_env PROPERTIES ENVIRONMENT WANTED=yes)\n"
+          "add_test(NAME fails COMMAND t ${CMAKE_CURRENT_SOURCE_DIR}/none.txt)\n");
+    write("shapes/t.c", "#include <stdio.h>\n#include <stdlib.h>\nint main(int n, char** a) {\n  if (n > 2 && !getenv(\"WANTED\")) return 2;\n"
+                        "  return n > 1 && fopen(a[1], \"r\") ? 0 : 1;\n}\n");
+    write("shapes/data.txt", "x\n");
+    for (const char* each : {"true", "false"}) {
+        SCOPED_TRACE(each);
+        auto recipe = [&](const std::string& excluded) {
+            write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  use rule.cmake.test {\n    test_per_test      = " + std::string(each) +
+                                           "\n    test_exclude_regex = \"" + excluded + "\"\n  }\n}\n");
+        };
+        recipe("^fails$");
+        auto r = run({"shapes"});
+        EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(printed.find("cmake.test needs_env") != std::string::npos, each == std::string("true")) << printed;
+        recipe("^needs_env$");
+        r = run({"shapes"});
+        EXPECT_NE(r.exit_code, 0);
+        EXPECT_NE(errors(r).find("fails"), std::string::npos) << errors(r);
+    }
+}
+
+// The same with Meson (MESON-003).
+TEST_F(WindowsRules, MESON003_AMesonProjectsTestsAreRun) {
+    JOLT_NEEDS("meson", "ninja", "gcc");
+    write("shapes/meson.build", "project('shapes', 'c')\nt = executable('t', 't.c')\ntest('passes', t, args: files('data.txt'))\n"
+                                "test('inverted', t, args: ['none.txt'], should_fail: true)\ntest('fails', t, args: ['none.txt'], suite: 'bad')\n");
+    write("shapes/t.c", "#include <stdio.h>\nint main(int n, char** a) { return n > 1 && fopen(a[1], \"r\") ? 0 : 1; }\n");
+    write("shapes/data.txt", "x\n");
+    for (const char* each : {"true", "false"}) {
+        SCOPED_TRACE(each);
+        auto recipe = [&](const std::string& excluded) {
+            write("shapes/jolt.build", "task shapes {\n  use rule.meson\n  use rule.meson.test {\n    test_per_test       = " + std::string(each) +
+                                           "\n    test_exclude_suites = [" + excluded + "]\n  }\n}\n");
+        };
+        recipe("\"bad\"");
+        auto r = run({"shapes"});
+        EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(printed.find("meson.test inverted") != std::string::npos, each == std::string("true")) << printed;
+        recipe("");
+        r = run({"shapes"});
+        EXPECT_NE(r.exit_code, 0);
+        EXPECT_NE(errors(r).find("fails"), std::string::npos) << errors(r);
+    }
 }
 
 // A Ninja file's edges, a job each, with a source in the directory above the

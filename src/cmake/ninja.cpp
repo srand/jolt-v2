@@ -67,6 +67,24 @@ std::string shellEscaped(const std::string& p) {
     return out + "'";
 }
 
+// Ninja's quoting of $in and $out on Windows, as CommandLineToArgvW reads it.
+std::string commandLineEscaped(const std::string& p) {
+    if (!p.empty() && p.find_first_of(" \"") == std::string::npos) return p;
+    std::string out = "\"";
+    std::size_t slashes = 0;
+    for (char c : p) {
+        if (c == '\\') {
+            ++slashes;
+        } else {
+            if (c == '"') out.append(slashes + 1, '\\');
+            slashes = 0;
+        }
+        out += c;
+    }
+    out.append(slashes, '\\');
+    return out + "\"";
+}
+
 // Ninja's canonical form of a path: no "." parts, and ".." resolved where it can be.
 std::string canonical(const std::string& p) {
     if (p.empty()) return p;
@@ -86,7 +104,7 @@ struct PendingEdge {
 
 class Parser {
 public:
-    Parser(const ReadFile& read, Graph& g) : read_(read), g_(g) {}
+    Parser(const ReadFile& read, Graph& g, bool windows) : read_(read), g_(g), windows_(windows) {}
 
     void parseFile(const std::string& file, const std::shared_ptr<Env>& env, int depth) {
         if (depth > 64) throw Failure{std::format("{}: include and subninja nest more than 64 deep", file)};
@@ -167,7 +185,7 @@ public:
                         std::string s;
                         std::size_t n = name == "out" ? e.explicit_outputs : e.explicit_inputs;
                         const auto& list = name == "out" ? e.outputs : e.inputs;
-                        for (std::size_t k = 0; k < n; ++k) s += (k ? (name == "in_newline" ? "\n" : " ") : "") + shellEscaped(list[k]);
+                        for (std::size_t k = 0; k < n; ++k) s += (k ? (name == "in_newline" ? "\n" : " ") : "") + (windows_ ? commandLineEscaped(list[k]) : shellEscaped(list[k]));
                         return s;
                     }
                     if (auto it = pe.bindings.find(name); it != pe.bindings.end()) return it->second;
@@ -194,6 +212,7 @@ public:
 private:
     const ReadFile& read_;
     Graph& g_;
+    const bool windows_;
     std::vector<PendingEdge> pending_;
 
     static std::function<std::string(const std::string&)> lookupIn(const Env& env) {
@@ -437,6 +456,16 @@ std::string forwardSlashes(std::string p) {
     return p;
 }
 
+// A path of an edge as an absolute path. The build directory of a graph made
+// on Windows is on a drive, and so may its paths be.
+std::string absoluteFrom(const std::string& build_dir, const std::string& p) {
+    if (IsWindowsAbsolute(build_dir)) {
+        const std::string f = forwardSlashes(p);
+        return canonical(IsWindowsAbsolute(f) || f.starts_with("/") ? f : build_dir + "/" + f);
+    }
+    return p.starts_with("/") ? canonical(p) : canonical(build_dir + "/" + p);
+}
+
 }  // namespace
 
 bool IsSlashOption(const std::string& token, const std::function<bool(const std::string& path)>& exists) {
@@ -453,7 +482,7 @@ bool IsWindowsAbsolute(const std::string& p) {
 
 std::vector<std::string> DefaultTargets(const Graph& g, const std::string& build_dir) {
     if (!g.defaults.empty()) return g.defaults;
-    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(build_dir + "/" + p); };
+    auto absolute = [&](const std::string& p) { return absoluteFrom(build_dir, p); };
     std::set<std::string> read;
     for (const auto& e : g.edges) {
         for (const auto& in : e.inputs) read.insert(absolute(in));
@@ -470,7 +499,7 @@ std::vector<std::string> DefaultTargets(const Graph& g, const std::string& build
 }
 
 std::vector<std::string> TargetFiles(const Graph& g, const ImportOptions& o) {
-    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p); };
+    auto absolute = [&](const std::string& p) { return absoluteFrom(o.build_dir, p); };
     std::map<std::string, std::size_t> producer;
     for (std::size_t k = 0; k < g.edges.size(); ++k) {
         for (const auto& p : g.edges[k].outputs) producer.emplace(absolute(p), k);
@@ -501,7 +530,7 @@ bool MakesLinksOnly(const Edge& e) {
 }
 
 Graph MergeLinkEdges(const Graph& g, const std::string& build_dir) {
-    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(build_dir + "/" + p); };
+    auto absolute = [&](const std::string& p) { return absoluteFrom(build_dir, p); };
     Graph out = g;
     std::map<std::string, std::size_t> producer;  // absolute output -> edge
     for (std::size_t k = 0; k < out.edges.size(); ++k) {
@@ -537,10 +566,10 @@ Graph MergeLinkEdges(const Graph& g, const std::string& build_dir) {
     return out;
 }
 
-std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read) {
+std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read, bool windows) {
     Graph g;
     try {
-        Parser p(read, g);
+        Parser p(read, g, windows);
         p.parseFile(file, std::make_shared<Env>(), 0);
         p.finish();
     } catch (const Failure& f) {
@@ -555,8 +584,9 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
     // form \\server\share is absolute too (NINJA-001 rule 6).
     auto isAbsolute = [&](const std::string& p) { return p.starts_with("/") || (o.windows && IsWindowsAbsolute(p)); };
     auto absolute = [&](const std::string& p) {
-        if (o.windows && IsWindowsAbsolute(p)) return canonical(forwardSlashes(p));
-        return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p);
+        // Ninja takes \ for / there.
+        const std::string f = o.windows ? forwardSlashes(p) : p;
+        return canonical(isAbsolute(f) ? f : o.build_dir + "/" + f);
     };
     auto inBuild = [&](const std::string& abs) { return abs.size() > o.build_dir.size() && below(abs, o.build_dir) ? abs.substr(o.build_dir.size() + 1) : std::string(); };
     Graph g = MergeLinkEdges(graph, o.build_dir);
@@ -576,7 +606,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
         std::map<std::string, const std::pair<std::string, std::string>*> byPath;  // absolute path -> link
         for (const auto& l : o.links) byPath.emplace(absolute(l.first), &l);
         for (const auto& l : o.links) {
-            if (l.second.starts_with("/")) continue;
+            if (isAbsolute(l.second)) continue;
             std::string at = named(l.first, l.second);
             for (std::size_t n = 0; byPath.contains(at) && n <= o.links.size(); ++n) at = named(byPath.at(at)->first, byPath.at(at)->second);
             auto it = producer.find(at);
@@ -852,7 +882,9 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                                         (j < i && j > 0 && (t[j - 1] == '-' || t[j - 1] == '/') && (j == 1 || !pathChar(t[j - 2])));
                     if (atWord) {
                         std::size_t end = i;
-                        while (end < t.size() && !std::isspace(static_cast<unsigned char>(t[end])) && !std::strchr("\"'", t[end])) ++end;
+                        // In quotes it goes on to their end, over spaces.
+                        const bool quoted = i > 0 && t[i - 1] == '"';
+                        while (end < t.size() && t[end] != '"' && (quoted || (!std::isspace(static_cast<unsigned char>(t[end])) && t[end] != '\''))) ++end;
                         const std::string p = forwardSlashes(t.substr(i, end - i));
                         if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p))) return outside(e, t.substr(i, end - i));
                         i = end;

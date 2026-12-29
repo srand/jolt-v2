@@ -138,9 +138,14 @@ struct Spec {
     // read exists, up to the drive's root (node looks at each), where the
     // user may grant that.
     bool resolves_paths = false;
-    // Windows only: a directory the job sees as the drive J: too, the same
-    // name for every job; it may do there what the mounts say of its path.
+    // Windows only: an empty directory (made if missing) that the job sees
+    // as the drive J:, the same name for every job, and the directories of
+    // this machine that are shown there: each its path on the drive
+    // ("J:/jolt/src") and its own. The job may do there what the mounts say
+    // of the directory's own path, and a Mount's at, tmp_at, home_at, cwd
+    // and argv[0] may be below one.
     std::string drive = {};
+    std::vector<std::pair<std::string, std::string>> drive_links = {};
     // Fixed paths (Mount's at) that stand for directories of the machine
     // when the job reads below them: a path below one that the job can't
     // read is a violation if the same path below its directory exists,

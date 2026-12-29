@@ -84,6 +84,9 @@ struct Listing {
     // it can't find the program in the job's sandbox: the program its
     // add_test names, as the machine's PATH finds it ("" if unknown).
     std::function<std::string(const std::string& test)> program;
+    // The listing was made on Windows: its paths are those of the job's
+    // drive (native::Seen), with / or \ between their parts.
+    bool windows = false;
 };
 
 std::variant<std::vector<native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& list, const Listing& l);
@@ -117,8 +120,10 @@ std::variant<Spec, std::string> DecodeSpec(const std::string& text);
 std::optional<Spec> SpecOf(const dsl::DeclaredJob& job);
 
 // The job's environment with a step's ENVIRONMENT, ENVIRONMENT_MODIFICATION
-// or meson env applied.
-std::vector<std::pair<std::string, std::string>> Environment(std::vector<std::pair<std::string, std::string>> base, const std::string& tool, const Step& s);
+// or meson env applied. On Windows ; stands between the paths of a list and
+// a variable's name matches in any case.
+std::vector<std::pair<std::string, std::string>> Environment(std::vector<std::pair<std::string, std::string>> base, const std::string& tool, const Step& s,
+                                                             bool windows = false);
 
 enum class Result { passed, failed, skipped };
 struct Judged {

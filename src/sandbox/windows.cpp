@@ -40,6 +40,7 @@
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
+#include <cstring>
 #include <atomic>
 #include <format>
 #include <mutex>
@@ -254,6 +255,30 @@ gopp::error changeAcl(const std::string& path, const ptr<windows::SID>& sid, win
     return windows::SetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_, nullptr, nullptr, acl, nullptr);
 }
 
+// The directories of a job's drive: a junction each, removed at the end.
+class DriveLinks {
+public:
+    DriveLinks() = default;
+    ~DriveLinks() {
+        for (auto it = made_.rbegin(); it != made_.rend(); ++it) (void)os::Remove(*it);
+    }
+    DriveLinks(const DriveLinks&) = delete;
+    DriveLinks& operator=(const DriveLinks&) = delete;
+
+    std::optional<std::string> Make(const Spec& spec) {
+        for (const auto& [at, dir] : spec.drive_links) {
+            const std::string link = spec.drive + at.substr(std::strlen(win::JobDrive));
+            (void)os::MkdirAll(filepath::Dir(link), 0777);
+            if (auto err = windows::CreateJunction(link, dir)) return std::format("can't show {} to the job at {}: {}", dir, at, errText(err));
+            made_.push_back(link);
+        }
+        return std::nullopt;
+    }
+
+private:
+    std::vector<std::string> made_;
+};
+
 // The grants of one command, removed when it is destroyed.
 class Granted {
 public:
@@ -404,8 +429,8 @@ Result Run(const Spec& spec) {
         return res;
     }
     const auto env = win::Environment(spec, static_cast<int>(windows::GetActiveProcessorCount(windows::ALL_PROCESSOR_GROUPS_)));
-    auto prog = win::FindProgram(spec.argv[0], env, [](const std::string& p) {
-        auto [fi, err] = os::Stat(p);
+    auto prog = win::FindProgram(spec.argv[0], env, [&](const std::string& p) {
+        auto [fi, err] = os::Stat(win::OnMachine(spec, p));
         return !err && fi->Mode().IsRegular();
     });
     if (!prog) {
@@ -445,12 +470,20 @@ Result Run(const Spec& spec) {
         if (!d->empty()) (void)os::MkdirAll(*d, 0777);
     }
     if (!spec.tmp.empty()) (void)os::MkdirAll(win::ContainerTemp(spec.tmp, profile.name), 0777);
+    if (!spec.drive.empty()) (void)os::MkdirAll(spec.drive, 0777);
     Granted granted(profile.sid);
     for (const auto& g : std::get<0>(grants)) {
         if (auto e = granted.Grant(g)) {
             res.error = *e;
             return res;
         }
+    }
+    // Its drive's directories: they inherit the drive's grant, and are gone
+    // before it ends, so that no grant is looked for through them.
+    DriveLinks links;
+    if (auto e = links.Make(spec)) {
+        res.error = *e;
+        return res;
     }
 
     // Its job object: every process it starts is in it from its first
@@ -506,6 +539,13 @@ Result Run(const Spec& spec) {
     };
     start.program = absolute(*prog);
     start.command_line = spec.command_line;
+    if (win::IsCmd(*prog)) {
+        if (start.command_line.empty()) {
+            start.command_line = win::NameOfItself(spec.argv[0]);
+            for (std::size_t k = 1; k < spec.argv.size(); ++k) start.command_line += " " + gopp::syscall::EscapeArg(spec.argv[k]).str();
+        }
+        start.command_line = win::CmdLine(start.command_line, [](const std::string& p) { return !os::Stat(p).second; });
+    }
     start.cwd = absolute(spec.cwd);
     start.drive = absolute(spec.drive);
     start.sid = profile.sid->String().str();

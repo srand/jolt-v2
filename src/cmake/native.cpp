@@ -73,6 +73,14 @@ std::string header(const std::string& tool, int version = 2) { return std::forma
 }  // namespace
 
 bool IsImport(const std::string& kind) { return kind == "cmake.import" || kind == "meson.import" || kind == "ninja.import"; }
+std::string Seen(const std::string& path) {
+#if defined(_WIN32)
+    return "J:" + path;
+#else
+    return path;
+#endif
+}
+
 bool IsEdge(const std::string& kind) { return kind == "cmake.edge" || kind == "meson.edge" || kind == "ninja.edge"; }
 bool IsNative(const std::string& kind) {
     return IsEdge(kind) || kind == "ninja" || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install" ||
@@ -206,7 +214,7 @@ std::string EncodeEdges(const std::string& kind, const std::vector<ninja::Import
     return o.str();
 }
 
-std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded) {
+std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows) {
     auto srcIt = import.fields.find("srcdir");
     auto cfgIt = import.fields.find("configured");
     if (srcIt == import.fields.end() || cfgIt == import.fields.end() || cfgIt->second.items.empty()) {
@@ -272,13 +280,14 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
                 r.bad = true;
             }
         }
-        // Its command, run with /bin/sh -c in the build directory.
+        // Its command, run in the build directory as Ninja runs it.
         Value cmd = Value::String("");
         for (std::size_t m = r.count(); m > 0 && !r.bad; --m) {
             std::string kind = r.get();
             cmd.segments.push_back(Segment{kind == "p" ? Segment::Kind::placeholder : Segment::Kind::text, r.get()});
         }
-        j.run = {Value::String("/bin/sh"), Value::String("-c"), std::move(cmd)};
+        if (windows) j.run = {std::move(cmd)};
+        else j.run = {Value::String("/bin/sh"), Value::String("-c"), std::move(cmd)};
         // The links it makes after its command, as path and target in turn
         // (MESON-002 rule 17).
         std::vector<Value> made;

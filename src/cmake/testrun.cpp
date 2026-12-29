@@ -1,6 +1,7 @@
 #include "cmake/testrun.hpp"
 
 #include "cmake/native.hpp"
+#include "cmake/ninja.hpp"
 #include "cxx/fields.hpp"
 
 #include <gopp/encoding/json.hpp>
@@ -295,6 +296,32 @@ std::vector<std::string> namedPaths(const std::string& s) {
     return out;
 }
 
+// A string of a listing made on Windows, with the paths of the job's drive
+// at the fixed ones they stand for: J:\jolt\build\t.exe is
+// /jolt/build/t.exe, which the job sees at J:/jolt/build/t.exe.
+std::string offDrive(const std::string& s) {
+    std::string out;
+    for (std::size_t k = 0; k < s.size();) {
+        auto sep = [&](std::size_t at) { return at < s.size() && (s[at] == '/' || s[at] == '\\'); };
+        const bool starts = k == 0 || !std::isalnum(static_cast<unsigned char>(s[k - 1]));
+        if (!starts || (s[k] != 'J' && s[k] != 'j') || k + 1 >= s.size() || s[k + 1] != ':' || !sep(k + 2) || s.compare(k + 3, 4, "jolt") != 0 || !sep(k + 7)) {
+            out += s[k++];
+            continue;
+        }
+        for (k += 2; k < s.size() && std::string_view(" \t\"';,").find(s[k]) == std::string_view::npos; ++k) out += s[k] == '\\' ? '/' : s[k];
+    }
+    return out;
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+std::string forwardSlashes(std::string s) {
+    std::replace(s.begin(), s.end(), '\\', '/');
+    return s;
+}
+
 std::string relTo(const std::string& p, const std::string& dir) {
     if (p == dir) return "";
     return p.substr(dir.size() + 1);
@@ -363,7 +390,10 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     c.hosts = tool == "cmake" ? std::vector<std::string>{"cmake", "ctest"} : std::vector<std::string>{"meson", "ninja"};
     if (IsList(kind)) {
         // The listing, twice: one stands for the reports of the jobs it
-        // creates, the other is kept for the report job (rule 9).
+        // creates, the other is kept for the report job (rule 9). On
+        // Windows, which has no /bin/sh, one command line of cmd.exe, whose
+        // /S takes the first and the last quote away and nothing else.
+        const bool windows = ctx.exec_os == "windows";
         Value script = Value::String("");
         auto add = [&](const std::string& t) { script.segments.push_back(Segment{Segment::Kind::text, t}); };
         auto out = [&](const std::string& file) {
@@ -371,7 +401,55 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             script.segments.push_back(Segment{Segment::Kind::placeholder, "out"});
             add("/" + file + "\"");
         };
-        if (tool == "cmake") {
+        if (windows) {
+            auto host = [&](const std::string& name) {
+                add("\"");
+                script.segments.push_back(Segment{Segment::Kind::placeholder, name});
+                add("\"");
+            };
+            add("cmd.exe /D /S /C \"");
+            if (tool == "cmake") {
+                std::string filters;
+                for (auto [name, opt] : {std::pair{"regex", "-R"}, std::pair{"exclude_regex", "-E"}, std::pair{"labels", "-L"}, std::pair{"exclude_labels", "-LE"}}) {
+                    const std::string v = getString(f, name);
+                    if (v.empty()) continue;
+                    if (v.find_first_of("\"%\r\n") != std::string::npos) {
+                        return std::format("the task \"{}\": {} has a character that a command line of cmd.exe can't pass on (\", % or a line break)", ctx.task_name, name);
+                    }
+                    // A backslash before the closing quote would escape it.
+                    std::string tail;
+                    for (std::size_t k = v.size(); k > 0 && v[k - 1] == '\\'; --k) tail += '\\';
+                    filters += std::format(" {} \"{}{}\"", opt, v, tail);
+                }
+                for (const std::string& file : {ListingFile(kind), KeptListingFile(kind)}) {
+                    if (file == KeptListingFile(kind)) add(" && ");
+                    host("host.ctest");
+                    add(" --show-only=json-v1" + filters);
+                    out(file);
+                }
+            } else {
+                host("host.meson");
+                add(" introspect --tests");
+                out(ListingFile(kind));
+                add(" && ");
+                host("host.meson");
+                add(" introspect --tests");
+                out(KeptListingFile(kind));
+                add(" && ");
+                host("host.meson");
+                add(" introspect --targets");
+                out(MesonTargetsFile);
+                add(" && ");
+                host("host.meson");
+                add(" runpython -c \"import json, pickle; print(); print(json.dumps([bool(getattr(t, 'expected_fail', "
+                    "getattr(t, 'should_fail', False))) for t in pickle.load(open('meson-private/meson_test_setup.dat', 'rb'))]))\"");
+                add(" >> \"");
+                script.segments.push_back(Segment{Segment::Kind::placeholder, "out"});
+                add(std::string("/") + MesonTargetsFile + "\"");
+            }
+            add("\"");
+            c.run = {std::move(script)};
+        } else if (tool == "cmake") {
             add("\"$0\" --show-only=json-v1 \"$@\"");
             out(ListingFile(kind));
             add(" && \"$0\" --show-only=json-v1 \"$@\"");
@@ -400,6 +478,8 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             script.segments.push_back(Segment{Segment::Kind::placeholder, "out"});
             add(std::string("/") + MesonTargetsFile + "\"");
             c.run = {text("/bin/sh"), text("-c"), std::move(script), withPlaceholder("", "host.meson")};
+        }
+        if (tool == "meson") {
             // The suites it keeps, which its fingerprint covers (MESON-003
             // rule 10).
             std::vector<Value> lines;
@@ -449,6 +529,14 @@ std::variant<std::vector<native::CreatedJob>, std::string> CreatedJobs(const dsl
     auto parsed = tool == "cmake" ? readCtest(l.tests) : readMeson(l.tests, l.targets);
     if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: its listing can't be read: {}", list.id, *e);
     std::vector<Listed> tests = std::get<std::vector<Listed>>(std::move(parsed));
+    if (l.windows) {
+        for (auto& t : tests) {
+            for (auto* v : {&t.command, &t.step.env, &t.step.env_mod, &t.required_files, &t.depends_files}) {
+                for (auto& s : *v) s = offDrive(s);
+            }
+            t.step.cwd = offDrive(t.step.cwd);
+        }
+    }
     auto srcIt = list.fields.find("srcdir");
     auto cfgIt = list.fields.find("configured");
     if (srcIt == list.fields.end() || cfgIt == list.fields.end() || cfgIt->second.items.empty()) return std::format("{}: the list job has no srcdir or configured", list.id);
@@ -482,10 +570,14 @@ std::variant<std::vector<native::CreatedJob>, std::string> CreatedJobs(const dsl
 
     auto programOf = [&](const std::string& p) -> std::optional<std::string> {
         for (const auto& [path, placeholder] : l.programs) {
-            if (path == p) return placeholder;
+            if (path == p || (l.windows && lower(forwardSlashes(path)) == lower(forwardSlashes(p)))) return placeholder;
         }
         return std::nullopt;
     };
+    // An absolute path, and one of the shell, which any test may run.
+    auto isAbsolute = [&](const std::string& p) { return p.starts_with("/") || (l.windows && ninja::IsWindowsAbsolute(p)); };
+    auto isShell = [&](const std::string& p) { return p == "/bin/sh" || (l.windows && lower(forwardSlashes(p)).ends_with("/system32/cmd.exe")); };
+    const std::string shell = l.windows ? "cmd.exe" : "/bin/sh";
     // The value of a source path, relative to srcdir.
     auto sourceValue = [&](const std::string& rel) {
         if (!srcdir.producer.empty()) {
@@ -547,9 +639,9 @@ std::variant<std::vector<native::CreatedJob>, std::string> CreatedJobs(const dsl
             st.role = k < main ? "setup" : k == main ? "test" : "cleanup";
             if ((!r.has_command || r.command.empty()) && l.program) {
                 if (std::string program = l.program(r.name); !program.empty()) {
-                    spec.error = std::format("the test \"{}\" runs {}, a program that isn't in the build, isn't /bin/sh and isn't a host program the task "
+                    spec.error = std::format("the test \"{}\" runs {}, a program that isn't in the build, isn't {} and isn't a host program the task "
                                              "grants to rule.{}.test (use host.<name> in its use block)",
-                                             r.name, program, tool);
+                                             r.name, program, shell, tool);
                     continue;
                 }
             }
@@ -563,7 +655,7 @@ std::variant<std::vector<native::CreatedJob>, std::string> CreatedJobs(const dsl
             std::vector<Value> args;
             if (auto ph = programOf(program)) {
                 args.push_back(withPlaceholder("", *ph));
-            } else if (program == "/bin/sh" || program.starts_with(std::string(native::SourceDir) + "/") ||
+            } else if (isShell(program) || program.starts_with(std::string(native::SourceDir) + "/") ||
                        program.starts_with(std::string(native::DepsDir) + "/")) {
                 args.push_back(text(program));
             } else if (program.starts_with(std::string(native::BuildDir) + "/")) {
@@ -573,10 +665,10 @@ std::variant<std::vector<native::CreatedJob>, std::string> CreatedJobs(const dsl
                                              program, tool);
                 }
                 args.push_back(text(program));
-            } else if (program.starts_with("/")) {
-                spec.error = std::format("the test \"{}\" runs {}, a program that isn't in the build, isn't /bin/sh and isn't a host program the task grants "
+            } else if (isAbsolute(program)) {
+                spec.error = std::format("the test \"{}\" runs {}, a program that isn't in the build, isn't {} and isn't a host program the task grants "
                                          "to rule.{}.test (use host.<name> in its use block)",
-                                         r.name, program, tool);
+                                         r.name, program, shell, tool);
                 args.push_back(text(program));
             } else {
                 args.push_back(text(program));
@@ -746,9 +838,12 @@ std::optional<Spec> SpecOf(const dsl::DeclaredJob& job) {
     return std::nullopt;
 }
 
-std::vector<std::pair<std::string, std::string>> Environment(std::vector<std::pair<std::string, std::string>> env, const std::string& tool, const Step& s) {
+std::vector<std::pair<std::string, std::string>> Environment(std::vector<std::pair<std::string, std::string>> env, const std::string& tool, const Step& s,
+                                                             bool windows) {
+    auto same = [&](const std::string& a, const std::string& b) { return a == b || (windows && lower(a) == lower(b)); };
+    const char listSep = windows ? ';' : ':';
     auto find = [&](const std::string& k) {
-        return std::find_if(env.begin(), env.end(), [&](const auto& kv) { return kv.first == k; });
+        return std::find_if(env.begin(), env.end(), [&](const auto& kv) { return same(kv.first, k); });
     };
     auto set = [&](const std::string& k, const std::string& v) {
         if (auto it = find(k); it != env.end()) it->second = v;
@@ -779,7 +874,7 @@ std::vector<std::pair<std::string, std::string>> Environment(std::vector<std::pa
         const std::string now = has ? cur->second : std::string();
         auto joined = [&](const std::string& a, const std::string& b, char sep) { return a.empty() ? b : b.empty() ? a : a + sep + b; };
         if (op == "reset") {
-            auto it = std::find_if(afterEnvironment.begin(), afterEnvironment.end(), [&](const auto& kv) { return kv.first == k; });
+            auto it = std::find_if(afterEnvironment.begin(), afterEnvironment.end(), [&](const auto& kv) { return same(kv.first, k); });
             if (it != afterEnvironment.end()) set(k, it->second);
             else if (has) env.erase(cur);
         } else if (op == "set") {
@@ -791,9 +886,9 @@ std::vector<std::pair<std::string, std::string>> Environment(std::vector<std::pa
         } else if (op == "string_prepend") {
             set(k, v + now);
         } else if (op == "path_list_append") {
-            set(k, joined(now, v, ':'));
+            set(k, joined(now, v, listSep));
         } else if (op == "path_list_prepend") {
-            set(k, joined(v, now, ':'));
+            set(k, joined(v, now, listSep));
         } else if (op == "cmake_list_append") {
             set(k, joined(now, v, ';'));
         } else if (op == "cmake_list_prepend") {

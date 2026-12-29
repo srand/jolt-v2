@@ -105,6 +105,39 @@ TEST(CMAKE003, R4_AProgramOutsideTheBuildOrNotBuiltFailsItsJob) {
     EXPECT_TRUE(errorOf("db_init").empty());  // /bin/sh
 }
 
+// A listing made on Windows names the job's drive, with backslashes too.
+TEST(CMAKE003, R15_AListingMadeOnWindows) {
+    Listing l = listing(R"({"tests":[
+ {"name":"eval","command":["J:/jolt/build/test_eval","--data=J:\\jolt\\src\\a b.txt","C:\\tools\\CMAKE.exe"],"properties":[{"name":"WORKING_DIRECTORY","value":"J:/jolt/build/sub"},{"name":"ENVIRONMENT_MODIFICATION","value":["PATH=path_list_prepend:J:\\jolt\\build"]}]},
+ {"name":"shell","command":["C:\\Windows\\System32\\cmd.exe","/c","exit 0"],"properties":[]},
+ {"name":"lint","command":["C:/Python/python.exe","x.py"],"properties":[]}
+]})");
+    l.windows = true;
+    l.programs = {{"C:/tools/cmake.exe", "host.cmake"}};
+    const auto created = CreatedJobs(listJob(), l);
+    ASSERT_TRUE(std::holds_alternative<std::vector<jolt::cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
+    const auto& jobs = std::get<std::vector<jolt::cmake::native::CreatedJob>>(created);
+    const DeclaredJob* e = find(jobs, "eval");
+    ASSERT_TRUE(e);
+    ASSERT_EQ(e->run.size(), 3u);
+    EXPECT_EQ(e->run[0].Plain(), "/jolt/build/test_eval");
+    EXPECT_EQ(e->run[1].Plain(), "--data=/jolt/src/a b.txt");
+    ASSERT_EQ(e->run[2].segments.size(), 1u);
+    EXPECT_EQ(e->run[2].segments[0].text, "host.cmake");
+    auto spec = SpecOf(*e);
+    ASSERT_TRUE(spec);
+    EXPECT_EQ(spec->error, "");
+    ASSERT_EQ(spec->steps.size(), 1u);
+    EXPECT_EQ(spec->steps[0].cwd, "/jolt/build/sub");
+    EXPECT_EQ(Environment({{"Path", "C:/bin"}}, "cmake", spec->steps[0], true),
+              (std::vector<std::pair<std::string, std::string>>{{"Path", "/jolt/build;C:/bin"}}));
+    ASSERT_TRUE(find(jobs, "shell"));
+    EXPECT_EQ(SpecOf(*find(jobs, "shell"))->error, "");
+    ASSERT_TRUE(find(jobs, "lint"));
+    EXPECT_NE(SpecOf(*find(jobs, "lint"))->error.find("C:/Python/python.exe, a program that isn't in the build, isn't cmd.exe"), std::string::npos)
+        << SpecOf(*find(jobs, "lint"))->error;
+}
+
 TEST(CMAKE003, R2_ParamsAreChecked) {
     jolt::cxx::FieldValues f;
     f["srcdir"] = Value::Path("calc/src");

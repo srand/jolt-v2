@@ -25,6 +25,11 @@ inline constexpr const char* BuildDir = "/jolt/build";
 // jobs it creates read them: deps/<config>/<task>/<artifact>/<path> below
 // it (CXX-001), the same on every machine (CMAKE-002, MESON-002).
 inline constexpr const char* DepsDir = "/jolt/deps";
+// Where the jobs of rule.cmake and rule.meson see path, one of these or below
+// it, or another of their own directories (SANDBOX-001 rule 18): there, but on
+// Windows on their drive J:, which is each job's own (SANDBOX-002 rule 15).
+// What such a job writes, as its build.ninja, names it so.
+std::string Seen(const std::string& path);
 // The import job's artifact: the jobs it creates.
 inline constexpr const char* EdgesFile = "cmake.edges";
 
@@ -86,7 +91,8 @@ struct CreatedJob {
 // The cmake.edge or meson.edge jobs of an import job, from its encoded
 // result: their files are srcdir's, outputs of the configure job or of each
 // other, or files of the dependencies' artifacts in its prefix_path, and
-// their ids follow the import job's.
-std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded);
+// their ids follow the import job's. windows: they run on Windows, a command
+// line as it is and not by a shell (CMAKE-002).
+std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows = false);
 
 }  // namespace jolt::cmake::native

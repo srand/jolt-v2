@@ -451,6 +451,14 @@ std::string artifactDir(const ident::Digest& producer) {
 #endif
 }
 
+#if defined(_WIN32)
+// A path as Windows's own programs write it.
+std::string backslashes(std::string p) {
+    std::replace(p.begin(), p.end(), '/', '\\');
+    return p;
+}
+#endif
+
 // Where a system program is on this machine: /bin/sh is Windows's cmd.exe
 // there, which CMake, Meson and Ninja run a project's commands with.
 std::string systemProgramAt(const std::string& p) {
@@ -2731,6 +2739,7 @@ std::map<std::string, std::string> cmakeCache(const std::string& text) {
     std::map<std::string, std::string> out;
     std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
+        if (line.ends_with('\r')) line.pop_back();  // as CMake writes it on Windows
         if (line.empty() || line[0] == '#' || line.starts_with("//")) continue;
         auto colon = line.find(':');
         auto eq = line.find('=');
@@ -2914,7 +2923,7 @@ RunResult Executor::runImport(const RunRequest& req) {
         for (const auto& v : pp->second.items) {
             const std::string* st = req.staged.Find(StagedKey(v.producer, v.text));
             if (!st) continue;
-            std::string root = normal(slash(native::DepsDir, *st));
+            std::string root = normal(slash(native::Seen(native::DepsDir), *st));
             while (root.size() > 1 && root.ends_with("/")) root.pop_back();
             depRoots.push_back(root);
         }
@@ -2951,22 +2960,29 @@ RunResult Executor::runImport(const RunRequest& req) {
     for (const auto& f : std::get<cache::Artifact>(manifest).files) files.insert(f.path);
     if (auto e = cache_.Extract(configureHex, slash(stage, "tmp"))) return attempt.Failed(*e);
     std::string build = slash(slash(stage, "tmp"), configured.text);
+#if defined(_WIN32)
+    constexpr bool windows = true;
+#else
+    constexpr bool windows = false;
+#endif
+    const std::string seenBuild = native::Seen(native::BuildDir);
     auto graph = cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
         std::string p = filepath::IsAbs(rel) ? rel : slash(build, rel);
         // Files below the build directory, as the configure job wrote them.
         if (filepath::IsAbs(rel)) {
-            std::string r = normal(rel);
-            if (!r.starts_with(std::string(native::BuildDir) + "/")) return std::nullopt;
-            p = slash(build, r.substr(std::string(native::BuildDir).size() + 1));
+            std::string r = normal(filepath::FromOS(rel).str());
+            if (!r.starts_with(seenBuild + "/")) return std::nullopt;
+            p = slash(build, r.substr(seenBuild.size() + 1));
         }
         return util::ReadFile(p);
-    });
+    }, windows);
     if (auto* e = std::get_if<std::string>(&graph)) return attempt.Failed(*e);
     const auto& g = std::get<cmake::ninja::Graph>(graph);
 
     cmake::ninja::ImportOptions o;
-    o.source_dir = native::SourceDir;
-    o.build_dir = native::BuildDir;
+    o.source_dir = native::Seen(native::SourceDir);
+    o.build_dir = seenBuild;
+    o.windows = windows;
     if (auto t = job.fields.find("targets"); t != job.fields.end()) {
         for (const auto& v : t->second.items) o.targets.push_back(v.Plain());
     }
@@ -2989,14 +3005,32 @@ RunResult Executor::runImport(const RunRequest& req) {
                                           std::pair{"CMAKE_AR", "toolchain.ar"}, std::pair{"CMAKE_SYSROOT", "toolchain.sysroot"},
                                           std::pair{"CMAKE_COMMAND", "host.cmake"}, std::pair{"CMAKE_MAKE_PROGRAM", "host.ninja"}}) {
             auto it = entries.find(entry);
-            if (it != entries.end() && it->second.starts_with("/")) o.programs.emplace_back(it->second, placeholder);
+            if (it != entries.end() && filepath::IsAbs(it->second)) o.programs.emplace_back(it->second, placeholder);
         }
     }
     // And so do the host programs.
     for (const auto& hp : hostPaths) o.programs.push_back(hp);
+#if defined(_WIN32)
+    // Commands name them with backslashes too.
+    for (std::size_t k = 0, n = o.programs.size(); k < n; ++k) {
+        const auto [path, placeholder] = o.programs[k];
+        std::set<std::string> names = {filepath::FromOS(path).str(), backslashes(path)};
+        names.erase(path);
+        for (const auto& other : names) o.programs.emplace_back(other, placeholder);
+    }
+#endif
     // /bin/sh, and Jolt's pkg-config, which a command may run by the path
     // configure found it at, the same on every machine (PKGCONFIG-001).
     o.allowed = {"/bin/sh", slash(slash(pkgconfig::JobDir, "bin"), "pkg-config")};
+    if (windows) {
+        const std::string pc = native::Seen(slash(slash(pkgconfig::JobDir, "bin"), "pkg-config"));
+        // The toolchain's libraries, which Meson names by their paths, are
+        // below its own directory there, as MinGW's are.
+        auto tc = toolchain(*req.config, req.own_toolchain);
+        if (auto* e = std::get_if<std::string>(&tc)) return attempt.Failed(*e);
+        for (const auto& d : std::get<Toolchain>(tc).spec.library_dirs) o.allowed_dirs.push_back(filepath::Clean(filepath::FromOS(d)).str());
+        o.allowed = {systemProgramAt("/bin/sh"), slash(native::Seen(slash(JobDir, "launch")), "cmd.exe"), pc, pc + ".exe"};
+    }
     o.dependencies = depRoots;
     o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
     auto edges = cmake::ninja::Import(g, o);
@@ -3071,7 +3105,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
             const std::string p = normal(dirText.empty() ? rel : slash(dirText, rel));
             read.push_back(p);
             return util::ReadFile(slash(wsRoot, p));
-        });
+        }, req.config && req.config->exec_os == "windows");
         for (const auto& p : read) {
             auto id = ident::IdentifyFile(wsRoot, p, &index_);
             if (auto* f = std::get_if<ident::FileId>(&id)) inf.inputs.push_back(*f);
@@ -3142,7 +3176,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         parsed = cmake::ninja::Parse(name, [&](const std::string& rel) -> std::optional<std::string> {
             if (filepath::IsAbs(rel)) return std::nullopt;
             return util::ReadFile(slash(base, rel));
-        });
+        }, req.config && req.config->exec_os == "windows");
         source = [&](const std::string& rel) {
             auto at = ninja::SourceAt(dir, rel);
             return at && artifactFiles.contains(at->text);
@@ -3251,7 +3285,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
         return ninja::CreatedJobs(*req.job, *text, req.config && req.config->exec_os == "windows",
                                   [&](const std::string& p) { return stagedValue(req, p); });
     }
-    return cmake::native::CreatedJobs(*req.job, *text);
+    return cmake::native::CreatedJobs(*req.job, *text, req.config && req.config->exec_os == "windows");
 }
 
 // The cmake.test or meson.test jobs of a list job (CMAKE-003 rule 3,
@@ -3262,6 +3296,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::crea
     const dsl::DeclaredJob& job = *req.job;
     cmake::testrun::Listing l;
     l.tests = listing;
+    l.windows = req.config && req.config->exec_os == "windows";
     auto fieldOf = [&](const char* name) -> const dsl::Value* {
         auto it = job.fields.find(name);
         if (it == job.fields.end()) return nullptr;
@@ -3335,7 +3370,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::crea
                     auto e = q == std::string_view::npos ? q : line.find('"', q + 1);
                     if (e == std::string_view::npos) continue;
                     std::string program(line.substr(q + 1, e - q - 1));
-                    if (!program.starts_with("/")) {
+                    if (!filepath::IsAbs(program)) {
                         auto [found, err] = gopp::os::exec::LookPath(program);
                         program = err ? std::string() : std::string(found.view());
                     }
@@ -6698,7 +6733,18 @@ CompdbEntry compdbEdgeEntry(const RunRequest& req, const dsl::DeclaredJob& job, 
         }
         return paths.MapText(w);
     };
+#if defined(_WIN32)
+    // The command names the job's drive for the fixed paths (SANDBOX-001
+    // rule 18), and \ stands between a path's parts, where it is no escape
+    // but before a quote.
+    std::string slashed = cmd;
+    for (std::size_t k = 0; k < slashed.size(); ++k) {
+        if (slashed[k] == '\\' && !(k + 1 < slashed.size() && slashed[k + 1] == '"')) slashed[k] = '/';
+    }
+    auto lists = shellWords(ReplacePrefixPaths(std::move(slashed), native::Seen(JobDir), JobDir));
+#else
     auto lists = shellWords(cmd);
+#endif
     std::vector<std::string>* words = &lists.front();
     for (auto& l : lists) {
         if (!l.empty() && (l.front() == tc.cc || l.front() == tc.cxx)) {
@@ -6709,7 +6755,7 @@ CompdbEntry compdbEdgeEntry(const RunRequest& req, const dsl::DeclaredJob& job, 
     const std::string driver = words->empty() ? std::string() : words->front();
     // A path relative to the build directory, where the command runs, as
     // Meson gives its sources (../src/a.c), absolute (rule 5).
-    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? p : normal(slash(native::BuildDir, p)); };
+    auto absolute = [&](const std::string& p) { return p.starts_with("/") || filepath::IsAbs(p) ? p : normal(slash(native::BuildDir, p)); };
     // The options whose next word is a path, and those whose next word is
     // something else; the options that a path follows in the same word.
     static const std::set<std::string> pathNext = {"-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-o", "-MF",
@@ -9608,16 +9654,49 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // sees at fixed paths: those of fixed, whose real paths take the fixed
     // ones' place in its command, environment and files (AtRealPaths).
     std::vector<PlacedPath> placed;
+#if defined(_WIN32)
+    // The jobs of rule.cmake and rule.meson see their directories on their
+    // drive J: (SANDBOX-001 rule 18): their build directory is read by other
+    // jobs, which have it elsewhere on this machine, and programs that they
+    // run look at the root of the drive they are on, which is only here one
+    // that they may see.
+    const bool onDrive = (native && !ninjaJob) || job.kind == "cmake" || job.kind == "meson";
+    const std::string driveDir = cmake::native::Seen(JobDir);
+#endif
     auto inJob = [&](std::string s) {
 #if defined(__linux__)
         return atFixed ? ReplacePrefixPaths(std::move(s), stage, JobDir) : s;
 #else
+#if defined(_WIN32)
+        if (onDrive) {
+            s = ReplacePrefixPaths(std::move(s), stage, driveDir);
+            s = ReplacePrefixPaths(std::move(s), normal(root), slash(driveDir, "ws"));
+            std::vector<PlacedPath> at;
+            for (const char* d : {cmake::native::SourceDir, cmake::native::BuildDir, cmake::native::DepsDir, pkgconfig::JobDir}) {
+                at.push_back(PlacedPath{d, cmake::native::Seen(d)});
+            }
+            const std::size_t dirs = at.size();
+            for (const auto& m : fixed) {
+                const bool shown = std::any_of(at.begin(), at.begin() + static_cast<std::ptrdiff_t>(dirs), [&](const PlacedPath& d) { return m.at == d.at || m.at.starts_with(d.at + "/"); });
+                if (!shown) at.push_back(PlacedPath{m.at, m.path});
+            }
+            return AtRealPaths(s, at);
+        }
+#endif
         std::vector<PlacedPath> at = placed;
         for (const auto& m : fixed) at.push_back(PlacedPath{m.at, m.path});
         return AtRealPaths(s, at);
 #endif
     };
     auto fromJob = [&](const std::string& p) {
+#if defined(_WIN32)
+        if (onDrive && p.starts_with(driveDir + "/")) {
+            const std::string rest = p.substr(driveDir.size());
+            for (const char* d : {"/out", "/tmp", "/home", "/deps", "/tools", "/pkgconfig", "/launch"}) {
+                if (rest == d || rest.starts_with(std::string(d) + "/")) return stage + rest;
+            }
+        }
+#endif
         if (atFixed && (p == JobDir || p.starts_with(std::string(JobDir) + "/"))) {
             const std::string rest = p.substr(std::strlen(JobDir));
             for (const char* d : {"/out", "/tmp", "/home", "/deps", "/tools"}) {
@@ -10001,8 +10080,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             auto graph = cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
                 std::string r = normal(rel);
                 if (filepath::IsAbs(r)) {
-                    if (!r.starts_with(std::string(native::BuildDir) + "/")) return std::nullopt;
-                    r = r.substr(std::string(native::BuildDir).size() + 1);
+                    if (!r.starts_with(native::Seen(native::BuildDir) + "/")) return std::nullopt;
+                    r = r.substr(native::Seen(native::BuildDir).size() + 1);
                 }
                 return util::ReadFile(slash(build, r));
             });
@@ -10012,8 +10091,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     for (std::string o : e.outputs) {
                         o = normal(o);
                         if (filepath::IsAbs(o)) {
-                            if (!o.starts_with(std::string(native::BuildDir) + "/")) continue;
-                            o = o.substr(std::string(native::BuildDir).size() + 1);
+                            if (!o.starts_with(native::Seen(native::BuildDir) + "/")) continue;
+                            o = o.substr(native::Seen(native::BuildDir).size() + 1);
                         }
                         if (o.starts_with("../") || o == "..") continue;
                         const std::string at = slash(build, o);
@@ -11195,6 +11274,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& d : msvc->library_dirs) lib += (lib.empty() ? "" : ";") + d;
             launchEnv.emplace_back(LaunchLibVariable, lib);
         }
+        // cmd.exe, which the programs of a job start by COMSPEC.
+        if (std::find(systemPrograms.begin(), systemPrograms.end(), "/bin/sh") != systemPrograms.end() && !job.kind.starts_with("cxx.")) {
+            const std::string shell = systemProgramAt("/bin/sh");
+            if (!launcher("cmd", shell)) return res;
+            launchEnv.emplace_back("COMSPEC", launchers.at(shell));
+        }
     }
 #endif
     // The program itself, or the launcher that starts it.
@@ -12269,8 +12354,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (SANDBOX-001 rule 18).
     for (auto& a : spec.argv) a = inJob(a);
 #if defined(_WIN32)
-    // A Ninja edge's command, one line that is run as it is (NINJA-001 rule 7).
-    if (job.kind == "ninja.edge" && spec.argv.size() == 1) {
+    // An edge's command, one line that is run as it is (NINJA-001 rule 7).
+    if ((edge || testList) && spec.argv.size() == 1) {
         spec.command_line = spec.argv.front();
         spec.argv = {sandbox::win::ProgramOf(spec.command_line)};
     }
@@ -12287,13 +12372,54 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     spec.tmp_at = atFixed ? inJob(spec.tmp) : std::string();
     spec.home_at = atFixed ? inJob(spec.home) : std::string();
+#if defined(_WIN32)
+    if (onDrive) {
+        spec.drive = slash(stage, "drive");
+        for (const char* d : {"out", "tmp", "home", "deps", "tools", "pkgconfig", "launch"}) {
+            if (util::IsDirectory(slash(stage, d))) spec.drive_links.emplace_back(slash(driveDir, d), slash(stage, d));
+        }
+        spec.drive_links.emplace_back(slash(driveDir, "ws"), normal(root));
+        for (const auto& [at, path] : placed) spec.drive_links.emplace_back(cmake::native::Seen(at), path);
+        for (const auto& m : fixed) {
+            if (util::IsDirectory(m.path) && (m.at == cmake::native::SourceDir || m.at == cmake::native::BuildDir)) {
+                spec.drive_links.emplace_back(cmake::native::Seen(m.at), m.path);
+            }
+        }
+        // Python asks Windows for the final path of a file, which is its
+        // real one, not that on the drive: Meson would write it into the
+        // files other jobs read. Its path as it is given stands for it.
+        // And a directory that Python makes with the mode 0o700, as each of
+        // its temporary ones, has an ACL for the user alone, which shuts out
+        // the job that made it.
+        const std::string python = slash(spec.tmp, "jolt-python");
+        os::MkdirAll(python, 0777);
+        writeText(slash(python, "sitecustomize.py"),
+                  "import ntpath, os\n"
+                  "def realpath(path, *, strict=False):\n"
+                  "    path = ntpath.abspath(path)\n"
+                  "    if strict:\n"
+                  "        os.stat(path)\n"
+                  "    return path\n"
+                  "ntpath.realpath = realpath\n"
+                  "mkdir = os.mkdir\n"
+                  "def shared(path, mode=0o777, *, dir_fd=None):\n"
+                  "    mkdir(path, 0o777 if mode == 0o700 else mode)\n"
+                  "os.mkdir = shared\n");
+        auto at = std::find_if(spec.env.begin(), spec.env.end(), [](const auto& kv) { return kv.first == "PYTHONPATH"; });
+        if (at == spec.env.end()) spec.env.emplace_back("PYTHONPATH", inJob(python));
+        else at->second = inJob(python) + ";" + at->second;
+    }
+#endif
     // Reading what it can't of the workspace, the local cache or the
     // user's home is a violation (SANDBOX-001 rules 6 and 7).
     spec.watched = {root_, cache_.Dir()};
     spec.listed = {normal(root), stage};
     spec.resolves_paths = !job.kind.starts_with("cxx.");
 #if defined(_WIN32)
-    for (const auto& kv : launchEnv) spec.env.push_back(kv);
+    for (auto [name, value] : launchEnv) {
+        if (name == "COMSPEC") value = backslashes(inJob(value));
+        spec.env.emplace_back(name, value);
+    }
 #endif
     if (auto [home, herr] = os::UserHomeDir(); !herr && !home.empty()) spec.watched.push_back(home.str());
     // jolt compdb: the compile's entry, its files named where they are
@@ -12580,11 +12706,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const cmake::testrun::Step* testStep = testJob && k < testSpec->steps.size() ? &testSpec->steps[k] : nullptr;
         if (testStep) {
             if (testStep->role == "test" && setupFailed) continue;
+#if defined(_WIN32)
+            // Its own variables name the fixed paths too.
+            spec.env = cmake::testrun::Environment(baseEnv, testSpec->tool, *testStep, true);
+            for (auto& kv : spec.env) kv.second = inJob(kv.second);
+#else
             spec.env = cmake::testrun::Environment(baseEnv, testSpec->tool, *testStep);
+#endif
             spec.cwd = testStep->cwd.empty() ? baseCwd : testStep->cwd;
             // A working directory below the build directory is made there.
             const std::string bd = cmake::native::BuildDir;
             if (spec.cwd.starts_with(bd + "/")) os::MkdirAll(slash(slash(slash(stage, "out"), "build"), spec.cwd.substr(bd.size() + 1)), 0777);
+#if defined(_WIN32)
+            spec.cwd = inJob(spec.cwd);
+#endif
             stepOut.clear();
             stepStdout.clear();
         }
@@ -13099,8 +13234,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                    : cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
                                          if (!filepath::IsAbs(rel)) return util::ReadFile(slash(build, rel));
                                          std::string p = normal(rel);
-                                         if (!p.starts_with(std::string(native::BuildDir) + "/")) return std::nullopt;
-                                         return util::ReadFile(slash(build, p.substr(std::string(native::BuildDir).size() + 1)));
+                                         if (!p.starts_with(native::Seen(native::BuildDir) + "/")) return std::nullopt;
+                                         return util::ReadFile(slash(build, p.substr(native::Seen(native::BuildDir).size() + 1)));
                                      });
         // A graph that can't be parsed fails the import job (MESON-002).
         if (auto* g = std::get_if<cmake::ninja::Graph>(&graph)) {
@@ -13108,7 +13243,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 auto t = typeOf(slash(build, rel));
                 return t && !(*t & os::ModeSymlink);
             };
-            auto left = meson::SetupLinks(links, written, *g, native::BuildDir);
+            auto left = meson::SetupLinks(links, written, *g, native::Seen(native::BuildDir));
             for (const auto& [path, target] : left) (void)os::Remove(slash(build, path));
             if (!left.empty()) writeText(slash(build, meson::LinksFile), meson::EncodeLinks(left));
         }
@@ -13272,7 +13407,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // new include record (CMAKE-002, IDENT-002): files of the source
         // directory and of the configure job's artifact, by their keys.
         namespace native = cmake::native;
-        const std::string src = native::SourceDir, bld = ninjaJob ? ninjaBuild : std::string(native::BuildDir);
+        const std::string src = native::Seen(native::SourceDir), bld = ninjaJob ? ninjaBuild : native::Seen(native::BuildDir);
         cache::LocalCache::IncludeRecord record;
         // Its depfile's, or with deps = msvc, its output's (NINJA-001 rule 9).
         for (const auto& dep : msvcDepsEdge ? shownIncludes : DependencyFile(slash(slash(out, "build"), depfile))) {

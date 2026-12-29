@@ -12,6 +12,7 @@
 
 #include <cctype>
 
+#include <map>
 #include <set>
 #include <string>
 #include <variant>
@@ -303,4 +304,53 @@ TEST(SANDBOX001, WindowsFindsTheProgramOnTheJobsPathWithPathext) {
     EXPECT_EQ(win::FindProgram("D:\\cl", env, isFile), std::nullopt);
     // The machine's PATH isn't the job's.
     EXPECT_EQ(win::FindProgram("cmd", env, isFile), std::nullopt);
+}
+
+// What a job sees on its drive is this machine's, whose permissions count.
+TEST(WindowsPlan, SANDBOX002_ADriveShowsDirectoriesOfTheMachine) {
+    Spec s;
+    s.drive = "C:/cache/jobs/1/drive";
+    s.drive_links = {{"J:/jolt/build", "C:/cache/jobs/1/out/build"}, {"J:/jolt/src", "C:/ws/p"}, {"J:/jolt/tmp", "C:/cache/jobs/1/tmp"}};
+    s.mounts = {{"C:/cache/jobs/1/out/build", true, "J:/jolt/build"}, {"C:/ws/p/a.c", false, "J:/jolt/src/a.c"}};
+    s.tmp = "C:/cache/jobs/1/tmp";
+    s.tmp_at = "J:/jolt/tmp";
+    s.home = "C:/cache/jobs/1/home";
+    s.cwd = "J:\\jolt\\build\\sub";
+    EXPECT_EQ(win::OnMachine(s, "j:\\jolt\\src\\x.c"), "C:/ws/p\\x.c");
+    EXPECT_EQ(win::OnMachine(s, "J:/jolt/srcs/x.c"), "J:/jolt/srcs/x.c");
+    std::map<std::string, win::Access> got;
+    for (const auto& g : grantsOf(s)) got[g.path] = g.access;
+    EXPECT_EQ(got.at("C:/cache/jobs/1/out/build"), win::Access::write);
+    EXPECT_EQ(got.at("C:/ws/p/a.c"), win::Access::read);
+    EXPECT_EQ(got.at("C:/cache/jobs/1/drive"), win::Access::read);
+    for (const auto& [path, access] : got) EXPECT_FALSE(path.starts_with("J:")) << path;
+
+    s.mounts.push_back({"C:/ws/q", false, "J:/jolt/src"});
+    EXPECT_TRUE(std::holds_alternative<std::string>(win::Grants(s)));
+}
+
+// A program with a drive letter gets quotes, which cmd.exe needs to start it
+// in an AppContainer; what the command does stays the same (SANDBOX-001).
+TEST(WindowsPlan, SANDBOX001_ACommandOfCmdNamesItsProgramsInQuotes) {
+    auto file = [](const std::string& p) { return p == "C:\\Program Files\\x.exe"; };
+    auto line = [&](const std::string& l) { return win::CmdLine(l, file); };
+    EXPECT_EQ(line(R"(cmd.exe /C "cd . && C:\gcc\bin\gcc.exe a.o -o a.exe && cd .")"), R"(cmd.exe /S /C "cd . && "C:\gcc\bin\gcc.exe" a.o -o a.exe && cd .")");
+    EXPECT_EQ(line(R"(cmd /c C:/gcc/bin/ar.exe qc a.a "b c.o" 2>&1)"), R"(cmd /S /c ""C:\gcc\bin\ar.exe" qc a.a "b c.o" 2>&1")");
+    EXPECT_EQ(line(R"("C:\Windows\cmd.exe" /D /S /C "C:\a.exe|C:\b.exe & call C:\c.bat C:\d")"),
+              R"("C:\Windows\cmd.exe" /D /S /C ""C:\a.exe"|"C:\b.exe" & call "C:\c.bat" C:\d")");
+    // Quotes that are there, and those that cmd.exe takes away.
+    EXPECT_EQ(line(R"(cmd /C "C:\Program Files\x.exe" y)"), R"(cmd /S /C ""C:\Program Files\x.exe" y")");
+    EXPECT_EQ(line(R"(cmd /C ""C:\Program Files\x.exe" "y"")"), R"(cmd /S /C ""C:\Program Files\x.exe" "y"")");
+    EXPECT_EQ(line(R"(cmd /C "C:\a.exe y")"), R"(cmd /S /C ""C:\a.exe" y")");
+    // Words that are no program, and lines without a command.
+    EXPECT_EQ(line(R"(cmd /C "echo C:\a ^& C:\b "& C:\c")"), R"(cmd /S /C "echo C:\a ^& C:\b "& C:\c")");
+    EXPECT_EQ(line("cmd /D"), "cmd /D");
+    EXPECT_EQ(line("cmd"), "cmd");
+    // A '/' of its own path would start its options.
+    EXPECT_EQ(line("J:/jolt/launch/cmd.exe /C \"cd .\""), "J:\\jolt\\launch\\cmd.exe /S /C \"cd .\"");
+    // Once more changes nothing.
+    const std::string once = line(R"(cmd /C "cd . && C:\a.exe")");
+    EXPECT_EQ(line(once), once);
+    EXPECT_TRUE(win::IsCmd("C:/Windows/System32/CMD.EXE"));
+    EXPECT_FALSE(win::IsCmd("cmdx"));
 }

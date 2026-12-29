@@ -107,6 +107,14 @@ std::string ReadableOnceHint(const std::string& path) {
         p);
 }
 
+std::string OnMachine(const Spec& spec, const std::string& p) {
+    const std::pair<std::string, std::string>* best = nullptr;
+    for (const auto& l : spec.drive_links) {
+        if (within(p, l.first) && (!best || l.first.size() > best->first.size())) best = &l;
+    }
+    return best ? best->second + p.substr(best->first.size()) : p;
+}
+
 std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     std::vector<Grant> out;
     std::map<std::string, std::size_t> at;  // key(path) -> index in out
@@ -120,21 +128,23 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
         }
     };
     for (const auto& m : spec.mounts) {
-        if (!m.at.empty() && key(m.at) != key(m.path)) {
+        if (!m.at.empty() && key(OnMachine(spec, m.at)) != key(m.path)) {
             return std::format("{} can't be shown at {}: on Windows a job sees each path at its own (SANDBOX-001 rule 18)", m.path, m.at);
         }
         add(m.path, m.writable ? Access::write : Access::read);
     }
-    if (!spec.tmp_at.empty() && key(spec.tmp_at) != key(spec.tmp)) return std::format("{} can't be shown at {} on Windows", spec.tmp, spec.tmp_at);
-    if (!spec.home_at.empty() && key(spec.home_at) != key(spec.home)) return std::format("{} can't be shown at {} on Windows", spec.home, spec.home_at);
+    if (!spec.tmp_at.empty() && key(OnMachine(spec, spec.tmp_at)) != key(spec.tmp)) return std::format("{} can't be shown at {} on Windows", spec.tmp, spec.tmp_at);
+    if (!spec.home_at.empty() && key(OnMachine(spec, spec.home_at)) != key(spec.home)) return std::format("{} can't be shown at {} on Windows", spec.home, spec.home_at);
     add(spec.tmp, Access::write);
     add(spec.home, Access::write);
+    add(spec.drive, Access::read);
     // Its working directory, which it can enter but not list, unless a
     // directory granted above holds it (grants are inherited below a
     // directory). A file's grant covers no directory.
     if (!spec.cwd.empty()) {
-        const bool covered = std::any_of(out.begin(), out.end(), [&](const Grant& g) { return within(spec.cwd, g.path); });
-        if (!covered) add(spec.cwd, Access::enter);
+        const std::string cwd = OnMachine(spec, spec.cwd);
+        const bool covered = std::any_of(out.begin(), out.end(), [&](const Grant& g) { return within(cwd, g.path); });
+        if (!covered) add(cwd, Access::enter);
     }
     // The directories above all of these, up to the watched directory that
     // holds them. A grant isn't inherited upwards, and a program asks
@@ -192,6 +202,103 @@ std::variant<std::uint64_t, std::string> AffinityMask(const std::vector<int>& cp
         mask |= std::uint64_t(1) << c;
     }
     return mask;
+}
+
+bool IsCmd(std::string_view program) {
+    const std::string k = key(std::string(program));
+    const std::string base = k.substr(k.rfind('/') + 1);
+    return base == "cmd" || base == "cmd.exe";
+}
+
+namespace {
+
+// The programs of a command of cmd.exe, each where a command can start, in
+// quotes if it is a path with a drive letter without them.
+std::string quotedPrograms(const std::string& c) {
+    auto space = [](char ch) { return ch == ' ' || ch == '\t'; };
+    std::string out;
+    bool quoted = false, start = true;
+    for (std::size_t k = 0; k < c.size();) {
+        if (start && !quoted) {
+            if (space(c[k]) || c[k] == '@' || c[k] == '(') {
+                out += c[k++];
+                continue;
+            }
+            start = false;
+            if (key(c.substr(k, 4)) == "call" && k + 4 < c.size() && space(c[k + 4])) {
+                out += c.substr(k, 4);
+                k += 4;
+                start = true;
+                continue;
+            }
+            if (k + 2 < c.size() && std::isalpha(static_cast<unsigned char>(c[k])) && c[k + 1] == ':' && (c[k + 2] == '\\' || c[k + 2] == '/')) {
+                std::size_t end = c.find_first_of(" \t&|<>()\"^", k);
+                if (end == std::string::npos) end = c.size();
+                if (end == c.size() || (c[end] != '"' && c[end] != '^')) {
+                    std::string program = c.substr(k, end - k);
+                    std::replace(program.begin(), program.end(), '/', '\\');
+                    out += "\"" + program + "\"";
+                    k = end;
+                    continue;
+                }
+            }
+        }
+        const char ch = c[k];
+        out += ch;
+        ++k;
+        if (ch == '"') quoted = !quoted;
+        else if (!quoted && ch == '^' && k < c.size()) out += c[k++];
+        else if (!quoted && (ch == '|' || (ch == '&' && !(k >= 2 && (c[k - 2] == '>' || c[k - 2] == '<'))))) start = true;  // not 2>&1
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string CmdLine(const std::string& line, const std::function<bool(const std::string&)>& is_file) {
+    auto space = [](char ch) { return ch == ' ' || ch == '\t'; };
+    // Its name, then its options, up to /C or /K: the rest is the command.
+    std::size_t k = line.find_first_not_of(" \t");
+    if (k == std::string::npos) return line;
+    if (line[k] == '"') {
+        k = line.find('"', k + 1);
+        if (k == std::string::npos) return line;
+        ++k;
+    } else {
+        while (k < line.size() && !space(line[k])) ++k;
+    }
+    const std::size_t named = k;
+    bool strips = false;
+    while (true) {
+        while (k < line.size() && space(line[k])) ++k;
+        if (k + 1 >= line.size() || line[k] != '/') return line;
+        const char option = static_cast<char>(std::tolower(static_cast<unsigned char>(line[k + 1])));
+        if (option == 'c' || option == 'k') break;
+        if (option == 's') strips = true;
+        for (++k; k < line.size() && !space(line[k]) && line[k] != '/';) ++k;
+    }
+    // Its first '/' starts its options, its own path's too.
+    std::string before = line.substr(0, k);
+    std::replace(before.begin(), before.begin() + static_cast<std::ptrdiff_t>(named), '/', '\\');
+    const std::string option = line.substr(k, 2);
+    k = line.find_first_not_of(" \t", k + 2);
+    if (k == std::string::npos) return line;
+    std::string command = line.substr(k);
+    // Which quotes cmd.exe takes away ("cmd /?"): the first and the last,
+    // unless there are two alone, around the path of a program.
+    if (command.front() == '"') {
+        const std::size_t second = command.find('"', 1);
+        const bool two = second != std::string::npos && command.find('"', second + 1) == std::string::npos;
+        const std::string inside = second == std::string::npos ? std::string() : command.substr(1, second - 1);
+        const bool program = !strips && two && command.find_first_of("&<>()@^|") == std::string::npos && inside.find_first_of(" \t") != std::string::npos &&
+                             is_file(inside);
+        if (!program) {
+            const std::size_t last = command.rfind('"');
+            if (last > 0) command.erase(last, 1);
+            command.erase(0, 1);
+        }
+    }
+    return before + (strips ? "" : "/S ") + option + " \"" + quotedPrograms(command) + "\"";
 }
 
 std::string ProgramOf(std::string_view command_line) {

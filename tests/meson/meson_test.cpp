@@ -506,3 +506,14 @@ TEST(MESON002, S12_ASetupLinkIsMadeByTheJobOfTheEdgeThatOutputsWhatItNames) {
     ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(fromV1)) << std::get<std::string>(fromV1);
     EXPECT_EQ(std::get<std::vector<cmake::native::CreatedJob>>(fromV1).size(), 4u);
 }
+
+TEST(MESON002, ConfiguredProgramsOfAGraphMadeOnWindows) {
+    auto g = parse("rule REGENERATE_BUILD\n command = \"C:\\Program Files\\Python\\python.exe\" C$:\\tools\\meson.py --internal regenerate J$:\\jolt\\src .\n generator = 1\n"
+                   "build build.ninja: REGENERATE_BUILD\n");
+    auto p = meson::ConfiguredPrograms("[binaries]\nc = ['C:/mingw64/bin/gcc.exe']\n", g);
+    EXPECT_EQ(p, (std::vector<std::pair<std::string, std::string>>{{"C:/mingw64/bin/gcc.exe", "toolchain.cc"},
+                                                                   {"C:\\Program Files\\Python\\python.exe", meson::InterpreterPlaceholder},
+                                                                   {"C:\\tools\\meson.py", "host.meson"}}));
+    cxx::FieldValues f = pix();
+    EXPECT_NE(joined(meson::Settings(f, Value::String("/n.ini"), false, true)).find("-Dprefix=J:/install"), std::string::npos);
+}

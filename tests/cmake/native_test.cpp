@@ -557,3 +557,77 @@ TEST(CMAKE002, TheImportAndInstallJobs) {
     for (std::size_t k = 0; k < c.steps[0].second; ++k) a += (a.empty() ? "" : " ") + text(c.run[k]);
     EXPECT_EQ(a, "<host.cmake> -E env DESTDIR=<out> <host.cmake> --install /jolt/build");
 }
+
+// A graph that CMake wrote on Windows: its paths on the job's drive with
+// either slash, its commands those of a program and not of a shell.
+TEST(CMakeNative, CMAKE002_AGraphMadeOnWindows) {
+    const std::string text = R"(rule cc
+  command = C:\mingw64\bin\gcc.exe $FLAGS -MD -MF $DEP_FILE -o $out -c $in
+  depfile = $DEP_FILE
+  deps = gcc
+rule link
+  command = cmd.exe /C "cd . && C:\mingw64\bin\gcc.exe $in -o $out && cd ."
+build obj/a.c.obj: cc J$:/jolt/src/a.c
+  DEP_FILE = obj\a.c.obj.d
+  FLAGS = -IJ:/jolt/src/include -isystem J:/jolt/deps/w/zlib/include
+build obj/b$ c.obj: cc J$:/jolt/src/b$ c.c
+  DEP_FILE = obj\b.d
+build app.exe: link obj/a.c.obj obj/b$ c.obj
+build J$:/jolt/build/copy: phony app.exe
+build all: phony J$:\jolt\build\copy
+default all
+)";
+    auto g = ninja::Parse("build.ninja", [&](const std::string&) -> std::optional<std::string> { return text; }, true);
+    ASSERT_TRUE(std::holds_alternative<ninja::Graph>(g)) << std::get<std::string>(g);
+    ninja::ImportOptions o;
+    o.windows = true;
+    o.source_dir = "J:/jolt/src";
+    o.build_dir = "J:/jolt/build";
+    o.programs = {{"C:/mingw64/bin/gcc.exe", "toolchain.cc"}, {"C:\\mingw64\\bin\\gcc.exe", "toolchain.cc"}};
+    o.dependencies = {"J:/jolt/deps/w/zlib"};
+    auto r = ninja::Import(std::get<ninja::Graph>(g), o);
+    ASSERT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(r)) << std::get<std::string>(r);
+    const auto& e = std::get<std::vector<ninja::Imported>>(r);
+    ASSERT_EQ(e.size(), 3u);
+    using K = ninja::FileRef::Kind;
+    EXPECT_EQ(e[0].inputs, (std::vector<ninja::FileRef>{{K::source, "a.c", 0}, {K::dependency, "include", 0}}));
+    EXPECT_EQ(e[0].depfile, "obj/a.c.obj.d");
+    ASSERT_EQ(e[0].command.size(), 2u);
+    EXPECT_EQ(e[0].command[0].text, "toolchain.cc");
+    EXPECT_EQ(e[0].command[1].text, " -IJ:/jolt/src/include -isystem J:/jolt/deps/w/zlib/include -MD -MF obj\\a.c.obj.d -o obj/a.c.obj -c J:/jolt/src/a.c");
+    EXPECT_NE(e[1].command[1].text.find("-o \"obj/b c.obj\" -c \"J:/jolt/src/b c.c\""), std::string::npos) << e[1].command[1].text;
+    EXPECT_EQ(e[2].label, "app.exe");
+    ASSERT_EQ(e[2].command.size(), 3u);
+    EXPECT_EQ(e[2].command[0].text, "cmd.exe /C \"cd . && ");
+    EXPECT_EQ(e[2].command[2].text, " obj/a.c.obj \"obj/b c.obj\" -o app.exe && cd .\"");
+
+    // A program in quotes, as one below a directory with a space is.
+    const std::string quoted = R"(rule custom
+  command = cmd.exe /C "cd /D J:\jolt\build && "C:\Program Files\CMake\bin\cmake.exe" -E echo "x" > x.c"
+build x.c: custom || J$:/jolt/build/CMakeFiles
+  pool = console
+build y.c: custom
+  command = "C:\Program Files\Other\x.exe" y
+)";
+    auto q = ninja::Parse("build.ninja", [&](const std::string&) -> std::optional<std::string> { return quoted; }, true);
+    ASSERT_TRUE(std::holds_alternative<ninja::Graph>(q)) << std::get<std::string>(q);
+    auto p = o;
+    p.configured = [](const std::string&) { return true; };
+    p.programs = {{"C:/Program Files/CMake/bin/cmake.exe", "host.cmake"}, {"C:\\Program Files\\CMake\\bin\\cmake.exe", "host.cmake"}};
+    p.targets = {"x.c"};
+    r = ninja::Import(std::get<ninja::Graph>(q), p);
+    ASSERT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(r)) << std::get<std::string>(r);
+    const auto x = std::get<std::vector<ninja::Imported>>(r).at(0).command;
+    ASSERT_EQ(x.size(), 3u);
+    EXPECT_EQ(x[1].text, "host.cmake");
+    EXPECT_EQ(x[2].text, "\" -E echo \"x\" > x.c\"");
+    p.targets = {"y.c"};
+    r = ninja::Import(std::get<ninja::Graph>(q), p);
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("names \"C:\\Program Files\\Other\\x.exe\""), std::string::npos) << std::get<std::string>(r);
+
+    o.programs.clear();
+    r = ninja::Import(std::get<ninja::Graph>(g), o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("names \"C:\\mingw64\\bin\\gcc.exe\""), std::string::npos) << std::get<std::string>(r);
+}

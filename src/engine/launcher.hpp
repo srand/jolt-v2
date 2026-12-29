@@ -1,5 +1,10 @@
-// Jolt's launcher: this executable as link in a job on Windows, which
-// starts the toolchain's link.exe as the job needs it. Nothing elsewhere.
+// Jolt's launcher: this executable as link or cmd in a job on Windows, which
+// starts the toolchain's link.exe or Windows's cmd.exe as the job needs it.
+// Nothing elsewhere.
+//
+// cmd.exe starts no program that a command names by an absolute path without
+// quotes, as CMake writes them (sandbox::win::CmdLine): the launcher puts
+// them in quotes. COMSPEC names it in the job.
 //
 // rustc sets LIB for link.exe to what it finds of Visual Studio itself,
 // which isn't all in a sandbox: the launcher sets the toolchain's.

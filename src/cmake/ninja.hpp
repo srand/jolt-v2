@@ -42,7 +42,9 @@ using ReadFile = std::function<std::optional<std::string>(const std::string& pat
 
 // Parses file and the files it includes and subninjas. An error names the
 // file, the line and what was expected there.
-std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read);
+// windows: $in and $out are quoted as Ninja quotes them there, for the
+// command line of a program and not for a shell.
+std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read, bool windows = false);
 
 // Whether an edge only makes symbolic links to another edge's output: one of
 // CMake's cmake -E cmake_symlink_executable and cmake_symlink_library edges,

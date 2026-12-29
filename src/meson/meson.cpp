@@ -5,10 +5,12 @@
 #include "cxx/fields.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace jolt::meson {
 
@@ -104,6 +106,29 @@ std::vector<std::string> quotedStrings(const std::string& line) {
     return out;
 }
 
+// Whether p is an absolute path, on any platform.
+bool absolute(const std::string& p) { return p.starts_with("/") || cmake::ninja::IsWindowsAbsolute(p); }
+
+// The words of a command, without the double quotes that Meson puts around
+// one with a space on Windows.
+std::vector<std::string> commandWords(const std::string& command) {
+    std::vector<std::string> out;
+    bool quoted = false, any = false;
+    std::string word;
+    for (char c : command + " ") {
+        if (c == '"') {
+            quoted = !quoted;
+            any = true;
+        } else if (!quoted && std::isspace(static_cast<unsigned char>(c))) {
+            if (any || !word.empty()) out.push_back(std::exchange(word, {}));
+            any = false;
+        } else {
+            word += c;
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) { return kind == "meson" || kind == "meson.configure" || kind == "meson.import" || kind == "meson.install"; }
@@ -125,12 +150,12 @@ std::optional<std::string> CheckPlatform(const Context& ctx) {
                        ctx.task_name, ctx.config_name, ctx.target_os, ctx.target_arch, ctx.exec_os, ctx.exec_arch);
 }
 
-std::vector<Value> Settings(const FieldValues& f, const Value& native_file, bool prefix_maps) {
+std::vector<Value> Settings(const FieldValues& f, const Value& native_file, bool prefix_maps, bool windows) {
     // The rule's settings, by name, in order (MESON-001).
     std::vector<std::pair<std::string, Value>> settings;
     auto buildtype = f.find("buildtype");
     settings.emplace_back("buildtype", text("-Dbuildtype=" + (buildtype == f.end() ? std::string("release") : buildtype->second.Plain())));
-    settings.emplace_back("prefix", text("-Dprefix=/install"));
+    settings.emplace_back("prefix", text(std::string("-Dprefix=") + (windows ? "J:/install" : "/install")));
     settings.emplace_back("libdir", text("-Dlibdir=lib"));
     settings.emplace_back("default_library", text(std::string("-Ddefault_library=") + (getBool(f, "shared") ? "shared" : "static")));
     settings.emplace_back("wrap_mode", text("-Dwrap_mode=nodownload"));
@@ -187,18 +212,17 @@ std::vector<std::pair<std::string, std::string>> ConfiguredPrograms(const std::s
         if (placeholder.empty()) continue;
         auto values = quotedStrings(line);
         for (std::size_t k = 0; k < values.size(); ++k) {
-            if (k == 0 && values[k].starts_with("/")) out.emplace_back(values[k], placeholder);
+            if (k == 0 && absolute(values[k])) out.emplace_back(values[k], placeholder);
             if (values[k].starts_with("--sysroot=/")) out.emplace_back(values[k].substr(10), "toolchain.sysroot");
         }
     }
     // meson, or its interpreter and meson, before --internal.
     for (const auto& e : g.edges) {
         if (e.rule != "REGENERATE_BUILD") continue;
-        std::vector<std::string> words;
-        std::istringstream ws(e.command);
-        for (std::string w; ws >> w && w != "--internal";) words.push_back(w);
-        if (words.size() == 1 && words[0].starts_with("/")) out.emplace_back(words[0], "host.meson");
-        if (words.size() == 2 && words[0].starts_with("/") && words[1].starts_with("/")) {
+        std::vector<std::string> words = commandWords(e.command);
+        words.erase(std::find(words.begin(), words.end(), "--internal"), words.end());
+        if (words.size() == 1 && absolute(words[0])) out.emplace_back(words[0], "host.meson");
+        if (words.size() == 2 && absolute(words[0]) && absolute(words[1])) {
             out.emplace_back(words[0], InterpreterPlaceholder);
             out.emplace_back(words[1], "host.meson");
         }
@@ -234,7 +258,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         };
         // configure: the rule's settings, which options may replace.
         std::vector<Value> configure = {arg().placeholder("host.meson").v, text("setup"), text("--backend=ninja"), arg().path(f.at("srcdir")).v, build()};
-        for (auto& v : Settings(f, arg().placeholder("tmp").text(std::string("/") + NativeFile).v, /*prefix_maps=*/true)) configure.push_back(std::move(v));
+        for (auto& v : Settings(f, arg().placeholder("tmp").text(std::string("/") + NativeFile).v, /*prefix_maps=*/true, ctx.target_os == "windows")) configure.push_back(std::move(v));
         step("configure", std::move(configure));
         // build, on the job's CPUs (DSL-014).
         std::vector<Value> compile = {arg().placeholder("host.meson").v, text("compile"), text("-C"), build(), text("-j"), arg().placeholder("cpus").v};
@@ -261,7 +285,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // directories in every command of the graph, and the fixed paths
         // already make what is built the same on every machine.
         c.run = {arg().placeholder("host.meson").v, text("setup"), text("--backend=ninja"), text(native::SourceDir), text(native::BuildDir)};
-        for (auto& v : Settings(f, text(std::string(native::BuildDir) + "/" + NativeFile), /*prefix_maps=*/false)) c.run.push_back(std::move(v));
+        for (auto& v : Settings(f, text(std::string(native::BuildDir) + "/" + NativeFile), /*prefix_maps=*/false, ctx.target_os == "windows")) c.run.push_back(std::move(v));
         return c;
     }
     if (kind == "meson.import") {

@@ -55,6 +55,10 @@ struct Grant {
 // every path at its real one (SANDBOX-001 rule 18): an error naming it.
 std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec);
 
+// Where p, as the job names it, is on this machine: below the directory
+// that spec.drive_links shows it in, or p itself.
+std::string OnMachine(const Spec& spec, const std::string& p);
+
 // The path to let every AppContainer read, once, so that jobs can read path,
 // whose permissions the user can't change: the uppermost directory that
 // holds it, below its drive's root, which they can't read yet, or path
@@ -87,6 +91,17 @@ std::string NameOfItself(const std::string& argv0);
 
 // The program a command line starts, its first word, without its quotes.
 std::string ProgramOf(std::string_view command_line);
+
+// Whether a program's name or path is cmd.exe's.
+bool IsCmd(std::string_view program);
+
+// A command line of cmd.exe (its name, its options and a command) that does
+// the same in an AppContainer: cmd.exe looks at the root of the drive that a
+// command without quotes names, C:\ for C:\gcc\bin\gcc.exe a.c, which no
+// AppContainer may see, and doesn't start the program. In quotes, it does.
+// is_file tells what cmd.exe's rule for a quoted command needs. A command
+// line without /C or /K stays as it is.
+std::string CmdLine(const std::string& command_line, const std::function<bool(const std::string&)>& is_file);
 
 // Where the command's program is: argv0 itself if it has a directory,
 // else the first directory of the environment's PATH (';'-separated)

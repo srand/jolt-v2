@@ -40,8 +40,10 @@ std::optional<std::string> CheckPlatform(const cxx::Context& ctx);
 // The settings configure passes, in order, after options replaced those
 // they name, then the other entries of options as -D<entry>. With
 // prefix_maps, c_args and cpp_args hold the prefix maps of CXX-001.
-// native_file is where configure finds NativeFile.
-std::vector<dsl::Value> Settings(const cxx::FieldValues& fields, const dsl::Value& native_file, bool prefix_maps);
+// native_file is where configure finds NativeFile. windows: the prefix is on a
+// drive, as a path must be there to be absolute (Python since 3.13); what is
+// installed is below ${out}/install all the same.
+std::vector<dsl::Value> Settings(const cxx::FieldValues& fields, const dsl::Value& native_file, bool prefix_maps, bool windows = false);
 
 // The lines of NativeFile.
 std::vector<dsl::Value> NativeFileLines(const cxx::Context& ctx);

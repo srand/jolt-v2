@@ -3087,11 +3087,6 @@ private:
                     }
                 }
             }
-            // On Windows a job can't be shown its source and build
-            // directories at fixed paths, which the default mode's jobs
-            // share (SANDBOX-001 rule 18): there the project is always one
-            // job (CMAKE-002 rule 1, MESON-002 rule 1).
-            if ((isBuiltin(*def, "cmake") || isBuiltin(*def, "meson")) && config_ && config_->exec_os == "windows") scope.Set("opaque", Value::Bool(true));
             ruleBody(def->stmt->body->stmts, scope, run);
             if (isBuiltin(*def, "cmake") || isBuiltin(*def, "meson")) {
                 NativeUse n{run.jobs, false, u.file, u.stmt->pos};
@@ -3219,12 +3214,6 @@ private:
                  std::format("the task \"{}\" uses rule.{}, which runs the tests of the build of an earlier use rule.{} line of the task, but no use "
                              "rule.{} line comes before it",
                              t_.name, def.name, tool, tool));
-        }
-        if (it->second.opaque && config_ && config_->exec_os == "windows") {
-            fail(u.file, u.stmt->pos,
-                 std::format("the task \"{}\" uses rule.{}, which doesn't run on Windows: there rule.{} builds the project in one job, whose build "
-                             "directory no test job can use",
-                             t_.name, def.name, tool));
         }
         if (it->second.opaque) {
             fail(u.file, u.stmt->pos,
