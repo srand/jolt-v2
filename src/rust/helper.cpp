@@ -190,7 +190,7 @@ private:
         // for cargo's doc tests, rather than one found on PATH (RUST-001
         // rules 1 and 3, RUST-002).
         if (!o_.rustc.empty()) {
-            const std::string rustdoc = filepath::Join(filepath::Dir(o_.rustc), "rustdoc").str();
+            const std::string rustdoc = filepath::Join(filepath::Dir(o_.rustc), util::ProgramFile("rustdoc")).str();
             if (auto [st, err] = gos::Stat(rustdoc); !err && st->Mode().IsRegular()) e.emplace_back("RUSTDOC", rustdoc);
         }
         // cargo's linker for a triple: CARGO_TARGET_<TRIPLE>_LINKER.

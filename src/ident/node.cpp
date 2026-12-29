@@ -123,7 +123,11 @@ std::variant<std::string, std::string> NpmPackageDir(const std::string& npm_exe,
             if (isNpm(dir)) return R(std::in_place_index<0>, dir);
         }
     }
+#if defined(_WIN32)
+    const std::string lib = filepath::Join(prefix, "node_modules", "npm").str();
+#else
     const std::string lib = filepath::Join(prefix, "lib", "node_modules", "npm").str();
+#endif
     if (isNpm(lib)) {
         auto [real, err] = CanonicalPath(lib);
         return R(std::in_place_index<0>, err ? lib : real);
@@ -139,7 +143,12 @@ std::variant<NodeToolchain, std::string> DiscoverNode(const std::string& node_ex
     auto [real, err] = CanonicalPath(node_exe);
     if (err) return std::format("{} can't be resolved: {}", node_exe, util::ErrnoText(err));
     t.node = real;
+#if defined(_WIN32)
+    // node.exe is in the prefix itself there, and so is npm's node_modules.
+    t.prefix = filepath::Dir(t.node).str();
+#else
     t.prefix = filepath::Dir(filepath::Dir(t.node).str()).str();
+#endif
     auto npm = NpmPackageDir(npm_exe, t.prefix);
     if (auto* e = std::get_if<1>(&npm)) return *e;
     t.npm = std::get<0>(npm);

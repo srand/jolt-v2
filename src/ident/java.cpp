@@ -6,6 +6,7 @@
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 #include "util/errors.hpp"
+#include "util/process.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -115,7 +116,7 @@ std::variant<JavaToolchain, std::string> DiscoverJava(const std::string& exe, Wo
     // rule 1).
     t.home = filepath::Dir(filepath::Dir(t.javac).str()).str();
     for (const char* p : {"java", "jar"}) {
-        if (os::Stat(filepath::Join(t.home, "bin", p).str()).second) return std::format("the JDK {} has no bin/{} beside its javac", t.home, p);
+        if (os::Stat(filepath::Join(t.home, "bin", util::ProgramFile(p)).str()).second) return std::format("the JDK {} has no bin/{} beside its javac", t.home, p);
     }
     auto q = cachedQueryJavac(t.javac, env, cache_dir, probe, discovered);
     if (q.index() == 1) return std::get<1>(q);
@@ -134,7 +135,7 @@ std::variant<JavaToolchain, std::string> DiscoverJava(const std::string& exe, Wo
     // The shared libraries outside the home that its programs and the JVM
     // load: jobs read them, and they count in its identity, as a perl's
     // libraries do (PERL-001 rule 2).
-    std::vector<std::string> objects = {filepath::Join(t.home, "bin", "java").str(), t.javac,
+    std::vector<std::string> objects = {filepath::Join(t.home, "bin", util::ProgramFile("java")).str(), t.javac,
                                         filepath::Join(t.home, "lib", "server", "libjvm.so").str()};
     if (auto [entries, derr] = os::ReadDir(filepath::Join(t.home, "lib").str()); !derr) {
         for (const auto& e : entries) {

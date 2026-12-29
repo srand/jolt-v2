@@ -6,6 +6,7 @@
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 #include "util/errors.hpp"
+#include "util/process.hpp"
 #include "util/files.hpp"
 
 #include <gopp/os.hpp>
@@ -227,8 +228,14 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
 namespace {
 
 bool rustupBase(const std::string& real) {
+#if defined(_WIN32)
+    // Its proxies are files of their own there, copies of or hard links to
+    // the rustup.exe beside them.
+    return util::IsRegularFile(filepath::Join(filepath::Dir(real), "rustup.exe").str());
+#else
     const std::string base = filepath::Base(real).str();
     return base == "rustup" || base == "rustup-init";
+#endif
 }
 
 }  // namespace
@@ -283,7 +290,7 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     for (auto [name, found, to] : {std::tuple{"rustc", &rustc_exe, &t.rustc}, std::tuple{"cargo", &cargo_exe, &t.cargo}}) {
         auto [real, err] = CanonicalPath(*found);
         if (err) return std::format("{} can't be resolved: {}", *found, util::ErrnoText(err));
-        const std::string own = filepath::Join(t.sysroot, "bin", name).str();
+        const std::string own = filepath::Join(t.sysroot, "bin", util::ProgramFile(name)).str();
         if (rustupBase(real) && util::IsRegularFile(own)) {
             auto [r, rerr] = CanonicalPath(own);
             if (rerr) return std::format("{} can't be resolved: {}", own, util::ErrnoText(rerr));
@@ -293,7 +300,7 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     }
     // The rustdoc beside rustc, which cargo's doc tests run (RUST-001
     // rules 1 and 3).
-    if (const std::string doc = filepath::Join(filepath::Dir(t.rustc), "rustdoc").str(); util::IsRegularFile(doc)) t.rustdoc = doc;
+    if (const std::string doc = filepath::Join(filepath::Dir(t.rustc), util::ProgramFile("rustdoc")).str(); util::IsRegularFile(doc)) t.rustdoc = doc;
     if (InNixStore(t.rustc)) {
         std::set<std::string> paths;
         std::vector<std::string> exes = {t.rustc, t.cargo};

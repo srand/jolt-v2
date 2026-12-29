@@ -66,7 +66,16 @@ int fail(const std::string& message) {
     return 1;
 }
 
-// Copies a file, a symbolic link as it is, or a directory's tree.
+// What separates the directories of PATH.
+#if defined(_WIN32)
+constexpr const char* pathSeparator = ";";
+#else
+constexpr const char* pathSeparator = ":";
+#endif
+
+// Copies a file, a symbolic link as it is, or a directory's tree. On
+// Windows, where making a link takes a privilege that a job doesn't have,
+// what a link leads to is copied in its place.
 std::optional<std::string> copy(const std::string& from, const std::string& to) {
     auto [info, err] = gos::Lstat(from);
     if (err) return std::format("can't read {}", from);
@@ -75,8 +84,12 @@ std::optional<std::string> copy(const std::string& from, const std::string& to) 
         auto [target, lerr] = gos::Readlink(from);
         if (lerr) return std::format("can't read the link {}", from);
         (void)gos::Remove(to);
+#if defined(_WIN32)
+        return copy(filepath::IsAbs(target) ? target.str() : filepath::Join(filepath::Dir(from), target).str(), to);
+#else
         if (gos::Symlink(target.str(), to)) return std::format("can't make the link {}", to);
         return std::nullopt;
+#endif
     }
     if (info->IsDir()) {
         if (gos::MkdirAll(to, 0777)) return std::format("can't make {}", to);
@@ -106,10 +119,23 @@ std::optional<std::string> copyFiles(const Options& o, const std::string& dir) {
     return std::nullopt;
 }
 
+// An entry of a node_modules directory at dst that leads to the staged one
+// at src: a link, or on Windows, where a job can't make one, a copy.
+std::optional<std::string> leadTo(const std::string& src, const std::string& dst) {
+    (void)gos::RemoveAll(dst);
+#if defined(_WIN32)
+    return copy(src, dst);
+#else
+    if (gos::Symlink(src, dst)) return std::format("can't make the link {}", dst);
+    return std::nullopt;
+#endif
+}
+
 // node_modules/.bin at to for the staged one at from. A package's
 // executable starts with #!/usr/bin/env node, and a job's sandbox has no
 // /usr/bin/env: such an entry becomes a script that runs the toolchain's
-// node on its file; any other is linked as it is.
+// node on its file; any other is linked as it is. On Windows npm wrote a
+// .cmd file for each, which runs node on the file by its path from there.
 std::optional<std::string> linkBins(const std::string& from, const std::string& to, const std::string& node) {
     if (gos::MkdirAll(to, 0777)) return std::format("can't make {}", to);
     auto [entries, err] = gos::ReadDir(from);
@@ -129,8 +155,7 @@ std::optional<std::string> linkBins(const std::string& from, const std::string& 
             if (gos::WriteFile(dst, script, 0777)) return std::format("can't write {}", dst);
             continue;
         }
-        (void)gos::RemoveAll(dst);
-        if (gos::Symlink(src, dst)) return std::format("can't make the link {}", dst);
+        if (auto x = leadTo(src, dst)) return x;
     }
     return std::nullopt;
 }
@@ -154,8 +179,7 @@ std::optional<std::string> linkModules(const std::string& from, const std::strin
         } else if (!scope && info->IsDir() && n.starts_with("@")) {
             if (auto x = linkModules(src, dst, node, true)) return x;
         } else {
-            (void)gos::RemoveAll(dst);
-            if (gos::Symlink(src, dst)) return std::format("can't make the link {}", dst);
+            if (auto x = leadTo(src, dst)) return x;
         }
     }
     return std::nullopt;
@@ -165,7 +189,7 @@ std::optional<std::string> linkModules(const std::string& from, const std::strin
 // and logs in tmp, no update check (NODE-001 rule 7).
 std::vector<std::pair<std::string, std::string>> npmEnvironment(const Options& o) {
     std::string path = filepath::Dir(o.value("node")).str();
-    if (auto p = gos::Getenv("PATH").str(); !p.empty()) path += ":" + p;
+    if (auto p = gos::Getenv("PATH").str(); !p.empty()) path += pathSeparator + p;
     const std::string tmp = o.value("tmp");
     return {{"PATH", path},
             {"npm_config_cache", filepath::Join(tmp, "npm-cache").str()},

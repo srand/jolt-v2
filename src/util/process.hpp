@@ -24,6 +24,15 @@ inline bool StartedAs(const char* argv0, std::string_view name) {
     return base == name;
 }
 
+// The file name of the program name on this machine: name.exe on Windows.
+inline std::string ProgramFile(std::string_view name) {
+#if defined(_WIN32)
+    return std::string(name) + ".exe";
+#else
+    return std::string(name);
+#endif
+}
+
 // The exit code a shell gives for a wait status: the program's own, 128 and
 // the signal's number for one a signal ended, and 127 (status is -1) for one
 // that couldn't be started.

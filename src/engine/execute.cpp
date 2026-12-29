@@ -26,6 +26,7 @@
 #include "rust/primitives.hpp"
 #include "util/errors.hpp"
 #include "util/files.hpp"
+#include "util/process.hpp"
 #include "util/text.hpp"
 #include "zig/primitives.hpp"
 #include "dotnet/nuget.hpp"
@@ -2131,8 +2132,8 @@ static CoverageTools findCoverageTools(const ident::ToolchainSpec& spec, const s
 std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* fs, const std::string& name, std::string& profdata,
                               std::string& llvm_cov) {
     const std::string bin = slash(slash(slash(slash(t.sysroot, "lib"), "rustlib"), t.host), "bin");
-    profdata = slash(bin, "llvm-profdata");
-    llvm_cov = slash(bin, "llvm-cov");
+    profdata = slash(bin, util::ProgramFile("llvm-profdata"));
+    llvm_cov = slash(bin, util::ProgramFile("llvm-cov"));
     auto have = [&](const std::string& p) { return util::IsRegularFile(fs ? inside(*fs, p) : p); };
     const bool p = have(profdata), c = have(llvm_cov);
     if (p && c) return {};
@@ -10913,7 +10914,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             javaHome = staged(job.fields.at(java::TaskHomeField));
             // Its bin directory must hold javac, java and jar (rule 3).
             for (const char* prog : {"javac", "java", "jar"}) {
-                if (!util::IsRegularFile(slash(slash(javaHome, "bin"), prog))) {
+                if (!util::IsRegularFile(slash(slash(javaHome, "bin"), util::ProgramFile(prog)))) {
                     const dsl::Toolchain* named = req.config->JavaToolchain();
                     res.error = std::format("{}: the task \"{}\" provides the JDK of the java toolchain \"{}\", but its home {} has no bin/{}", req.name,
                                             named ? named->task : std::string(), named ? named->name : std::string("java"),
@@ -10921,13 +10922,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     return res;
                 }
             }
-            for (const char* prog : {"javac", "java", "jar"}) exes.push_back(slash(slash(javaHome, "bin"), prog));
+            for (const char* prog : {"javac", "java", "jar"}) exes.push_back(slash(slash(javaHome, "bin"), util::ProgramFile(prog)));
         } else if (jdk) {
             javaHome = jdk->home;
             for (const auto& d : jdk->dirs) mounts.insert(d);
             for (const auto& p : jdk->store_paths) mounts.insert(p);
             mounts.insert(jdk->home);
-            for (const char* prog : {"javac", "java", "jar"}) exes.push_back(slash(slash(jdk->home, "bin"), prog));
+            for (const char* prog : {"javac", "java", "jar"}) exes.push_back(slash(slash(jdk->home, "bin"), util::ProgramFile(prog)));
         }
         if (auto it = job.fields.find(java::ArtifactsField); it != job.fields.end() && !it->second.producer.empty()) javaJars = staged(it->second);
         // A program's launcher is a shell script (JAVA-003 rule 5).
@@ -10973,7 +10974,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& p : nt->store_paths) mounts.insert(p);
             exes.push_back(nt->node);
         }
+#if defined(_WIN32)
+        nodePrefix = parentPath(nodeExe);  // node.exe is in the prefix itself
+#else
         nodePrefix = parentPath(parentPath(nodeExe));
+#endif
         if (!showHelper(node::HelperPath, "which runs npm in the job")) return res;
     }
     // A link that splits its program's debug information: Jolt's helper
