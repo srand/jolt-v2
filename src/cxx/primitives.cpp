@@ -993,8 +993,10 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));  // CXX-004
     if (shared) {
         c.run.push_back(text("-shared"));
-        // A DLL has no soname; the linker writes its import library.
+        // A DLL has no soname; the linker writes its import library. On
+        // macOS the name is an install name (CXX-002 rule 10).
         if (windows) c.run.push_back(withPlaceholder("-Wl,--out-implib,", "out", "/" + implib));
+        else if (ctx.target_os == "macos") c.run.push_back(text("-Wl,-install_name,@rpath/" + out));
         else c.run.push_back(text("-Wl,-soname," + out));
     }
     // An executable finds the shared libraries it needs in the lib

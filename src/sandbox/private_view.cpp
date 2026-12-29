@@ -14,7 +14,7 @@
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 #if defined(__APPLE__)
-#include <gopp/x/sys/unix.hpp>
+#include <gopp/sys/unix.hpp>
 #endif
 
 #include <algorithm>

@@ -345,6 +345,14 @@ std::optional<std::string> resolveProgram(const std::string& prog, const EnvOver
 
 namespace {
 
+// The option with which the linker names each file it reads. Apple's ld
+// has GNU ld's short one only.
+#if defined(__APPLE__)
+constexpr const char* LinkTrace = "-Wl,-t";
+#else
+constexpr const char* LinkTrace = "-Wl,--trace";
+#endif
+
 // The files a compile and link of a small program use, as the driver's and
 // collect2's -v output and the linker's --trace name them: the programs it
 // runs (the first word of each command line they print), and the runtime
@@ -391,12 +399,12 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
     for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
         // Each its own output, as they run at once.
         std::string out = std::string(src) == "t.c" ? "c" : "cpp";
-        links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", src, "-o", "t-" + out});
-        links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", "-shared", "-fPIC", src, "-o", "t-" + out + ".so"});
-        links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", "-static", src, "-o", "t-" + out + "-static"});
+        links.push_back({driver, "-v", "-Wl,-v", LinkTrace, src, "-o", "t-" + out});
+        links.push_back({driver, "-v", "-Wl,-v", LinkTrace, "-shared", "-fPIC", src, "-o", "t-" + out + ".so"});
+        links.push_back({driver, "-v", "-Wl,-v", LinkTrace, "-static", src, "-o", "t-" + out + "-static"});
     }
     const std::size_t libcxxLink = links.size();
-    if (libcxx) links.push_back({cxx, "-v", "-Wl,-v", "-Wl,--trace", "-stdlib=libc++", "tlibcxx.cpp", "-o", "t-libcxx"});
+    if (libcxx) links.push_back({cxx, "-v", "-Wl,-v", LinkTrace, "-stdlib=libc++", "tlibcxx.cpp", "-o", "t-libcxx"});
     // The links run at once; their output is read in this order, so the
     // result doesn't depend on which finishes first.
     std::vector<std::optional<std::string>> texts(links.size());
