@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -140,6 +141,13 @@ TEST(DarwinPlan, SANDBOX004_OnlyWithNetworkIsMoreThanTheLoopbackReachable) {
     EXPECT_FALSE(has(without, "(allow network* (local"));
     s.network = true;
     EXPECT_TRUE(has(mac::Profile(s, a, ""), "(allow network*)"));
+    // And with it name resolution's and TLS' files, and the links to them.
+    auto m = machine();
+    m.links["/etc"] = "private/etc";
+    m.dirs.insert("/private/etc/ssl");
+    a = accessOf(s, m);
+    EXPECT_TRUE(a.Reads("/private/etc/ssl/cert.pem"));
+    EXPECT_NE(std::find(a.passed.begin(), a.passed.end(), "/etc"), a.passed.end());
 }
 
 TEST(DarwinPlan, SANDBOX001_ADenialIsReadFromItsLogMessage) {

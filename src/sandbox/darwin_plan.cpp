@@ -89,6 +89,11 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
     }
     allow(spec.tmp, true);
     allow(spec.home, true);
+    // Name resolution's and TLS' files, for a job with the network
+    // (SANDBOX-004 rule 3).
+    if (spec.network) {
+        for (const char* f : {"/etc/resolv.conf", "/etc/hosts", "/etc/ssl"}) allow(f, false);
+    }
     // Its working directory can be entered, whatever is in it.
     if (!spec.cwd.empty()) {
         std::vector<std::string> steps;
@@ -142,10 +147,7 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
         "(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/var/select/sh\"))\n"
         "(allow file-read-metadata (literal \"/dev\") (literal \"/private\") (literal \"/private/etc\") (literal \"/private/var\") (literal \"/private/tmp\"))\n";
     if (spec.network) {
-        std::vector<std::string> files;
-        for (const auto& f : NetworkFiles()) files.push_back(f);
         out += "(allow network*)\n(system-network)\n";
-        rule(out, "file-read*", "subpath", files);
     } else {
         // Outbound only to the loopback: a filter on the local address, too,
         // would let any connection through.

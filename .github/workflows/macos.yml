@@ -106,6 +106,25 @@ jobs:
           otool -L build/cmake/jolt
           build/cmake/jolt --help
 
+      - name: Temporary, what a start costs
+        run: |
+          t() { python3 - "$@" <<'P'
+          import subprocess, sys, time
+          v = []
+          for _ in range(6):
+              s = time.time(); subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); v.append(round((time.time() - s) * 1000))
+          print(v, "ms", " ".join(sys.argv[1:])[-90:])
+          P
+          }
+          ls -l build/cmake/jolt build/cmake/jolt.tests
+          strip -S -o "$RUNNER_TEMP/tests.stripped" build/cmake/jolt.tests; ls -l "$RUNNER_TEMP/tests.stripped"
+          for p in build/cmake/jolt build/cmake/jolt.tests "$RUNNER_TEMP/tests.stripped"; do t $p __jolt-sandbox-marker x; done
+          t build/cmake/jolt --help
+          t /usr/bin/true
+          t /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+          DYLD_PRINT_STATISTICS=1 build/cmake/jolt.tests __jolt-sandbox-marker x 2>&1 | head -20
+          build/cmake/jolt.tests --gtest_filter='SandboxTest.ExitCode*:SandboxTest.S09*' | grep ms
+
       # Each suite in a process of its own, with a time limit (go++'s
       # tests/run.py).
       - name: Test
@@ -113,4 +132,9 @@ jobs:
         timeout-minutes: 90
         run: |
           ulimit -n 10240
+          # g++ and gcc are Apple's clang here: the tests' gcc toolchain is Homebrew's.
+          mkdir -p "$RUNNER_TEMP/gcc"
+          for p in g++ gcc; do ln -sf "$(command -v $p-16)" "$RUNNER_TEMP/gcc/$p"; done
+          for p in ar nm ranlib; do ln -sf "$(command -v gcc-$p-16)" "$RUNNER_TEMP/gcc/gcc-$p"; done
+          export PATH="$RUNNER_TEMP/gcc:$PATH"
           python3 third_party/go++/tests/run.py build/cmake/jolt.tests

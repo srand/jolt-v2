@@ -374,17 +374,21 @@ int run(const std::vector<std::string>& a) {
         out(err ? "error: " + err.Error().str() + "\n" : std::string("ran\n"));
         return 0;
     }
-#if !defined(__linux__)
-    // The commands below run in a Linux sandbox only: Windows has no exec
+    // Commands of some systems only: Windows has no exec
     // (docs/windows-port.md), and neither it nor macOS has io_uring, /proc or
     // sched_getaffinity.
-    for (const char* only : {"exec-each", "uring-setup", "procs", "nproc"}) {
-        if (cmd == only) {
-            errOut(std::format("error: the helper command {} is Linux's\n", cmd));
-            return 2;
-        }
-    }
+#if defined(__linux__)
+    const std::vector<std::string> others;
+#elif defined(__APPLE__)
+    const std::vector<std::string> others = {"uring-setup", "procs", "nproc"};
 #else
+    const std::vector<std::string> others = {"exec-each", "uring-setup", "procs", "nproc"};
+#endif
+    if (std::find(others.begin(), others.end(), cmd) != others.end()) {
+        errOut(std::format("error: this system has no helper command {}\n", cmd));
+        return 2;
+    }
+#if !defined(_WIN32)
     if (cmd == "exec-each") {
         // exec-each <path>... -- <arg>...: runs each path in turn in this
         // process, with the args, as execvp tries each directory of PATH;
@@ -402,6 +406,8 @@ int run(const std::vector<std::string>& a) {
         out("error: none ran\n");
         return 0;
     }
+#endif
+#if defined(__linux__)
     if (cmd == "uring-setup") {
         // io_uring_setup(2) with one entry and no flags.
         std::array<gopp::byte, 120> params{};

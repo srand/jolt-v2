@@ -34,6 +34,14 @@ namespace gtime = gopp::time;
 
 namespace {
 
+// macOS differs where the requirements say so (SANDBOX-001 rules 14 and 18,
+// SANDBOX-002 rule 13).
+#if defined(__APPLE__)
+constexpr bool mac = true;
+#else
+constexpr bool mac = false;
+#endif
+
 class SandboxTest : public ::testing::Test {
 protected:
     std::string dir;
@@ -110,7 +118,7 @@ TEST_F(SandboxTest, S07_PrivateLoopbackIsUp) {
 TEST_F(SandboxTest, S08_OnlyLoopbackIsReachable) {
     auto r = run({"connect", "93.184.216.34", "443"});
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.output.find("unreachable"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find(mac ? "not permitted" : "unreachable"), std::string::npos) << r.output;
 }
 
 TEST_F(SandboxTest, S09_EnvironmentIsExactlyTheGivenOne) {
@@ -189,6 +197,7 @@ TEST(SandboxOutput, ENGINE006_PartsFromTheSameStreamAreJoined) {
 }
 
 TEST_F(SandboxTest, TmpIsThePrivateTempDirectory) {
+    if (mac) GTEST_SKIP() << "writing /tmp is a violation on macOS (SANDBOX-002 rule 13)";
     auto r = run({"write", "/tmp/scratch", "x"});
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_TRUE(Exists(Join(dir, "tmp/scratch")));
@@ -198,6 +207,7 @@ TEST_F(SandboxTest, TmpIsThePrivateTempDirectory) {
 }
 
 TEST_F(SandboxTest, ProcShowsOnlyTheJobsProcesses) {
+    if (mac) GTEST_SKIP() << "macOS has no /proc";
     auto r = run({"procs"});
     EXPECT_EQ(r.exit_code, 0);
     EXPECT_LE(std::stoi(r.output), 4) << r.output;
@@ -205,7 +215,8 @@ TEST_F(SandboxTest, ProcShowsOnlyTheJobsProcesses) {
 
 TEST_F(SandboxTest, RunsAsUid1000) {
     auto r = run({"ids"});
-    EXPECT_EQ(r.output, "1000\n1000\n");
+    // The user who runs the test on macOS (SANDBOX-002 rule 13).
+    EXPECT_EQ(r.output, mac ? std::format("{}\n{}\n", os::Getuid(), os::Getgid()) : "1000\n1000\n");
 }
 
 TEST_F(SandboxTest, MissingProgramIsAnError) {
@@ -237,6 +248,11 @@ TEST_F(SandboxTest, CMAKE002_AMountAppearsAtItsFixedPath) {
     s.mounts.push_back(Mount{Join(dir, "ws/build"), true, "/jolt/build"});
     s.cwd = "/jolt/build";
     Result r = jolt::sandbox::Run(s);
+    if (mac) {  // Every path is at its real one (SANDBOX-001 rule 18).
+        ASSERT_TRUE(r.error);
+        EXPECT_NE(r.error->find("can't be shown at /jolt/src/in.txt"), std::string::npos) << *r.error;
+        return;
+    }
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_EQ(ReadFile(Join(dir, "ws/build/copy.txt")), "input\n");
@@ -322,6 +338,9 @@ TEST_F(SandboxTest, SANDBOX004_WithNetworkTheJobReachesTheMachinesNetwork) {
 }
 
 TEST_F(SandboxTest, SANDBOX004_WithoutNetworkTheSameServerIsUnreachable) {
+    // Its loopback is the machine's (SANDBOX-001 rule 14), and Seatbelt's
+    // "localhost" is every address of the machine (docs/macos-port.md).
+    if (mac) GTEST_SKIP() << "macOS can't tell the machine's own addresses from its loopback";
     auto ip = jolt::testing::NonLoopbackAddress();
     if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
     jolt::testing::TcpServer server(*ip, "hello\n");
@@ -374,6 +393,9 @@ TEST_F(SandboxTest, SANDBOX004_WithNetworkEverythingElseStaysConfined) {
     r = jolt::sandbox::Run(s);
     EXPECT_NE(r.exit_code, 0);
     EXPECT_FALSE(Exists(Join(dir, "ws/gen/generated.h")));
+    // Without network, the job reads the machine's /etc/hosts on macOS
+    // (SANDBOX-002 rule 13).
+    if (mac) return;
     // Without network, /etc/hosts holds only localhost and the job's host
     // name (SANDBOX-002 rule 9).
     r = run({"read", "/etc/hosts"});
@@ -409,6 +431,11 @@ TEST_F(SandboxTest, SANDBOX001_S01_AJobThatStaysInsideItsSandboxBreaksNoRule) {
                                          std::vector<std::string>{"write", Join(dir, "home/h"), "x"},
                                          std::vector<std::string>{"write", "/tmp/t2", "x"}, std::vector<std::string>{"devices"}}) {
         r = run(cmd);
+        if (mac && cmd[1 % cmd.size()] == "/tmp/t2") {  // SANDBOX-002 rule 13
+            EXPECT_NE(r.exit_code, 0);
+            EXPECT_TRUE(has(r, "write", "/private/tmp/t2")) << listed(r);
+            continue;
+        }
         EXPECT_EQ(r.exit_code, 0) << r.output;
         EXPECT_TRUE(r.violations.empty()) << cmd[0] << ": " << listed(r);
     }
@@ -449,7 +476,13 @@ TEST_F(SandboxTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryIsAViolation)
     // A declared input too, which it may read.
     r = run({"write", "--append", Join(dir, "ws/gen/in.txt"), "x"});
     EXPECT_TRUE(has(r, "write", Join(dir, "ws/gen/in.txt"))) << listed(r);
-    // And where nothing exists at all.
+    // And where nothing exists at all; on macOS, in a directory that does,
+    // as writing in one that doesn't only fails there.
+    if (mac) {
+        r = run({"write", "/opt/nothing-here", "x"});
+        EXPECT_TRUE(has(r, "write", "/opt/nothing-here")) << listed(r);
+        return;
+    }
     r = run({"write", "/opt/nothing-here/x", "x"});
     EXPECT_TRUE(has(r, "write", "/opt/nothing-here/x")) << listed(r);
 }
@@ -481,6 +514,8 @@ TEST_F(SandboxTest, SANDBOX001_S24_LookingForHiddenSystemFilesIsntAViolation) {
     // job can't see that exists only looks missing (SANDBOX-001 rule 7).
     for (const char* p : {"/etc/ssl", "/sys/kernel/mm/transparent_hugepage/enabled", "/usr/share/zoneinfo/UTC", "/etc/os-release"}) {
         if (!Exists(p)) continue;
+        // macOS' own files, which every job reads there (SANDBOX-001 rule 14).
+        if (mac && std::string_view(p).starts_with("/usr/share")) continue;
         auto r = run({"exists", p});
         EXPECT_EQ(r.output, "missing\n") << p;
         EXPECT_TRUE(r.violations.empty()) << p << ": " << listed(r);
@@ -541,6 +576,7 @@ TEST_F(SandboxTest, SANDBOX001_S25_RunningAHiddenProgramIsAViolationWhereverItIs
 }
 
 TEST_F(SandboxTest, SANDBOX001_S26_TheTempAndHomeDirectoriesAreAtFixedPaths) {
+    if (mac) GTEST_SKIP() << "they are at their real paths on macOS (SANDBOX-001 rule 18)";
     Spec s = spec({"write", "/jolt/tmp/t", "x"});
     s.tmp_at = "/jolt/tmp";
     s.home_at = "/jolt/home";
@@ -580,16 +616,19 @@ TEST_F(SandboxTest, SANDBOX001_S07_ThePrivateLoopbackIsntAViolation) {
 TEST_F(SandboxTest, SANDBOX001_S08_ConnectingBeyondLoopbackIsAViolation) {
     auto r = run({"connect", "93.184.216.34", "443"});
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_TRUE(has(r, "connect", "93.184.216.34:443")) << listed(r);
+    // By its port and the program on macOS (SANDBOX-001 rule 14, S31).
+    const std::string program = jolt::testing::Base(jolt::testing::HelperProgram());
+    EXPECT_TRUE(has(r, "connect", mac ? std::format("port 443 ({})", program) : "93.184.216.34:443")) << listed(r);
     r = run({"connect", "2001:db8::1", "443"});
-    EXPECT_TRUE(has(r, "connect", "[2001:db8::1]:443")) << listed(r);
+    EXPECT_TRUE(has(r, "connect", mac ? std::format("port 443 ({})", program) : "[2001:db8::1]:443")) << listed(r);
 }
 
 TEST_F(SandboxTest, SANDBOX001_S08_LookingUpAHostNameIsAViolation) {
     auto r = run({"lookup", "example.com"});
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
-    EXPECT_TRUE(has(r, "lookup", "example.com")) << listed(r);
+    const std::string program = jolt::testing::Base(jolt::testing::HelperProgram());
+    EXPECT_TRUE(has(r, "lookup", mac ? std::format("a host name ({})", program) : "example.com")) << listed(r);
 }
 
 TEST_F(SandboxTest, SANDBOX004_WithNetworkConnectionsArentViolations) {
@@ -603,6 +642,7 @@ TEST_F(SandboxTest, SANDBOX004_WithNetworkConnectionsArentViolations) {
 TEST_F(SandboxTest, SANDBOX001_IoUringIsRefused) {
     // Its calls would get past the seccomp filter (ADR-0008); go++'s
     // runtime does without it.
+    if (mac) GTEST_SKIP() << "io_uring is Linux's";
     auto r = run({"uring-setup"});
     EXPECT_EQ(r.output, "ENOSYS\n");
 }
@@ -638,6 +678,7 @@ TEST_F(SandboxTest, SANDBOX009_S02_WithoutDetectionHiddenPathsStayHiddenWithoutA
         EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
         EXPECT_TRUE(r.violations.empty()) << listed(r);
     }
+    if (mac) return;
     // io_uring stays refused.
     s = spec({"uring-setup"});
     s.detect = false;
