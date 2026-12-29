@@ -106,6 +106,8 @@ struct WorkerSetup {
     // The PATH it detects its toolchains on, without a toolchain list
     // (DIST-002 rule 5); with toolchain false and none, an empty directory.
     std::optional<std::string> path = {};
+    // SANDBOX-011 rule 9: why its account can't audit a job.
+    std::function<std::optional<std::string>()> audit_unavailable = {};
 };
 
 std::size_t count(std::string_view s, std::string_view part) {
@@ -317,6 +319,7 @@ protected:
         o.kvm_device = setup.kvm.value_or(Join(dir, "no-kvm"));
         o.binfmt_dir = setup.binfmt_dir.value_or(Join(dir, "no-binfmt"));
         o.environment = setup.secrets;
+        o.audit_unavailable = setup.audit_unavailable;
         o.backoff = {100ms};
         if (server) o.http.transport = server->Client().Transport;
         // Its toolchains' identities kept beforehand, so that it registers
@@ -763,6 +766,36 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
 // report. A worker's workspace holds the job's declared files only, so the
 // workspace file the job doesn't declare isn't there to be reported: what
 // the audit names is the job's connection.
+// As a macOS worker whose account isn't an administrator's.
+TEST_F(ClusterTest, SANDBOX011_S13_AWorkerWhoseAccountCantAuditFailsAnAuditedJob) {
+    write("build/rules/say.rules", R"(host sh
+
+rule say {
+  use host.sh
+  job {
+    outputs = ["out.txt"]
+    run     = ["${host.sh}", "-c", "echo done > ${out}/out.txt"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("gen/jolt.build", "task gen {\n  use rule.say\n}\n");
+    remoteOnly = true;
+    WorkerSetup setup;
+    setup.audit_unavailable = [] { return std::optional<std::string>("an audit on macOS needs an administrator's account"); };
+    startWorker("w1", setup);
+    workspace(true);
+    const std::string job = "gen@linux-amd64-gcc job out.txt";
+    audit = true;
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
+    EXPECT_EQ(r.exit_code, 1) << printed << workerLogs() << schedulerLog.str();
+    EXPECT_TRUE(contains(errors(r), job + ": the worker w1 can't audit the job: an audit on macOS needs an administrator's account")) << errors(r) << workerLogs();
+    // It runs a job of a build that doesn't audit.
+    audit = false;
+    r = run({"gen"}, true, Join(base, "remote-cache"));
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+}
+
 TEST_F(ClusterTest, SANDBOX011_S08_AWorkerAuditsTheJobsOfABuildThatAudits) {
     write("build/rules/peek.rules", R"(host sh
 host jolttest

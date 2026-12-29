@@ -29,7 +29,7 @@ struct WorkerCliOptions {
     std::optional<std::string> path;
     std::optional<std::optional<std::string>> env_token;
     std::vector<std::chrono::milliseconds> backoff;
-    std::function<std::optional<std::string>()> sandbox_unavailable;
+    std::function<std::optional<std::string>()> sandbox_unavailable, audit_unavailable;
     std::function<std::variant<dist::WorkerToolchain, std::string>(const dist::WorkerToolchain&)> identify;
     download::Options http;
     // DIST-005: whether it has Nix (a store at /nix/store and nix-store on

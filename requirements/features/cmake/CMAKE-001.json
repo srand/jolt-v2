@@ -23,7 +23,7 @@
     "The cmake artifact is transitive except through a private dependency, like headers and archive (DSL-009). rule.cxx.library and rule.cxx.executable tasks that require a rule.cmake task compile against its install/include and link its archives or shared libraries as they do those of a rule.cxx.library task (CXX-002, CXX-003).",
     "A shared library built by rule.cmake has the soname lib<name>.so on Linux (CMake's CMAKE_PLATFORM_NO_VERSIONED_SONAME), so that an executable that links it finds it beside itself (CXX-003).",
     "CMAKE_PREFIX_PATH lists the staged install/ directory of each deps.cmake.prefix, in dependency order (DSL-009), separated by ';', so that find_package finds the CMake packages that the project's rule.cmake dependencies installed. The cmake job waits for the cmake artifacts of its dependencies and for their autotools artifacts (AUTOTOOLS-001), whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001), and for nothing else of theirs. It isn't passed if no dependency has a cmake artifact.",
-    "cmake and the generator's program (ninja for Ninja, make for Unix Makefiles) are builtin host programs (DSL-015), which the cmake job uses: a job with generator Ninja doesn't need make, and the reverse. ctest (CMAKE-003) is a builtin host program too, with the same dirs as cmake. cmake's builtin host definition has dirs = [\"../share/cmake-*\"], its data directory beside its executable (DSL-015). The cmake job may also use the host programs the task grants with use host.<name> in its use block of rule.cmake (DSL-015), in either mode; they are on its PATH like any host program's, so that the project's custom commands can run them. The generator runs the project's commands with /bin/sh, or with the sh found through PATH, so the cmake job may also read and run /bin/sh, whose directory is on its PATH, and the hash of the file it resolves to is part of the job's fingerprint like a host program's. A machine without cmake, the generator's program or a granted host program fails the job with an error naming the program and the machine (DSL-015).",
+    "cmake and the generator's program (ninja for Ninja, make for Unix Makefiles) are builtin host programs (DSL-015), which the cmake job uses: a job with generator Ninja doesn't need make, and the reverse. ctest (CMAKE-003) is a builtin host program too, with the same dirs as cmake. cmake's builtin host definition has dirs = [\"../share/cmake-*\"], its data directory beside its executable (DSL-015); where no directory matches that, as with Homebrew's CMake, it is ../share/cmake. The cmake job may also use the host programs the task grants with use host.<name> in its use block of rule.cmake (DSL-015), in either mode; they are on its PATH like any host program's, so that the project's custom commands can run them. The generator runs the project's commands with /bin/sh, or with the sh found through PATH, so the cmake job may also read and run /bin/sh, whose directory is on its PATH, and the hash of the file it resolves to is part of the job's fingerprint like a host program's. A machine without cmake, the generator's program or a granted host program fails the job with an error naming the program and the machine (DSL-015).",
     "The fingerprint of the cmake job includes its declared inputs (or, for a srcdir in a dependency's artifact, the fingerprint of the job that produces it), its command (and so options, build_type, generator, targets, shared, libs and programs), the identities of cmake, the generator's program, the host programs granted to it and /bin/sh (DSL-015), the identities of the system libraries the task requires (DSL-018), the toolchain's identity and the fingerprints of the jobs whose cmake artifacts it reads, as for any job (IDENT-INV-001). Its cpus don't change it (DSL-014).",
     "A library named in libs or a program named in programs that the install step didn't produce fails the job, after the command succeeds, with an error naming the job and the missing file, like any missing declared output (SANDBOX-001).",
     "The job runs in the sandbox like any job (SANDBOX-001): a project that downloads during configure or build, for example with FetchContent or ExternalProject, fails the job with an error naming the host it tried to reach, and a project that writes into srcdir fails it with an error naming the path.",
@@ -68,7 +68,8 @@
     "CMAKE-001-S28",
     "CMAKE-001-S29",
     "CMAKE-001-S30",
-    "CMAKE-001-S31"
+    "CMAKE-001-S31",
+    "CMAKE-001-S32"
   ],
   "contracts": [],
   "decisions": [
@@ -81,7 +82,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need cmake, ninja and make on the test machine (shell.nix). Amended 2026-12-15 (user-approved): rule 14 names ctest (CMAKE-003). Amended 2026-12-23 by DSL-042 (user-approved): the builtin params that are enums are written with their enum types and bare names, and the value none of cxx.optimize and oci.compression is off."
+    "notes": "Acceptance tests need cmake, ninja and make on the test machine (shell.nix). Amended 2026-12-15 (user-approved): rule 14 names ctest (CMAKE-003). Amended 2026-12-23 by DSL-042 (user-approved): the builtin params that are enums are written with their enum types and bare names, and the value none of cxx.optimize and oci.compression is off. Amended 2026-12-29 (user-approved): rule 14, Homebrew's CMake, whose data directory is share/cmake; S32 added."
   },
   "open_questions": []
 }

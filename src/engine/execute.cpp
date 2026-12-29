@@ -1894,6 +1894,10 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
                 std::string p = slash(parent, e->Name().str());
                 if (util::IsDirectory(p) && dsl::GlobMatch(last, e->Name().str())) found.push_back(p);
             }
+            // Homebrew's CMake has its data in share/cmake (CMAKE-001 rule 14).
+            if (const std::string data = slash(parent, "cmake"); found.empty() && (name == "cmake" || name == "ctest") && last == "cmake-*" && util::IsDirectory(data)) {
+                found.push_back(data);
+            }
             if (found.empty()) return std::format("no directory matches \"{}\" of host.{} on {}", dir, name, machineName());
             std::sort(found.begin(), found.end());
             for (auto& f : found) h.dirs.push_back(f);

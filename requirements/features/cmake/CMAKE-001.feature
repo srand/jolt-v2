@@ -247,3 +247,10 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     When the user runs "jolt build glue@linux-amd64-gcc"
     Then the cmake job waits for the autotools artifact of "ffi"
     And pkg_check_modules finds libffi with the cflags and libs of the staged install of "ffi"
+
+  @CMAKE-001-S32
+  Scenario: Homebrew's CMake is found with its data directory
+    Given cmake resolves to "/opt/homebrew/Cellar/cmake/4.5.1/bin/cmake", beside "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake"
+    And no directory matches "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake-*"
+    When the user builds a task that uses rule.cmake
+    Then the cmake job can read "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake"

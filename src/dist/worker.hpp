@@ -74,6 +74,9 @@ struct WorkerOptions {
     // Whether the sandbox can be set up (ADR-0008); sandbox::Unavailable
     // if unset.
     std::function<std::optional<std::string>()> sandbox_unavailable;
+    // Why this account can't audit a job, if it can't (SANDBOX-011 rule 9);
+    // sandbox::AuditUnavailable if unset.
+    std::function<std::optional<std::string>()> audit_unavailable;
     // A toolchain's identity now, before each job (DIST-002);
     // IdentifyToolchain if unset.
     std::function<std::variant<WorkerToolchain, std::string>(const WorkerToolchain&)> identify;

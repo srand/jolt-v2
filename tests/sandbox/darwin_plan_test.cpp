@@ -196,6 +196,20 @@ TEST(DarwinPlan, SANDBOX001_S13_AccessesThatExistBelowTheWorkspaceAreViolations)
     EXPECT_EQ(v, (std::vector<Violation>{{"read", "/ws/secret.txt"}, {"list", "/ws/dir"}}));
 }
 
+TEST(DarwinPlan, SANDBOX001_S34_TheFrameworksTextEncodingSettingsArentReported) {
+    auto m = machine();
+    m.dirs.insert("/Users/me");
+    for (const char* f : {"/Users/me/.CFUserTextEncoding", "/Users/me/sub/.CFUserTextEncoding", "/Users/me/.profile"}) m.files.insert(f);
+    auto s = spec();
+    s.watched.push_back("/Users/me");
+    const auto a = accessOf(s, m);
+    auto v = mac::Violations({denial("file-read-data", "/Users/me/.CFUserTextEncoding"), denial("file-read-data", "/Users/me/.profile"),
+                              denial("file-read-data", "/Users/me/sub/.CFUserTextEncoding"), denial("file-write-data", "/Users/me/.CFUserTextEncoding")},
+                             s, a, m.Get());
+    EXPECT_EQ(v, (std::vector<Violation>{{"read", "/Users/me/.profile"}, {"read", "/Users/me/sub/.CFUserTextEncoding"}, {"write", "/Users/me/.CFUserTextEncoding"}}));
+    EXPECT_TRUE(has(mac::Profile(s, a, "x"), "(literal \"/Users/me/.CFUserTextEncoding\")"));
+}
+
 TEST(DarwinPlan, SANDBOX002_S10_WritingOutsideTheJobsDirectoriesIsAViolationAnywhere) {
     auto m = machine();
     auto s = spec();

@@ -1377,8 +1377,19 @@ requirements:
       - src/sandbox/windows.cpp
       - src/sandbox/windows_plan.hpp
       - src/sandbox/windows_plan.cpp
+      - src/sandbox/darwin.cpp
+      - src/sandbox/darwin_plan.hpp
+      - src/sandbox/darwin_plan.cpp
+      - src/ident/macho.hpp
+      - src/ident/macho.cpp
       - src/sandbox/sandbox.cpp
     evidence:
+      # Rule 14, macOS: S13, S31 and S34 as macOS logs them, on every OS; S32
+      # to S35 also in the sandbox itself (SandboxTest, macos.yml).
+      - kind: unit
+        ref: tests/sandbox/darwin_plan_test.cpp#DarwinPlan.SANDBOX001
+      - kind: unit
+        ref: tests/ident/macho_test.cpp#MachOTest
       - kind: unit
         ref: tests/sandbox/windows_plan_test.cpp#SANDBOX001
       - kind: unit
@@ -4312,6 +4323,9 @@ requirements:
         ref: tests/acceptance/cmake_native_test.cpp#CMakeSameTaskTest.CMAKE001_S26_SrcdirIsADirectoryAJobOfTheSameTaskProduces
       - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeSameTaskTest.CMAKE001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
+      # S32: share/cmake beside the program, and no share/cmake-<version>.
+      - kind: acceptance
+        ref: tests/acceptance/hosts_test.cpp#HostDirsTest.CMAKE001_S32_HomebrewsCMakeIsFoundWithItsDataDirectory
   - id: CMAKE-002
     implementation:
       - src/cmake/native.hpp
@@ -7602,9 +7616,10 @@ requirements:
   # the build's choice to a worker, whose RunRequest.audit overrides its
   # executor's. The test program's builds audit unless a test says
   # (tests/main.cpp, JOLT_TEST_AUDIT=0 turns that off); AuditTest and the
-  # cluster test of S08 run with jolt's default. Rule 7's macOS has no
-  # sandbox yet, so neither do rule 9, S11 and S12 (docs/macos-port.md,
-  # milestone 2); Windows reports nothing in any build.
+  # cluster test of S08 run with jolt's default. On macOS the denials are
+  # read from the unified log (src/sandbox/darwin.cpp, AuditLog); no test
+  # has an account that isn't an administrator's, for S11 and S12. Windows
+  # reports nothing in any build.
   - id: SANDBOX-011
     implementation:
       - src/cli/main.cpp
@@ -7620,6 +7635,11 @@ requirements:
       - src/dist/wire.hpp
       - src/dist/wire.cpp
       - src/dist/worker_job.cpp
+      - src/dist/worker.hpp
+      - src/dist/worker.cpp
+      - src/sandbox/darwin.cpp
+      - src/sandbox/darwin_plan.hpp
+      - src/sandbox/darwin_plan.cpp
       - tests/main.cpp
       - docs/rules/sandbox.md
       - docs/reference/cli.md
@@ -7640,6 +7660,12 @@ requirements:
       # not the same job of a build that doesn't.
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX011_S08_AWorkerAuditsTheJobsOfABuildThatAudits
+      # S13, with the worker's account said not to be an administrator's.
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX011_S13_AWorkerWhoseAccountCantAuditFailsAnAuditedJob
+      # What macOS' log lacks, on every OS.
+      - kind: unit
+        ref: tests/sandbox/darwin_plan_test.cpp#DarwinPlan.SANDBOX011
       # JobDescription.audit = 22, and it survives the wire.
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractSANDBOX011.Rule6_AuditHasTheContractsFieldNumber

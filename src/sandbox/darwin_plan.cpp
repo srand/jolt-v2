@@ -132,6 +132,10 @@ void rule(std::string& out, std::string_view head, std::string_view filter, cons
 
 }  // namespace
 
+// The text encoding settings that Apple's frameworks read below the user's
+// home, one of the watched directories.
+static constexpr std::string_view frameworksFile = "/.CFUserTextEncoding";
+
 std::string Profile(const Spec& spec, const Access& access, std::string_view tag) {
     const std::string logged = tag.empty() ? "(with no-log)" : std::format("(with message {})", Quote(tag));
     // What Violations never reports isn't logged either: it would only take
@@ -143,6 +147,8 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
     if (!access.watched.empty()) {
         out += std::format("(deny file-read* file-map-executable {}", logged);
         for (const auto& w : access.watched) out += std::format("\n  (subpath {})", Quote(w));
+        out += ")\n(deny file-read* (with no-report)";
+        for (const auto& w : access.watched) out += std::format("\n  (literal {})", Quote(w + std::string(frameworksFile)));
         out += ")\n";
     }
     out += std::format("(import \"system.sb\")\n(deny default {})\n", logged);
@@ -334,6 +340,8 @@ std::vector<Violation> Violations(const std::vector<Denial>& denials, const Spec
             if (!under(d.target, "/dev")) report("write", d.target);
         } else if (op.starts_with("file-read") || op == "file-map-executable") {
             if (!underAny(d.target, access.watched) || !files.exists(d.target)) continue;
+            // Not the program's doing (SANDBOX-001 rule 14).
+            if (std::any_of(access.watched.begin(), access.watched.end(), [&](const auto& w) { return d.target == w + std::string(frameworksFile); })) continue;
             report(op == "file-read-data" && files.is_dir(d.target) ? "list" : "read", d.target);
         }
     }

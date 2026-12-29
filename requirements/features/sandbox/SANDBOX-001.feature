@@ -255,3 +255,39 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     Then the connection fails
     And the job fails
     And the error names the job, the program "nc" and the port 443
+
+  @SANDBOX-001-S32
+  Scenario: On macOS, only checking whether an undeclared path exists isn't reported
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account is an administrator of the machine
+    And the job's command only checks, with access(2) and F_OK, whether "ws/gen/secret.txt" exists
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
+    Then the command sees that "ws/gen/secret.txt" exists
+    And the job succeeds
+
+  @SANDBOX-001-S33
+  Scenario: On macOS, a job can list its working directory
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account is an administrator of the machine
+    And the job's command lists its working directory, which holds the undeclared "secret.txt"
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
+    Then the command sees the name "secret.txt"
+    And the job succeeds
+
+  @SANDBOX-001-S34
+  Scenario: On macOS, reading the text encoding settings of Apple's frameworks isn't reported
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account is an administrator of the machine
+    And the user's home directory has a file ".CFUserTextEncoding"
+    And the job's command reads that file, ignores the error and exits with 0
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
+    Then the command gets a permission error for the file
+    And the job succeeds
+
+  @SANDBOX-001-S35
+  Scenario: On macOS, the machine's own addresses are loopback
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And a service listens on port 8080 of the machine's address 192.168.1.20
+    And the job's command connects to 192.168.1.20 port 8080
+    When the user runs "jolt build gen@macos-arm64-clang" in "ws"
+    Then the connection succeeds

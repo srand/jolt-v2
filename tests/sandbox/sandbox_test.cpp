@@ -342,9 +342,7 @@ TEST_F(SandboxTest, SANDBOX004_WithNetworkTheJobReachesTheMachinesNetwork) {
 }
 
 TEST_F(SandboxTest, SANDBOX004_WithoutNetworkTheSameServerIsUnreachable) {
-    // Its loopback is the machine's (SANDBOX-001 rule 14), and Seatbelt's
-    // "localhost" is every address of the machine (docs/macos-port.md).
-    if (mac) GTEST_SKIP() << "macOS can't tell the machine's own addresses from its loopback";
+    if (mac) GTEST_SKIP() << "the machine's own addresses are loopback on macOS (SANDBOX-001 rule 14, S35)";
     auto ip = jolt::testing::NonLoopbackAddress();
     if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
     jolt::testing::TcpServer server(*ip, "hello\n");
@@ -461,6 +459,60 @@ TEST_F(SandboxTest, SANDBOX001_S03_CheckingWhetherAnUndeclaredFileExistsIsAViola
     auto r = run({"exists", Join(dir, "ws/gen/secret.txt")});
     EXPECT_EQ(r.output, "missing\n");
     EXPECT_TRUE(has(r, "read", Join(dir, "ws/gen/secret.txt"))) << listed(r);
+}
+
+// ---- SANDBOX-001 rule 14: what macOS' sandbox doesn't report.
+
+TEST_F(SandboxTest, SANDBOX001_S32_OnMacOSAnExistenceCheckAloneIsntReported) {
+    if (!mac) GTEST_SKIP() << "macOS only (SANDBOX-001 rule 14)";
+    auto r = run({"access", Join(dir, "ws/gen/secret.txt")});
+    EXPECT_EQ(r.output, "there\n");
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    r = run({"access", Join(dir, "ws/gen/no-such-file")});
+    EXPECT_EQ(r.output, "missing\n");
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S33_OnMacOSAJobCanListItsWorkingDirectory) {
+    if (!mac) GTEST_SKIP() << "macOS only (SANDBOX-001 rule 14)";
+    Spec s = spec({"try-list", Join(dir, "ws/gen")});
+    s.cwd = Join(dir, "ws/gen");
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.output, "2 entries\n");
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    // Not to read what it lists.
+    s = spec({"try-read", "secret.txt"});
+    s.cwd = Join(dir, "ws/gen");
+    r = jolt::sandbox::Run(s);
+    EXPECT_TRUE(has(r, "read", Join(dir, "ws/gen/secret.txt"))) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S34_OnMacOSTheFrameworksTextEncodingSettingsArentReported) {
+    if (!mac) GTEST_SKIP() << "macOS only (SANDBOX-001 rule 14)";
+    jolt::testing::MkdirAll(Join(dir, "user"));
+    for (const char* f : {".CFUserTextEncoding", ".profile"}) WriteFile(Join(dir, "user", f), "0x0:0x0\n");
+    Spec s = spec({"try-read", Join(dir, "user/.CFUserTextEncoding")});
+    s.watched.push_back(Join(dir, "user"));
+    Result r = jolt::sandbox::Run(s);
+    EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    s = spec({"try-read", Join(dir, "user/.profile")});
+    s.watched.push_back(Join(dir, "user"));
+    r = jolt::sandbox::Run(s);
+    EXPECT_TRUE(has(r, "read", Join(dir, "user/.profile"))) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S35_OnMacOSTheMachinesOwnAddressesAreLoopback) {
+    if (!mac) GTEST_SKIP() << "macOS only (SANDBOX-001 rule 14)";
+    auto ip = jolt::testing::NonLoopbackAddress();
+    if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
+    jolt::testing::TcpServer server(*ip, "hello\n");
+    ASSERT_TRUE(server.Ok());
+    auto r = run({"fetch", *ip, std::to_string(server.Port()), Join(dir, "out/got.txt")});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(ReadFile(Join(dir, "out/got.txt")), "hello\n");
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
 }
 
 TEST_F(SandboxTest, SANDBOX001_S04_ProbingAPathThatDoesntExistIsntAViolation) {

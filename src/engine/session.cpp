@@ -850,7 +850,7 @@ public:
         // line says, else as the workspace root's jolt.workspace says.
         audit_ = opts_.audit.value_or(settings_.audit.value_or(AuditByDefault()));
         if (audit_) {
-            if (auto e = sandbox::AuditUnavailable()) return early(1, *e);  // SANDBOX-011 rule 9
+            if (auto e = sandbox::AuditUnavailable()) return early(1, *e + "; --no-audit builds without one");  // SANDBOX-011 rule 9
         }
         executor_->SetAudit(audit_);
         executor_->SetMsvcMachine(opts_.msvc_machine);    // CXX-009

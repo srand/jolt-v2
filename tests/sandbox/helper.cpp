@@ -279,6 +279,11 @@ int run(const std::vector<std::string>& a) {
         out(Exists(a[1]) ? "visible\n" : "missing\n");
         return 0;
     }
+    if (cmd == "access") {
+        need(2);
+        out(gopp::unix::Access(a[1], gopp::unix::F_OK_) ? "missing\n" : "there\n");
+        return 0;
+    }
     if (cmd == "write") {
         // --stamp: when it started, before any --sleep, after text.
         const auto startedAt = gopp::time::Now().UnixNano();

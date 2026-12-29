@@ -2524,7 +2524,9 @@ a `*.rules` file
 defines these, so that the builtin rules and your own rules can use them
 without a definition. In a definition, `dirs` lists directories that jobs
 using the program may also read, such as cmake's modules; a relative path
-is relative to the directory of the program's executable.
+is relative to the directory of the program's executable. Where no directory
+matches cmake's and ctest's, as with Homebrew's CMake, their jobs read
+`../share/cmake`.
 
 | Name | Definition |
 | --- | --- |

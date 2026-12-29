@@ -995,6 +995,11 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     auto prepared = PrepareJob(d, kind);
     if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
     std::unique_ptr<WorkerJob> wj = std::move(std::get<std::unique_ptr<WorkerJob>>(prepared));
+    if (d.audit && std::find(wj->job.caps.begin(), wj->job.caps.end(), "sandbox") == wj->job.caps.end()) {
+        if (auto why = o_.audit_unavailable ? o_.audit_unavailable() : sandbox::AuditUnavailable()) {
+            return failed(std::format("{}: the worker {} can't audit the job: {}", d.name, o_.id, *why));
+        }
+    }
 
     // ---- staging (DIST-003): the input tree and the dependency artifacts,
     // by tree, into the local copies; the inputs placed read-only.

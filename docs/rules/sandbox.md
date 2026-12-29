@@ -515,8 +515,26 @@ fails with an error naming the step and how to enable it:
 
 The sandboxes of macOS and Windows do the same job with what those
 systems offer, and differ in documented ways, such as denying access with
-a permission error instead of hiding paths. macOS's
-isn't available yet. See [Status](../index.md#status-of-this-documentation).
+a permission error instead of hiding paths. macOS's is still being
+ported. See [Status](../index.md#status-of-this-documentation).
+
+On macOS each command runs with a Seatbelt profile, the sandbox that macOS
+itself uses for applications.
+
+- **Files.** A path that the job may not read gives a permission error. A job
+  can still check whether such a path exists, and list the names in its
+  working directory; an audit reports neither.
+- **Network.** Without `caps.network` a job reaches only the machine's
+  loopback, which it shares with everything else on the machine. The
+  machine's own network addresses count as loopback.
+- **Audits.** macOS tells only an administrator's account what the sandbox
+  blocked. `jolt build --audit` is refused for another account, and an
+  audited job fails on a worker that runs as one, with an error that names
+  the worker. An audit names a blocked connection by its program and port.
+  macOS leaves a few blocked attempts out of its log each minute. Jolt
+  notices when one of a job's may have been among them: if the audit then
+  has nothing else to report for the job, the job fails with an error that
+  says to build it again.
 
 On Windows each command runs with an AppContainer token of its own, in a
 job object. An AppContainer is Windows's confinement for applications: a

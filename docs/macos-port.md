@@ -2,7 +2,8 @@
 
 Status: milestone 1 (building `jolt` and the test program on Apple silicon,
 running the tests) is done: the tests that need neither a sandbox nor a
-Linux toolchain pass. Until milestone 2 jolt runs no job there. The client and workers run on Linux, macOS
+Linux toolchain pass. Milestone 2 (the sandbox) is built, on the branch
+`macos-sandbox`. The client and workers run on Linux, macOS
 and Windows (`requirements/product/vision.md`); the scheduler and the shared
 cache run on Linux only. go++ (`third_party/go++`) runs on Apple silicon
 since its own port (`third_party/go++/docs/macos-port.md`), which needs
@@ -136,20 +137,13 @@ command.
 - **Hard links**: the sandbox knows a file by the name it was last found by,
   which may be another of its hard links than the one a job opens.
 
-## Open questions for the requirements
+## Decided in the requirements (2026-12-29)
 
-To be answered before milestone 2 is merged:
-
-- What happens to a job of a build that audits on a worker whose account
-  isn't an administrator's (SANDBOX-011 rules 6 and 9), and whether such an
-  account may start an audit whose jobs all run on workers
-  (`jolt build --remote-only --audit`).
-- A program that only checks whether an undeclared path exists isn't
-  reported (SANDBOX-001 rules 6 and 14).
-- A job without `caps.network` reaches the machine's own addresses, not its
-  loopback alone (SANDBOX-001 rules 8 and 14).
-- A job can list its working directory (SANDBOX-001 rule 14).
-- Programs that use Apple's frameworks read `~/.CFUserTextEncoding`, which is
-  below the user's home, and so a violation in an audit (SANDBOX-001 rule 6).
-- Homebrew's CMake has its data in `share/cmake`, which `../share/cmake-*`
-  doesn't match (CMAKE-001 rule 14, CMAKE-003).
+- An audited job on a worker whose account isn't an administrator's fails
+  there, naming the worker (SANDBOX-011 rule 9, S13).
+- An audit doesn't report an existence check alone (`access` with `F_OK`), a
+  listing of the working directory, or a read of `~/.CFUserTextEncoding`,
+  which Apple's frameworks read by themselves (SANDBOX-001 rule 14).
+- The machine's own addresses count as its loopback (SANDBOX-001 rule 14).
+- Homebrew's CMake has its data in `share/cmake`, which its jobs read where
+  no `share/cmake-<version>` is (CMAKE-001 rule 14).

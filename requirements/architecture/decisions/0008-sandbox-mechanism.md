@@ -421,3 +421,19 @@ refuses the audit instead of running one that would report nothing
 (SANDBOX-011 rule 9), and a blocked connection is named by its program and
 port (SANDBOX-001 rule 14). Both were approved by the user on 2026-12-28.
 Builds that don't audit need no administrator.
+
+## Amendment (2026-12-29): what the macOS sandbox can't do
+
+Building it (docs/macos-port.md) found four limits, which the user accepted
+the same day (SANDBOX-001 rule 14, SANDBOX-011 rule 9):
+
+- `file-test-existence` must be allowed, or a missing path would look
+  forbidden, so an existence check alone isn't reported.
+- `getcwd` opens the working directory for reading, so a job can list it.
+- A filter on the address `localhost` matches every address of the machine,
+  so these count as its loopback.
+- A worker whose account isn't an administrator's can't audit: an audited
+  job fails there.
+
+A read of `~/.CFUserTextEncoding` isn't reported either, as Apple's frameworks
+make it in every program that uses them.

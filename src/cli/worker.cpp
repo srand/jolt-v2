@@ -152,6 +152,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     w.machine.environment = o.environment;
     w.backoff = o.backoff;
     w.sandbox_unavailable = o.sandbox_unavailable;
+    w.audit_unavailable = o.audit_unavailable;
     w.identify = o.identify;
     w.http = o.http;
 

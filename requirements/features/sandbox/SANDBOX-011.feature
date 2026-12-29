@@ -103,3 +103,11 @@ Feature: Check jobs for sandbox violations only in a build that audits
     Then the command gets a permission error for "ws/gen/secret.txt"
     And the job succeeds
     And the build reports no sandbox violation
+
+  @SANDBOX-011-S13
+  Scenario: A macOS worker whose account isn't an administrator can't run an audited job
+    Given a scheduler, a shared cache and a macOS worker "w1" that offers the toolchain of "macos-arm64-clang"
+    And the account "w1" runs as isn't an administrator of its machine
+    When the user runs "jolt build --remote-only --audit gen@macos-arm64-clang" in "ws"
+    Then the job fails without running
+    And the error names the job and "w1" and says that an audit on macOS needs an administrator's account

@@ -503,7 +503,7 @@ std::optional<std::string> AuditUnavailable() {
     constexpr int admin = 80;  // the group of macOS' administrators
     auto [groups, err] = os::Getgroups();
     if (os::Geteuid() == 0 || os::Getegid() == admin || (!err && std::find(groups.begin(), groups.end(), admin) != groups.end())) return std::nullopt;
-    return "an audit on macOS needs an administrator's account, which can read what the sandbox denied; --no-audit builds without one (SANDBOX-011)";
+    return "an audit on macOS needs an administrator's account, which can read what the sandbox denied (SANDBOX-011)";
 }
 
 Result Run(const Spec& spec) {

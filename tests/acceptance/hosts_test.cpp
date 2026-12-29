@@ -82,6 +82,28 @@ TEST_F(HostDirsTest, DSL015_S08_ADirectoryRelativeToTheExecutableIsFoundBesideIt
     EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/t/copy/copy.txt")), "found\n");
 }
 
+TEST_F(HostDirsTest, CMAKE001_S32_HomebrewsCMakeIsFoundWithItsDataDirectory) {
+    // Beside pkg/bin/cmake, share/cmake and no share/cmake-<version>.
+    const std::string exe = jolt::testing::ExeSuffix;
+    CopyFile(jolt::testing::HelperProgram(), Join(base, "pkg/bin/cmake" + exe));
+    Symlink(Join(base, "pkg/bin/cmake" + exe), Join(base, "links/cmake" + exe));
+    MkdirAll(Join(base, "pkg/share/cmake"));
+    WriteFile(Join(base, "pkg/share/cmake/marker.txt"), "homebrew\n");
+    write("build/rules/hosts.rules", "rule copy {\n  use host.cmake\n  job {\n    outputs = [\"copy.txt\"]\n    run     = [\"${host.cmake}\", \"__jolt-test\", \"copy\", \"" +
+                                         Join(base, "pkg/share/cmake/marker.txt") + "\", \"${out}/copy.txt\"]\n  }\n  export copy {\n    files = outputs(\".txt\")\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.copy\n}\n");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/t/copy/copy.txt")), "homebrew\n");
+    // Where a share/cmake-<version> is, that alone.
+    MkdirAll(Join(base, "pkg/share/cmake-4.1"));
+    WriteFile(Join(base, "pkg/share/cmake/marker.txt"), "changed\n");
+    write("build/rules/hosts.rules", ReadFile(Join(ws, "build/rules/hosts.rules")) + "\n");
+    WriteFile(Join(base, "pkg/share/cmake-4.1/marker.txt"), "versioned\n");
+    cache = Join(base, "cache-2");
+    EXPECT_EQ(run().exit_code, 1) << printed;
+}
+
 TEST_F(HostDirsTest, DSL015_WithoutTheDirectoryTheJobCantReadIt) {
     copyTask("", Join(base, "pkg/share/data-1/marker.txt"));
     auto r = run();
