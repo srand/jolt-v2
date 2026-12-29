@@ -153,20 +153,21 @@ the jobserver as a named semaphore, no devices) is another branch's.
 - [x] `HKLM\SYSTEM` and `HKLM\SOFTWARE` readable and
   registry writes denied (SANDBOX-002 rule 11): what an
   AppContainer gets from Windows's own ACLs; Jolt changes no registry ACL.
-- [x] The `NUL` device (SANDBOX-002 rule 1): on Windows Server 2025 its
-  DACL has no entry for application packages, so that an AppContainer's
-  open of it is denied, whatever the access. Jolt adds an entry of the
-  job's SID to it and removes it afterwards, as to files, which only an
-  administrator may (`Granted::GrantNul`). go, cargo, cmake (libuv) and
-  Jolt's own helpers open it for the programs they start.
-- [x] The mount manager's device (zig's own path) and the drives' roots
-  (node's `lstat`) get such an entry too, for jobs other than C/C++
-  compiles, archives and links (`Spec::resolves_paths`,
-  `Granted::GrantDevices`).
-- [x] Named pipes (SANDBOX-002 rule 16): a device map of go++'s
-  `SysProcAttr.DeviceMap` leads `\\.\pipe\` to the AppContainer's own
-  `LOCAL`. Child processes don't inherit it: `DeviceMapper` sets it on
-  each, and `engine/launcher.hpp` holds ninja until it is set.
+- [x] A logon session for each job that runs (ADR-0008,
+  `sandbox/windows_session.hpp`): a helper started with
+  `CreateProcessWithLogonW` starts the job, which inherits the session's
+  names. No administrator is needed.
+- [x] The `NUL` device (SANDBOX-002 rule 15): Windows Server's DACL has no
+  entry for application packages, so that an AppContainer's open of it is
+  denied, whatever the access. There the helper serves a pipe in its place
+  (`NulServer`). go, cargo, cmake (libuv) and Jolt's own helpers open it
+  for the programs they start.
+- [x] Named pipes (SANDBOX-002 rule 16): in the session `\\.\pipe\` leads
+  to the AppContainer's own `LOCAL`.
+- [x] node's `lstat` of the drive's root, which a job can't see: jobs that
+  run node set `NODE_PRESERVE_SYMLINKS` and `NODE_PRESERVE_SYMLINKS_MAIN`.
+- [ ] zig on Windows Server asks the mount manager for its own path, which
+  Windows denies there.
 - [x] rustc sets `LIB` for the linker to what it finds of Visual Studio
   itself: a launcher as `link` sets the toolchain's (`JOLT_LAUNCH_LIB`).
 - [x] Directories of the workspace and of the stage that hold an input can

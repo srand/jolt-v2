@@ -26,6 +26,7 @@
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
 #include <gopp/sys/windows/svc.hpp>
 #else
 #include <gopp/sys/unix.hpp>
@@ -547,6 +548,59 @@ int run(const std::vector<std::string>& a) {
         gopp::unix::CPUSet set;
         if (auto err = gopp::unix::SchedGetaffinity(0, &set)) return fail("sched_getaffinity", err);
         out(std::format("{}\n", set.Count()));
+        return 0;
+    }
+#endif
+#if defined(_WIN32)
+    if (cmd == "session") {
+        // What a job's logon session shows (SANDBOX-002 rule 15), and below
+        // it a process that this one starts, with NUL for its streams.
+        need(3);
+        std::vector<gopp::ptr<os::File>> open;
+        for (int k = 0; k < 60; ++k) {  // all open at once
+            auto [f, err] = os::OpenFile("NUL", os::O_RDWR_ | os::O_CREATE_ | os::O_TRUNC_, 0644);
+            if (err) return fail(std::format("NUL {}", k), err);
+            open.push_back(f);
+        }
+        const std::string much(200000, 'x');
+        for (auto& f : open) {
+            std::array<gopp::byte, 16> buf{};
+            if (auto [n, err] = f->Read(buf); n != 0) return fail("NUL read", err);
+            if (auto [n, err] = f->WriteString(much); err) return fail("NUL write", err);
+            if (auto [n, err] = f->Read(buf); n != 0) return fail("NUL read again", err);
+            f->Close();
+        }
+        for (int k = 0; k < 2000; ++k) {  // one after another
+            auto [f, err] = os::OpenFile("NUL", os::O_WRONLY_, 0);
+            if (err) return fail(std::format("NUL again {}", k), err);
+            if (auto [n, werr] = f->WriteString("x"); werr) return fail("NUL write", werr);
+            f->Close();
+        }
+        // Read at once, before the end is there, and more often than once.
+        for (int k = 0; k < 300; ++k) {
+            auto [f, err] = os::Open("NUL");
+            if (err) return fail(std::format("NUL to read {}", k), err);
+            for (int m = 0; m < (k % 100 ? 1 : 30); ++m) {
+                std::array<gopp::byte, 16> buf{};
+                if (auto [n, rerr] = f->Read(buf); n != 0) return fail("NUL read at once", rerr);
+            }
+            f->Close();
+        }
+        namespace windows = gopp::windows;
+        auto [pipe, perr] = windows::CreateNamedPipe(std::format("\\\\.\\pipe\\jolt-test-{}", os::Getpid()), windows::PIPE_ACCESS_DUPLEX_, windows::PIPE_TYPE_BYTE_, 1, 0, 0, 0, nullptr);
+        if (perr) return fail("pipe", perr);
+        (void)windows::CloseHandle(pipe);
+        auto [names, derr] = os::ReadDir("J:\\");
+        if (derr) return fail("J:", derr);
+        std::string line = a[1] + ":";
+        for (const auto& e : names) line += " " + e->Name().str();
+        if (auto err = os::WriteFile(a[2], line + "\n", 0644)) return fail(a[2], err);
+        if (a[1] == "0") return 0;
+        auto [exe, xerr] = os::Executable();
+        if (xerr) return fail("executable", xerr);
+        auto child = os::exec::Command(exe, helperArg, "session", std::to_string(std::stoi(a[1]) - 1), a[2] + "-child");
+        child->Dir = "J:\\";
+        if (auto err = child->Run()) return fail("child", err);
         return 0;
     }
 #endif

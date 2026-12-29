@@ -563,15 +563,20 @@ A job object is a group of processes that Windows manages as one.
   also list the directories on their `PATH` and those of the programs and
   files they read, because `cmd`, Node.js and Zig need it.
 - **The NUL device.** `NUL` is Windows's `/dev/null`. Go, Cargo, CMake,
-  Node.js and .NET open it for each program they start. Windows Server 2025
-  lets no AppContainer use it, so Jolt grants each job the use of it while
-  the job runs. Only an administrator may do that. For such rules on such a
-  machine, start `jolt` from an administrator's terminal, or run the worker
-  as a service with those rights. Without them those tools fail with an
-  access-denied error; C and C++ tasks build either way. The same goes for
-  the root directory of a drive, which Node.js looks at, and for the
-  service that says which drive a volume has, which Zig asks for its own
-  path.
+  Node.js and .NET open it for each program they start. Windows Server
+  lets no AppContainer use it, so there Jolt gives each job a `NUL` of its
+  own that does the same: reading finds nothing, and what is written is
+  dropped. You don't have to be an administrator. A program that asks what
+  kind of file `NUL` is finds a pipe there.
+- **Tools that an administrator installed.** A job may read a tool's files
+  only if Windows's permissions let AppContainers read them. Jolt adds that
+  permission itself where you may change it, as in a directory that you
+  installed the tool in. `C:\Program Files` mostly has it already. For
+  other directories, such as `C:\mingw64`, Jolt's error names an `icacls`
+  command that an administrator runs once.
+- **Zig on Windows Server.** Zig asks a Windows service for its own path,
+  which Windows Server refuses to an AppContainer. Zig tasks run on
+  Windows 11 and fail on Windows Server.
 - **Symbolic links.** A job can't create any: Windows refuses that in the
   sandbox. A task whose job writes links as outputs has to run on Linux or
   macOS.

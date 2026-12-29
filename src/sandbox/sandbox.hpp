@@ -135,13 +135,12 @@ struct Spec {
     std::vector<std::string> listed = {};
     // Windows only: the job runs more than a compiler, whose tools ask
     // where a path leads: it may see that each directory above what it may
-    // read exists, up to the drive's root (node looks at each), and ask the
-    // mount manager for a volume's drive letter (zig, for its own path).
+    // read exists, up to the drive's root (node looks at each), where the
+    // user may grant that.
     bool resolves_paths = false;
-    // Windows only: a directory that the job may read, where Jolt leaves a
-    // file named by the process id of each process of the job once it may
-    // create named pipes (LauncherMain waits for it).
-    std::string started = {};
+    // Windows only: a directory the job sees as the drive J: too, the same
+    // name for every job; it may do there what the mounts say of its path.
+    std::string drive = {};
     // Fixed paths (Mount's at) that stand for directories of the machine
     // when the job reads below them: a path below one that the job can't
     // read is a violation if the same path below its directory exists,

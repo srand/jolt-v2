@@ -90,6 +90,23 @@ std::optional<long> ProfileProcess(std::string_view name) {
     return pid;
 }
 
+std::string ReadableOnce(const std::string& path, const std::function<bool(const std::string&)>& packages_read) {
+    std::string out = path;
+    for (std::string d = above(path); !d.empty(); d = above(d)) {
+        if (!packages_read(d)) out = d;
+    }
+    return out;
+}
+
+std::string ReadableOnceHint(const std::string& path) {
+    std::string p = path;
+    std::replace(p.begin(), p.end(), '/', '\\');
+    return std::format(
+        "a job's sandbox can't read it, and you may not change its permissions. Install it in a directory of your own, or have an administrator run this "
+        "once, which lets sandboxed programs read it: icacls \"{}\" /grant \"*S-1-15-2-1:(OI)(CI)(RX)\"",
+        p);
+}
+
 std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     std::vector<Grant> out;
     std::map<std::string, std::size_t> at;  // key(path) -> index in out
@@ -110,7 +127,6 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     }
     if (!spec.tmp_at.empty() && key(spec.tmp_at) != key(spec.tmp)) return std::format("{} can't be shown at {} on Windows", spec.tmp, spec.tmp_at);
     if (!spec.home_at.empty() && key(spec.home_at) != key(spec.home)) return std::format("{} can't be shown at {} on Windows", spec.home, spec.home_at);
-    add(spec.started, Access::read);
     add(spec.tmp, Access::write);
     add(spec.home, Access::write);
     // Its working directory, which it can enter but not list, unless a
@@ -137,8 +153,6 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
             const bool listed = searched.contains(key(d)) || (spec.resolves_paths && key(d) == key(above(path))) || std::any_of(spec.listed.begin(), spec.listed.end(), [&](const std::string& l) { return !l.empty() && within(d, l); });
             add(d, listed ? Access::list : watched ? Access::enter : Access::see);
         }
-        // The drive's root, which above leaves out.
-        if (spec.resolves_paths && path.size() > 2 && path[1] == ':') add(path.substr(0, 2) + "/", Access::see);
     }
     return out;
 }

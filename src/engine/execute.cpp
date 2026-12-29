@@ -11188,7 +11188,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             return true;
         };
-        if (auto h = hosts.find("ninja"); h != hosts.end() && !launcher("ninja", h->second.exe)) return res;
         const ident::ToolchainSpec* msvc = !rt ? nullptr : t.spec.kind == "msvc" ? &t.spec : hostLinker && hostLinker->spec.kind == "msvc" ? &hostLinker->spec : nullptr;
         if (msvc) {
             if (!launcher("link", linkerOf(*msvc))) return res;
@@ -12010,6 +12009,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // whose include/node node-gyp builds against (NODE-001 rule 8).
     if (nodeJob) {
         std::erase_if(spec.env, [](const auto& kv) { return ident::NodeEnvironmentVariable(kv.first); });
+#if defined(_WIN32)
+        // node resolves a module's links by looking at each directory above
+        // it, up to the drive's root, which a job can't see there.
+        spec.env.emplace_back("NODE_PRESERVE_SYMLINKS", "1");
+        spec.env.emplace_back("NODE_PRESERVE_SYMLINKS_MAIN", "1");
+#endif
         if (!nodeOnly) {
             for (const char* v : {"CC", "CXX", "AR"}) std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
             spec.env.emplace_back("CC", t.spec.cc);
@@ -12288,21 +12293,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     spec.listed = {normal(root), stage};
     spec.resolves_paths = !job.kind.starts_with("cxx.");
 #if defined(_WIN32)
-    if (spec.resolves_paths) {
-        spec.started = slash(stage, "started");
-        os::MkdirAll(spec.started, 0777);
-    }
-    if (!launchers.empty()) {
-        launchEnv.emplace_back(LaunchStartedVariable, spec.started);
-        for (const auto& kv : launchEnv) spec.env.push_back(kv);
-        // The job's own program is started as it is.
-        if (auto h = hosts.find("ninja"); h != hosts.end() && !h->second.exe.empty()) {
-            const std::string to = launched(h->second.exe);
-            for (std::size_t k = 1; k < spec.argv.size(); ++k) {
-                for (std::size_t at = 0; (at = spec.argv[k].find(h->second.exe, at)) != std::string::npos; at += to.size()) spec.argv[k].replace(at, h->second.exe.size(), to);
-            }
-        }
-    }
+    for (const auto& kv : launchEnv) spec.env.push_back(kv);
 #endif
     if (auto [home, herr] = os::UserHomeDir(); !herr && !home.empty()) spec.watched.push_back(home.str());
     // jolt compdb: the compile's entry, its files named where they are

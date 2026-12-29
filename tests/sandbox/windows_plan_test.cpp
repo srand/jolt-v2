@@ -6,6 +6,7 @@
 // object's limits) is in sandbox_test.cpp, which skips without a sandbox.
 #include "sandbox/sandbox.hpp"
 #include "sandbox/windows_plan.hpp"
+#include "sandbox/windows_session.hpp"
 
 #include <gtest/gtest.h>
 
@@ -181,20 +182,59 @@ TEST(SANDBOX001, WindowsADirectoryOfTheWorkspaceThatHoldsAnInputCanBeListed) {
 }
 
 // A job whose tools resolve paths lists the directory of what it reads and
-// sees each one above it, up to the drive's root (SANDBOX-001 rule 20).
-TEST(SANDBOX001, WindowsAToolSeesTheDirectoriesUpToTheDrivesRoot) {
+// sees each one above it, but not the drive's root, whose permissions are an
+// administrator's to change (SANDBOX-001 rule 20).
+TEST(SANDBOX001, WindowsAToolSeesTheDirectoriesBelowTheDrivesRoot) {
     Spec s;
     s.mounts = {{"C:/tools/node/node.exe", false}};
     s.resolves_paths = true;
     EXPECT_EQ(grantsOf(s), (std::vector<win::Grant>{{"C:/tools/node/node.exe", win::Access::read},
                                                     {"C:/tools/node", win::Access::list},
-                                                    {"C:/tools", win::Access::see},
-                                                    {"C:/", win::Access::see}}));
+                                                    {"C:/tools", win::Access::see}}));
     // cmd.exe lists a directory of PATH to find a program in it.
     s.env = {{"Path", "C:\\tools;C:\\other"}};
     EXPECT_EQ(grantsOf(s).at(2), (win::Grant{"C:/tools", win::Access::list}));
     s.resolves_paths = false;
     EXPECT_EQ(grantsOf(s).size(), 1u);
+}
+
+// A toolchain whose permissions the user can't change is one that an
+// administrator makes readable once, as a whole (SANDBOX-001 rule 2).
+TEST(SANDBOX001, WindowsAToolchainAnAdministratorInstalledIsMadeReadableOnce) {
+    auto none = [](const std::string&) { return false; };
+    EXPECT_EQ(win::ReadableOnce("C:/mingw64/bin/ar.exe", none), "C:/mingw64");
+    EXPECT_EQ(win::ReadableOnce("C:/tool.exe", none), "C:/tool.exe");
+    auto programs = [](const std::string& p) { return p == "C:/Program Files"; };
+    EXPECT_EQ(win::ReadableOnce("C:/Program Files/node/node.exe", programs), "C:/Program Files/node");
+    auto all = [](const std::string&) { return true; };  // but the file itself
+    EXPECT_EQ(win::ReadableOnce("C:/Program Files/node/node.exe", all), "C:/Program Files/node/node.exe");
+    EXPECT_NE(win::ReadableOnceHint("C:/mingw64").find("icacls \"C:\\mingw64\" /grant \"*S-1-15-2-1:(OI)(CI)(RX)\""), std::string::npos);
+}
+
+// What the helper of a job's logon session is asked arrives as it was sent
+// (SANDBOX-002 rule 15), empty words among it.
+TEST(SANDBOX002, WindowsASessionsHelperReadsWhatItIsAsked) {
+    win::StartRequest r;
+    r.program = "C:/Program Files/go/go.exe";
+    r.cwd = "C:/ws";
+    r.drive = "C:/ws/.jolt/stage";
+    r.sid = "S-1-15-2-1";
+    r.network = true;
+    r.job = 12;
+    r.out = 0xffffffffffULL;
+    r.err = 16;
+    r.args = {"go", "", "build"};
+    r.env = {"A=1", "B="};
+    const std::string frame = win::Frame(win::StartFields(r));
+    const std::size_t size = static_cast<unsigned char>(frame[0]) + 256u * static_cast<unsigned char>(frame[1]);
+    ASSERT_EQ(frame.size(), size + 4);
+    auto got = win::ParseStart(win::Fields(std::string_view(frame).substr(4)));
+    ASSERT_TRUE(got);
+    EXPECT_EQ(*got, r);
+    EXPECT_FALSE(win::ParseStart({"start", "x"}));
+    auto more = win::StartFields(r);
+    more[10] = "99";  // more arguments than there are
+    EXPECT_FALSE(win::ParseStart(more));
 }
 
 // The program of a Ninja edge's command, one line on Windows (NINJA-001 rule 7).

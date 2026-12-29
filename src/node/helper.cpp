@@ -191,7 +191,8 @@ std::vector<std::pair<std::string, std::string>> npmEnvironment(const Options& o
     std::string path = filepath::Dir(o.value("node")).str();
     if (auto p = gos::Getenv("PATH").str(); !p.empty()) path += pathSeparator + p;
     const std::string tmp = o.value("tmp");
-    return {{"PATH", path},
+    std::vector<std::pair<std::string, std::string>> env = {
+            {"PATH", path},
             {"npm_config_cache", filepath::Join(tmp, "npm-cache").str()},
             {"npm_config_logs_dir", filepath::Join(tmp, "npm-logs").str()},
             {"npm_config_update_notifier", "false"},
@@ -199,6 +200,13 @@ std::vector<std::pair<std::string, std::string>> npmEnvironment(const Options& o
             {"npm_config_audit", "false"},
             {"npm_config_offline", "true"},
             {"npm_config_userconfig", filepath::Join(tmp, "npmrc").str()}};
+#if defined(_WIN32)
+    // As the job's own (execute.cpp).
+    for (const char* v : {"NODE_PRESERVE_SYMLINKS", "NODE_PRESERVE_SYMLINKS_MAIN"}) {
+        if (auto value = gos::Getenv(v).str(); !value.empty()) env.emplace_back(v, value);
+    }
+#endif
+    return env;
 }
 
 // Runs node with npm-cli.js and args in dir, what it prints going to the

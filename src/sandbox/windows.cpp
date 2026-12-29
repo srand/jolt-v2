@@ -9,7 +9,8 @@
 // with an access-denied error, except what grants ALL APPLICATION PACKAGES
 // access (SANDBOX-001 rule 15). Without the internetClient capabilities
 // the command has no network, and no loopback; caps.network gives them
-// (SANDBOX-004). The command starts in a job object that kills every
+// (SANDBOX-004). The command starts in a logon session with device names of
+// its own (windows_session.hpp, SANDBOX-002 rule 15), in a job object that kills every
 // process of the job when it closes, with the affinity of the CPUs given and
 // NUMBER_OF_PROCESSORS their number (SANDBOX-002 rule 14), in a process
 // group of its own, which its time limit sends CTRL_BREAK_EVENT before the
@@ -26,11 +27,11 @@
 #include "files/acl.hpp"
 #include "files/sys.hpp"
 #include "sandbox/windows_plan.hpp"
+#include "sandbox/windows_session.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
-#include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
@@ -60,8 +61,7 @@ std::string errText(const gopp::error& err) { return err ? err->Error().str() : 
 // named by its SID with the profile's name as its value Moniker.
 constexpr std::string_view MappingsKey = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
 
-// Removes the entries of an AppContainer from the devices, and from the
-// drive's root and the other directories above the user's home and the
+// Removes the entries of an AppContainer from the directories above the user's home and the
 // working directory.
 void removeEntries(const ptr<windows::SID>& sid);
 
@@ -97,25 +97,24 @@ std::atomic<std::uint64_t> profiles{0};
 
 std::string newProfileName() { return win::ProfileName(static_cast<long>(os::Getpid()), profiles.fetch_add(1), randomBits()); }
 
-// The capabilities of a job with caps.network (SANDBOX-004): the
-// internet as a client and a server, and the private networks. Without
-// them an AppContainer has no network at all.
-std::variant<std::vector<windows::SIDAndAttributes>, std::string> networkCapabilities() {
-    std::vector<windows::SIDAndAttributes> caps;
-    for (auto type : {windows::WinCapabilityInternetClientSid, windows::WinCapabilityInternetClientServerSid,
-                      windows::WinCapabilityPrivateNetworkClientServerSid}) {
-        auto [sid, err] = windows::CreateWellKnownSid(type);
-        if (err) return std::format("the network capabilities' SIDs can't be made: {}", errText(err));
-        caps.push_back({sid, windows::SE_GROUP_ENABLED_});
+// CreateAppContainerProfile, again for up to two seconds while it fails with
+// ERROR_BAD_ENVIRONMENT, as it did on Windows Server for a new user whose
+// first profiles several processes made at once.
+std::pair<ptr<windows::SID>, gopp::error> createProfile(const std::string& name, const std::string& description,
+                                                        const std::vector<windows::SIDAndAttributes>& caps) {
+    const gopp::error badEnvironment = syscall::errnoError(10);
+    for (int tries = 0;; ++tries) {
+        auto [sid, err] = windows::CreateAppContainerProfile(name, name, description, caps);
+        if (!err || tries == 20 || !gopp::errors::Is(err, badEnvironment)) return {sid, err};
+        time::Sleep(100 * time::Millisecond);
     }
-    return caps;
 }
 
 // What the probe found missing, or nothing (once per process).
 std::optional<std::string> probe() {
     deleteLeftoverProfiles();
     const std::string name = newProfileName();
-    auto [sid, perr] = windows::CreateAppContainerProfile(name, name, "Jolt's sandbox probe", {});
+    auto [sid, perr] = createProfile(name, "Jolt's sandbox probe", {});
     if (perr) {
         return std::format(
             "the Windows sandbox can't be set up: an AppContainer profile can't be created (CreateAppContainerProfile: {}); a job runs only in "
@@ -134,111 +133,12 @@ std::optional<std::string> probe() {
         return std::format("the Windows sandbox can't be set up: a job object can't kill its processes when it closes (SetInformationJobObject: {})",
                            errText(serr));
     }
+    // The logon session a job runs in, kept for the first.
+    auto session = win::Session::Take();
+    if (auto* e = std::get_if<std::string>(&session)) return std::format("the Windows sandbox can't be set up: {}", *e);
+    win::Session::Release(std::get<0>(session));
     return std::nullopt;
 }
-
-constexpr const char* nulDevice = "\\\\.\\NUL";
-constexpr const char* mountManager = "\\\\.\\MountPointManager";
-
-// The device map of the jobs' processes (syscall::SysProcAttr::DeviceMap),
-// 0 if it can't be made: \\.\pipe leads to the part of the named pipes that
-// is the AppContainer's own, \\.\pipe\LOCAL, the only one where it may
-// create a pipe. ninja creates one for each command it runs, by a name of
-// its own.
-windows::Handle deviceMap() {
-    static const windows::Handle map = [] -> windows::Handle {
-        // Looked up in by everyone, AppContainers included; the link is
-        // added by its owner, this process's user.
-        auto [sd, err] = windows::SecurityDescriptorFromString("D:(A;;GRGX;;;WD)(A;;GRGX;;;AC)(A;;GA;;;OW)");
-        if (err) return 0;
-        windows::SecurityAttributes attr;
-        attr.Length = sizeof(attr);
-        attr.SecurityDescriptor = sd->Pointer();
-        auto [dir, derr] = windows::NtCreateDirectoryObject(&attr);
-        if (derr) return 0;
-        // The link lives while its handle is open: as long as this process.
-        auto [link, lerr] = windows::NtCreateSymbolicLinkObject(dir, "pipe", "\\Device\\NamedPipe\\LOCAL", &attr);
-        (void)link;
-        if (lerr) {
-            (void)windows::CloseHandle(dir);
-            return 0;
-        }
-        return dir;
-    }();
-    return map;
-}
-
-// Gives every process that a job starts the device map of its first one,
-// which Windows doesn't pass on: Windows reports each new process of the
-// job object. A process runs meanwhile, so that one that creates a named
-// pipe at once may come too soon; Jolt's launcher waits for the file named
-// by the process id in started.
-class DeviceMapper {
-public:
-    DeviceMapper(windows::Handle job, std::string started) : job_(job), started_(std::move(started)) {
-        if (!deviceMap()) return;
-        auto [port, err] = windows::CreateIoCompletionPort(windows::InvalidHandle, 0, 0, 1);
-        if (err) return;
-        // JOBOBJECT_ASSOCIATE_COMPLETION_PORT
-        struct {
-            uintptr CompletionKey;
-            windows::Handle CompletionPort;
-        } with{0, port};
-        auto [n, serr] = windows::SetInformationJobObject(job, windows::JobObjectAssociateCompletionPortInformation, &with, sizeof(with));
-        (void)n;
-        if (serr) {
-            (void)windows::CloseHandle(port);
-            return;
-        }
-        port_ = port;
-        wg_.Go([this] { serve(); });
-    }
-    // Once the job's processes have ended.
-    ~DeviceMapper() {
-        if (!port_) return;
-        (void)windows::PostQueuedCompletionStatus(port_, 0, endKey, nullptr);
-        wg_.Wait();
-        (void)windows::CloseHandle(port_);
-    }
-    DeviceMapper(const DeviceMapper&) = delete;
-    DeviceMapper& operator=(const DeviceMapper&) = delete;
-
-private:
-    void serve() {
-        // JOB_OBJECT_MSG_NEW_PROCESS, _EXIT_PROCESS and
-        // _ABNORMAL_EXIT_PROCESS, whose process id takes the place of the
-        // OVERLAPPED.
-        constexpr uint32 newProcess = 6, exitProcess = 7, abnormalExit = 8;
-        for (;;) {
-            uint32 message = 0;
-            uintptr k = 0;
-            windows::Overlapped* o = nullptr;
-            if (windows::GetQueuedCompletionStatus(port_, &message, &k, &o, windows::INFINITE_) || k == endKey) return;
-            const auto pid = static_cast<uint32>(reinterpret_cast<uintptr>(o));
-            const std::string file = started_.empty() ? std::string() : filepath::Join(started_, std::to_string(pid)).str();
-            if (message == newProcess && map(pid)) {
-                if (!file.empty()) (void)os::WriteFile(file, std::string_view(), 0600);
-            } else if ((message == exitProcess || message == abnormalExit) && !file.empty()) {
-                (void)os::Remove(file);  // its id may be another's next
-            }
-        }
-    }
-    bool map(uint32 pid) const {
-        constexpr uint32 setInformation = 0x0200;  // PROCESS_SET_INFORMATION
-        auto [p, err] = windows::OpenProcess(setInformation | windows::PROCESS_QUERY_LIMITED_INFORMATION_, false, pid);
-        if (err) return false;
-        // It may have ended, and its id be a process's outside the job.
-        bool ours = false;
-        const bool done = !windows::IsProcessInJob(p, job_, &ours) && ours && !windows::SetProcessDeviceMap(p, deviceMap());
-        (void)windows::CloseHandle(p);
-        return done;
-    }
-
-    static constexpr uintptr endKey = 1;
-    windows::Handle job_, port_ = 0;
-    std::string started_;
-    gopp::sync::WaitGroup wg_;
-};
 
 // The ACL entries of a job's AppContainer: added to a file's or
 // directory's DACL, and removed when the command ends. A DACL is read,
@@ -292,8 +192,8 @@ windows::ACCESS_MASK maskOf(win::Access a) {
 bool alone(win::Access a) { return a == win::Access::see || a == win::Access::enter || a == win::Access::list; }
 
 // changeAcl for see, enter and list, whose entry nothing below the directory
-// inherits, and for a device (what says which rights): through a handle, as
-// a kernel object's, which changes this directory or device alone.
+// inherits: through a handle, as a kernel object's, which changes this
+// directory alone.
 // SetNamedSecurityInfo goes through the whole tree below, which takes a
 // second and a half for 20,000 files.
 gopp::error changeAlone(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode, windows::ACCESS_MASK rights) {
@@ -360,20 +260,9 @@ public:
     explicit Granted(ptr<windows::SID> sid) : sid_(std::move(sid)) {}
     ~Granted() {
         for (const auto& [path, access, dir] : done_) (void)changeAcl(path, sid_, windows::REVOKE_ACCESS_, access, dir);
-        for (const char* d : devices_) (void)changeAlone(d, sid_, windows::REVOKE_ACCESS_, 0);
     }
     Granted(const Granted&) = delete;
     Granted& operator=(const Granted&) = delete;
-
-    // Grants the devices that Windows Server 2025 lets no AppContainer
-    // open: NUL (SANDBOX-002 rule 1), which most programs that start others
-    // open for them (go, cargo, cmake, node), and the mount manager, for a
-    // job that resolves paths. Their DACLs are the administrators' to
-    // change: without their rights, a job runs without them.
-    void GrantDevices(bool resolves_paths) {
-        if (!changeAlone(nulDevice, sid_, windows::GRANT_ACCESS_, windows::FILE_GENERIC_READ_ | windows::FILE_GENERIC_WRITE_)) devices_.push_back(nulDevice);
-        if (resolves_paths && !changeAlone(mountManager, sid_, windows::GRANT_ACCESS_, windows::FILE_GENERIC_READ_)) devices_.push_back(mountManager);
-    }
 
     // Grants g; a path that doesn't exist is left out, as Linux mounts
     // only what exists, and a read of a path that every AppContainer may
@@ -390,6 +279,13 @@ public:
             // A directory above, whose DACL the user may not change: the
             // job may read what it was granted below it all the same.
             if (alone(g.access)) return std::nullopt;
+            if (g.access == win::Access::read && gopp::errors::Is(err, windows::ERROR_ACCESS_DENIED_)) {
+                return std::format("{}: {}", g.path, win::ReadableOnceHint(win::ReadableOnce(g.path, [](const std::string& p) {
+                                       auto d = files::ReadDacl(p);
+                                       auto* dacl = std::get_if<files::Dacl>(&d);
+                                       return dacl && files::AllPackagesRead(*dacl);
+                                   })));
+            }
             return std::format("{}: can't grant the job access: {}", g.path, errText(err));
         }
         done_.push_back({g.path, g.access, dir});
@@ -404,11 +300,10 @@ private:
     };
     ptr<windows::SID> sid_;
     std::vector<Done> done_;
-    std::vector<const char*> devices_;
 };
 
 void removeEntries(const ptr<windows::SID>& sid) {
-    std::vector<std::string> on = {nulDevice, mountManager};
+    std::vector<std::string> on;
     auto [home, herr] = os::UserHomeDir();
     auto [cwd, cerr] = os::Getwd();
     if (herr) home = string();
@@ -465,7 +360,7 @@ std::vector<std::string> NetworkFiles() {
     return {};
 }
 
-std::optional<int> InitMain(int, char**) { return std::nullopt; }
+std::optional<int> InitMain(int argc, char** argv) { return win::HelperMain(argc, argv); }
 
 // Image ids are Linux's user namespaces' (ADR-0022).
 std::variant<ImageIds, std::string> MachineImageIds() { return std::string("subordinate ids are Linux's"); }
@@ -528,7 +423,7 @@ Result Run(const Spec& spec) {
     // Its AppContainer, with the network only for caps.network (SANDBOX-004).
     std::vector<windows::SIDAndAttributes> caps;
     if (spec.network) {
-        auto n = networkCapabilities();
+        auto n = win::NetworkCapabilities();
         if (auto* e = std::get_if<std::string>(&n)) {
             res.error = *e;
             return res;
@@ -538,7 +433,7 @@ Result Run(const Spec& spec) {
     Profile profile;
     profile.name = newProfileName();
     {
-        auto [sid, err] = windows::CreateAppContainerProfile(profile.name, profile.name, "a Jolt job (SANDBOX-001)", caps);
+        auto [sid, err] = createProfile(profile.name, "a Jolt job (SANDBOX-001)", caps);
         if (err) {
             res.error = std::format("can't create the job's AppContainer profile {}: {}", profile.name, errText(err));
             return res;
@@ -551,7 +446,6 @@ Result Run(const Spec& spec) {
     }
     if (!spec.tmp.empty()) (void)os::MkdirAll(win::ContainerTemp(spec.tmp, profile.name), 0777);
     Granted granted(profile.sid);
-    granted.GrantDevices(spec.resolves_paths);
     for (const auto& g : std::get<0>(grants)) {
         if (auto e = granted.Grant(g)) {
             res.error = *e;
@@ -601,32 +495,36 @@ Result Run(const Spec& spec) {
         res.error = std::format("can't start the command: {}", errText(eperr));
         return res;
     }
-    auto cmd = make_ptr<os::exec::Cmd>();
-    cmd->Path = string(*prog);
-    cmd->Args = append(cmd->Args, string(win::NameOfItself(spec.argv[0])));
-    for (std::size_t i = 1; i < spec.argv.size(); ++i) cmd->Args = append(cmd->Args, string(spec.argv[i]));
-    for (const auto& [k, v] : env) cmd->Env = append(cmd->Env, string(k + "=" + v));
-    cmd->Dir = string(spec.cwd);
-    cmd->Stdout = outW;
-    cmd->Stderr = errW;
-    windows::SECURITY_CAPABILITIES security;
-    security.AppContainerSid = profile.sid;
-    security.Capabilities = caps;
-    syscall::SysProcAttr attr;
-    // A process group of its own, for CTRL_BREAK_EVENT (SANDBOX-003); Ctrl-C
-    // on the client's console doesn't reach it (ENGINE-003).
-    attr.CreationFlags = windows::CREATE_NEW_PROCESS_GROUP_;
-    attr.JobObject = job;
-    attr.DeviceMap = deviceMap();
-    attr.CmdLine = string(spec.command_line);
-    attr.ProcThreadAttributes = {security.ProcThreadAttribute()};
-    cmd->SysProcAttr = attr;
+    // Its logon session, whose helper starts the command (SANDBOX-002 rule
+    // 15).
+    win::StartRequest start;
+    // The helper's directory is another.
+    auto absolute = [](const std::string& p) {
+        if (p.empty()) return p;
+        auto [a, err] = filepath::Abs(p);
+        return err ? p : a.str();
+    };
+    start.program = absolute(*prog);
+    start.command_line = spec.command_line;
+    start.cwd = absolute(spec.cwd);
+    start.drive = absolute(spec.drive);
+    start.sid = profile.sid->String().str();
+    start.network = spec.network;
+    start.args.push_back(win::NameOfItself(spec.argv[0]));
+    start.args.insert(start.args.end(), spec.argv.begin() + 1, spec.argv.end());
+    for (const auto& [k, v] : env) start.env.push_back(k + "=" + v);
+    auto took = win::Session::Take();
+    if (auto* e = std::get_if<std::string>(&took)) {
+        for (const auto& f : {outR, outW, errR, errW}) (void)f->Close();
+        res.error = *e;
+        return res;
+    }
+    const auto session = std::get<0>(std::move(took));
 
     auto parts = std::make_shared<Parts>();
     parts->on_output = spec.on_output;
-    std::optional<DeviceMapper> mapper;
-    if (spec.resolves_paths) mapper.emplace(job, spec.started);
-    gopp::error err = cmd->Start();
+    auto process = session->Start(std::move(start), job, windows::Handle(outW->Fd()), windows::Handle(errW->Fd()));
+    const auto* failed = std::get_if<std::string>(&process);
     (void)outW->Close();
     (void)errW->Close();
     gopp::sync::WaitGroup readers;
@@ -643,31 +541,34 @@ Result Run(const Spec& spec) {
         ptr<time::Timer> first, kill;
     };
     auto lim = std::make_shared<Limit>();
-    if (!err) {
+    uint32 exitCode = 0;
+    gopp::error err;
+    if (!failed) {
+        windows::Handle command = std::get<windows::Handle>(process);
         if (spec.cancel) spec.cancel->Attach([job] { (void)windows::TerminateJobObject(job, 1); });
         if (spec.timeout) {
             const auto grace = spec.grace;
-            const auto pid = static_cast<uint32>(cmd->Process->Pid);
             std::lock_guard lock(lim->mu);
-            lim->first = time::AfterFunc(time::Duration(*spec.timeout), [lim, job, pid, grace] {
+            lim->first = time::AfterFunc(time::Duration(*spec.timeout), [lim, job, session, grace] {
                 std::lock_guard lock(lim->mu);
                 if (lim->done) return;
                 lim->timed_out = true;
-                (void)windows::GenerateConsoleCtrlEvent(windows::CTRL_BREAK_EVENT_, pid);
+                session->Break();
                 lim->kill = time::AfterFunc(time::Duration(grace), [lim, job] {
                     std::lock_guard lock(lim->mu);
                     if (!lim->done) (void)windows::TerminateJobObject(job, 1);
                 });
             });
         }
-        err = cmd->Wait();
+        err = windows::WaitForSingleObject(command, windows::INFINITE_).second;
+        if (!err) err = syscall::GetExitCodeProcess(command, &exitCode);
+        (void)windows::CloseHandle(command);
         if (spec.cancel) spec.cancel->Detach();
     }
     // Every process it started that still runs is killed when its command
     // ends (SANDBOX-001 rule 11), which closes their ends of the pipes.
     (void)windows::TerminateJobObject(job, 1);
     readers.Wait();
-    mapper.reset();
     bool timedOut = false;
     {
         std::lock_guard lock(lim->mu);
@@ -676,6 +577,7 @@ Result Run(const Spec& spec) {
         if (lim->first) lim->first->Stop();
         if (lim->kill) lim->kill->Stop();
     }
+    win::Session::Release(session);
     {
         std::lock_guard lock(parts->mu);
         res.parts = std::move(parts->parts);
@@ -686,11 +588,11 @@ Result Run(const Spec& spec) {
         res.error = "stopped: the job was cancelled";
         return res;
     }
-    if (!cmd->ProcessState) {
-        res.error = std::format("can't start the command {}: {}", *prog, errText(err));
+    if (failed || err) {
+        res.error = std::format("can't start the command {}: {}", *prog, failed ? *failed : errText(err));
         return res;
     }
-    res.exit_code = cmd->ProcessState->ExitCode();
+    res.exit_code = static_cast<int>(exitCode);
     res.timed_out = timedOut;
     return res;
 }

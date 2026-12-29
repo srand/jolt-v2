@@ -29,9 +29,10 @@ std::uint32_t FileRights(std::uint32_t mask) {
     return out;
 }
 
-bool AllPackagesRead(const Dacl& dacl) {
+namespace {
+
+bool allPackagesMay(const Dacl& dacl, std::uint32_t want) {
     if (!dacl.present) return true;
-    constexpr std::uint32_t want = fileGenericRead | fileGenericExecute;
     std::uint32_t allowed = 0, denied = 0;
     for (const auto& a : dacl.entries) {
         if (a.inherit_only || a.sid != "S-1-15-2-1") continue;
@@ -39,6 +40,12 @@ bool AllPackagesRead(const Dacl& dacl) {
     }
     return (allowed & want) == want && (denied & want) == 0;
 }
+
+}  // namespace
+
+bool AllPackagesRead(const Dacl& dacl) { return allPackagesMay(dacl, fileGenericRead | fileGenericExecute); }
+
+bool AllPackagesReadWrite(const Dacl& dacl) { return allPackagesMay(dacl, fileGenericRead | fileGenericWrite); }
 
 bool OwnerSideSid(const std::string& sid) { return sid == "S-1-5-18" || sid == "S-1-5-32-544" || sid == "S-1-3-4"; }
 
@@ -77,10 +84,9 @@ std::string AccountOf(const std::string& sid) {
     return domain.empty() ? name.str() : domain.str() + "\\" + name.str();
 }
 
-std::variant<Dacl, std::string> ReadDacl(const std::string& path) {
-    auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_,
-                                                   windows::OWNER_SECURITY_INFORMATION_ | windows::DACL_SECURITY_INFORMATION_);
-    if (err) return std::format("{}: can't read its ACL: {}", path, errText(err));
+namespace {
+
+std::variant<Dacl, std::string> daclOf(const std::string& path, const gopp::ptr<windows::SECURITY_DESCRIPTOR>& sd) {
     Dacl out;
     auto [owner, odef, oerr] = sd->Owner();
     (void)odef;
@@ -109,6 +115,25 @@ std::variant<Dacl, std::string> ReadDacl(const std::string& path) {
         out.entries.push_back(std::move(a));
     }
     return out;
+}
+
+}  // namespace
+
+std::variant<Dacl, std::string> ReadDacl(const std::string& path) {
+    auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_,
+                                                   windows::OWNER_SECURITY_INFORMATION_ | windows::DACL_SECURITY_INFORMATION_);
+    if (err) return std::format("{}: can't read its ACL: {}", path, errText(err));
+    return daclOf(path, sd);
+}
+
+bool AllPackagesUseDevice(const std::string& path) {
+    auto [h, oerr] = windows::CreateFile(path, windows::READ_CONTROL_, windows::FILE_SHARE_READ_ | windows::FILE_SHARE_WRITE_, nullptr, windows::OPEN_EXISTING_, 0, 0);
+    if (oerr) return false;
+    auto [sd, err] = windows::GetSecurityInfo(h, windows::SE_KERNEL_OBJECT_, windows::OWNER_SECURITY_INFORMATION_ | windows::DACL_SECURITY_INFORMATION_);
+    (void)windows::CloseHandle(h);
+    if (err) return false;
+    auto dacl = daclOf(path, sd);
+    return std::holds_alternative<Dacl>(dacl) && AllPackagesReadWrite(std::get<Dacl>(dacl));
 }
 
 ExposedResult ExposedTo(const std::string& path) {

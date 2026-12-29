@@ -32,6 +32,10 @@
 //   procs                          prints the number of processes /proc shows
 //   nproc                          prints the number of CPUs it may run on
 //   devices                        writes /dev/null and /dev/zero, reads 16 bytes of /dev/urandom
+//   session <depth> <file>         on Windows: uses NUL, a named pipe and J: as a job's logon
+//                                  session shows them (SANDBOX-002), writes what J: holds to
+//                                  file, and has a process it starts do the same, depth times,
+//                                  each with "-child" after the file's name
 //   connect <ip> <port>            connects over TCP; prints why it failed
 //   fetch <ip> <port> <file>       connects over TCP and writes what the server sends to file;
 //                                  fails if it can't connect, printing why

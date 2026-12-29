@@ -55,6 +55,14 @@ struct Grant {
 // every path at its real one (SANDBOX-001 rule 18): an error naming it.
 std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec);
 
+// The path to let every AppContainer read, once, so that jobs can read path,
+// whose permissions the user can't change: the uppermost directory that
+// holds it, below its drive's root, which they can't read yet, or path
+// itself. packages_read says whether they can read a path.
+std::string ReadableOnce(const std::string& path, const std::function<bool(const std::string&)>& packages_read);
+// What the user is told of it: the command that an administrator runs once.
+std::string ReadableOnceHint(const std::string& path);
+
 // The command's environment (SANDBOX-001 rule 9): the Spec's, with
 // NUMBER_OF_PROCESSORS the number of CPUs given (SANDBOX-002 rule 14), or
 // machine_cpus if none were, and LOCALAPPDATA the job's temp directory, in

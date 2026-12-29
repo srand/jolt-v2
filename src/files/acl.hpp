@@ -44,6 +44,9 @@ std::uint32_t FileRights(std::uint32_t mask);
 // AppContainer, read and execute the object (SANDBOX-001 rule 15).
 bool AllPackagesRead(const Dacl& dacl);
 
+// Whether a device's DACL lets every AppContainer read and write it.
+bool AllPackagesReadWrite(const Dacl& dacl);
+
 // The well-known SIDs that may hold access to an owner-only file besides
 // its owner: SYSTEM (S-1-5-18), the Administrators group (S-1-5-32-544),
 // and OWNER RIGHTS (S-1-3-4), which is the owner.
@@ -58,6 +61,10 @@ std::optional<Ace> Exposing(const std::vector<Ace>& dacl, bool has_dacl, const s
 // On Windows, path's owner and DACL, the entries' accounts not looked up;
 // on Linux and macOS an error.
 std::variant<Dacl, std::string> ReadDacl(const std::string& path);
+
+// On Windows, whether every AppContainer may read and write the device
+// path, such as "\\\\.\\NUL"; false if its ACL can't be read, or elsewhere.
+bool AllPackagesUseDevice(const std::string& path);
 
 // On Windows, the account a SID's string form names, DOMAIN\name
 // (BUILTIN\Users), or the SID where it names none.
