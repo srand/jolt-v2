@@ -9,8 +9,9 @@
 // In a build that audits, macOS logs each denial with the job's tag, and
 // they are read from the unified log, which an administrator's account can
 // read (SANDBOX-011 rule 9): one `log stream` runs while audited jobs do.
-// After a job's command, a process of Jolt's own makes one more denial, and
-// once that one is read, so are all of the job's.
+// Beside it runs a process of Jolt's, the pump, whose denials tell when all
+// of a job's have been read, and stand in for those that macOS doesn't log
+// (darwin_plan.hpp, LogGaps).
 //
 // A job never runs without a sandbox (SANDBOX-001 rule 1). Linux's builds
 // compile this file to nothing.
@@ -20,7 +21,6 @@
 
 #include "files/sys.hpp"
 #include "sandbox/darwin_plan.hpp"
-#include "util/text.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/chan.hpp>
@@ -36,6 +36,9 @@
 #include <gopp/time.hpp>
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
 #include <format>
 #include <map>
 #include <mutex>
@@ -43,6 +46,7 @@
 #include <random>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <string>
 #include <vector>
@@ -54,15 +58,12 @@ namespace unix = gopp::unix;
 
 namespace {
 
-// "<jolt> __jolt-sandbox-init <profile's file> <program> <argv>..." and
-// "<jolt> __jolt-sandbox-marker <tag>".
-constexpr std::string_view initArg = "__jolt-sandbox-init", markerArg = "__jolt-sandbox-marker";
+// "<jolt> __jolt-sandbox-init <profile's file> <program> <argv>...",
+// "<jolt> __jolt-sandbox-probe" and "<jolt> __jolt-sandbox-pump <id>".
+constexpr std::string_view initArg = "__jolt-sandbox-init", probeArg = "__jolt-sandbox-probe", pumpArg = "__jolt-sandbox-pump";
 // The pipe on which the init says why it couldn't confine itself; closed
 // when it becomes the command.
 constexpr int errorPipe = 3;
-// What a marker is denied to create: a path of its own, as macOS may log
-// equal denials as one.
-std::string markerFile(std::string_view tag) { return std::format("/private/tmp/{}", tag.empty() ? "jolt-probe" : tag); }
 
 std::string errText(const gopp::error& err) { return err ? err.Error().str() : std::string("unknown error"); }
 
@@ -149,11 +150,77 @@ ptr<os::exec::Cmd> self(const std::vector<std::string>& args) {
 
 // ---- the denials of a build that audits
 
+// A steady clock's time, the same for every process of the machine.
+std::int64_t steadyNow() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// The pump (darwin_plan.hpp), a process of its own: "<jolt>
+// __jolt-sandbox-pump <id>", which makes denials around each minute's
+// start until that shows in the log. Its standard input tells it: "w <time>"
+// when a minute started, "b" for a burst now, "q" that it needn't look for
+// minutes. It ends with its input.
+int pumpMain(const std::string& id) {
+    if (auto err = unix::SandboxInit(mac::PumpProfile())) {
+        (void)os::Stderr.WriteString(errText(err));
+        return 125;
+    }
+    auto lines = make_chan<std::string>(64);
+    go([lines]() mutable {
+        auto in = make_ptr<bufio::Reader>(os::NewFile(0, "the audit"));
+        for (;;) {
+            auto [line, err] = in->ReadString('\n');
+            if (err) break;
+            lines.send(line.str());
+        }
+        lines.close();
+    });
+    mac::PumpEntry e;
+    e.id = id;
+    auto denied = [&](int n) {
+        for (int k = 0; k < n; ++k, ++e.seq) {
+            e.time = steadyNow();
+            auto [f, err] = os::OpenFile(mac::PumpPath(e), os::O_WRONLY_ | os::O_CREATE_, 0600);
+            if (!err) (void)f->Close();
+        }
+    };
+    constexpr std::int64_t ms = 1'000'000;
+    std::int64_t minute = 0;  // when the last one started; 0: to be found
+    bool looks = true, ended = false;
+    int made = 0;  // since it looks for the next minute
+    denied(2 * mac::LogGaps::Unlogged);
+    while (!ended) {
+        const std::int64_t wait = looks ? minute + mac::LogGaps::Minute - 5 * ms - steadyNow() : 60'000 * ms;
+        if (wait <= 0) {
+            // Close together when a known minute ends, so that nothing else
+            // gets between them.
+            denied(1);
+            ++made;
+        } else {
+            made = 0;
+        }
+        const auto pause = std::chrono::nanoseconds(wait > 0 ? wait : minute != 0 && made < 100 ? ms / 2 : 5 * ms);
+        select(recv(lines,
+                     [&](std::string line, bool ok) {
+                         if (!ok) ended = true;
+                         else if (line == "b\n") denied(mac::LogGaps::Unlogged + 2);
+                         else if (line == "q\n") looks = false;
+                         else if (line.starts_with("w ")) (void)std::from_chars(line.data() + 2, line.data() + line.size(), minute);
+                     }),
+               recv(time::After(time::Duration(pause)), [](time::Time) {}));
+    }
+    return 0;
+}
+
 class AuditLog {
 public:
-    // Gives a job its tag, for its denials. The log is read from the first
-    // job's Begin to the last one's End; why, if it can't be.
-    std::optional<std::string> Begin(std::string& tag) {
+    // A job of a build that audits: its tag, for its denials, and when it
+    // started.
+    struct Job {
+        std::string tag;
+        std::int64_t start = 0;
+    };
+    // The log is read from the first job's Begin to the last one's End;
+    // why, if it can't be.
+    std::optional<std::string> Begin(Job& job) {
         std::lock_guard lock(startMu_);
         if (jobs_ == 0) {
             if (auto why = start()) {
@@ -162,25 +229,34 @@ public:
             }
         }
         ++jobs_;
-        tag = std::format("{}-{}", prefix_, next_++);
+        job.tag = std::format("{}-{}", prefix_, next_++);
+        job.start = steadyNow();
         return std::nullopt;
     }
 
-    // Every denial with tag, once they have all been read; why not, if they
-    // haven't in time.
-    std::optional<std::string> Collect(const std::string& tag, std::vector<mac::Denial>& out) {
-        const std::string end = tag + "-end";
-        std::string ran;
-        const bool arrived = mark(end, std::chrono::seconds(20), &ran);
+    // Every denial with the job's tag, once they have all been read; why
+    // not, if they haven't been, or if one may be missing.
+    std::optional<std::string> Collect(const Job& job, std::vector<mac::Denial>& out) {
+        const std::int64_t end = steadyNow();
+        const bool arrived = reached(end, std::chrono::seconds(20));
+        // A minute that started while the job ran shows a moment later.
+        auto answer = mac::LogGaps::Answer::Pending;
+        for (const auto until = end + 25 * mac::LogGaps::Second; arrived && steadyNow() < until; time::Sleep(std::chrono::milliseconds(5))) {
+            {
+                std::lock_guard lock(mu_);
+                answer = gaps_->Between(job.start, end);
+            }
+            if (answer != mac::LogGaps::Answer::Pending) break;
+        }
         std::lock_guard lock(mu_);
-        if (auto it = denials_.find(tag); it != denials_.end()) {
+        if (auto it = denials_.find(job.tag); it != denials_.end()) {
             out = std::move(it->second);
             denials_.erase(it);
         }
-        denials_.erase(end);
-        if (arrived) return std::nullopt;
-        return std::format("the audit can't tell what the job tried: macOS' log didn't show what the sandbox denied within 20 s (log stream{}: {} denials read{}{}{})",
-                           ended_ ? " ended" : "", read_, ran.empty() ? "" : "; the last marker: ", ran, said_.empty() ? "" : "; it said: " + said_);
+        if (arrived && answer == mac::LogGaps::Answer::Complete) return std::nullopt;
+        if (arrived && !out.empty()) return std::nullopt;  // it fails for what is known
+        if (arrived) return "the audit can't tell what the job tried: macOS didn't log every denial made while it ran; build it again";
+        return std::format("the audit can't tell what the job tried: macOS' log didn't show what the sandbox denied within 20 s (log stream{})", ended_ ? " ended" : "");
     }
 
     void End() {
@@ -189,36 +265,48 @@ public:
     }
 
 private:
-    // Makes the denial tag, and waits until it is read. ran gets what went
-    // wrong with making it.
-    bool mark(const std::string& tag, std::chrono::milliseconds limit, std::string* ran = nullptr) {
-        auto [out, err] = self({std::string(markerArg), tag})->CombinedOutput();
-        if (ran && err) *ran = errText(err) + " " + std::string(asStringView(out));
+    // Whether the log shows a denial that the pump made at time or later,
+    // and with it all that were made before.
+    bool reached(std::int64_t time, std::chrono::milliseconds limit) {
         const auto until = std::chrono::steady_clock::now() + limit;
-        for (;;) {
+        // Again now and then: the first of them may not be logged, nor any
+        // before the log is read.
+        for (int k = 0; std::chrono::steady_clock::now() < until; ++k) {
+            if (k % 50 == 0) tell("b\n");
             {
                 std::lock_guard lock(mu_);
-                if (denials_.contains(tag)) return true;
+                if (pumped_ >= time) return true;
+                if (ended_) return false;
             }
-            if (std::chrono::steady_clock::now() >= until) return false;
-            time::Sleep(std::chrono::milliseconds(5));
+            time::Sleep(std::chrono::milliseconds(4));
         }
+        return false;
     }
+
+    void tell(std::string_view line) {
+        std::lock_guard lock(tellMu_);
+        if (toPump_) (void)toPump_->WriteString(line);
+    }
+
+    // Where the last known start of a minute is kept for the next process.
+    static std::string minuteFile() { return filepath::Join(os::TempDir(), "jolt-audit-minute").str(); }
 
     std::optional<std::string> start() {
         if (auto why = AuditUnavailable()) return why;
+        std::random_device rd;
+        const std::string id = std::format("{}x{:08x}{:08x}", os::Getpid(), rd(), rd());
+        prefix_ = "jolt-" + id;
         {
             std::lock_guard lock(mu_);
-            read_ = 0;
             ended_ = false;
-            said_.clear();
+            pumped_ = 0;
+            gaps_.emplace(id);
+            told_ = 0;
         }
-        std::random_device rd;
-        prefix_ = std::format("jolt-{}-{:08x}{:08x}", os::Getpid(), rd(), rd());
         auto [r, w, perr] = os::Pipe();
         if (perr) return std::format("can't read macOS' log for the audit: {}", errText(perr));
         stream_ = os::exec::Command("/usr/bin/log", "stream", "--style", "ndjson", "--predicate",
-                                    std::format("sender == \"Sandbox\" AND eventMessage CONTAINS \"{}\"", prefix_));
+                                    std::format("processID == 0 AND sender == \"Sandbox\" AND (eventMessage CONTAINS \"{}\" OR eventMessage CONTAINS \"{}-\")", prefix_, mac::PumpTag));
         stream_->Stdout = w;
         gopp::error err = stream_->Start();
         (void)w->Close();
@@ -227,15 +315,45 @@ private:
             stream_ = nullptr;
             return std::format("can't read macOS' log for the audit: /usr/bin/log: {}", errText(err));
         }
-        reader_.Go([this, r] { read(r); });
-        // It shows what is logged from some moment on: until it shows one.
-        for (int k = 0; k < 100; ++k) {
-            if (mark(std::format("{}-ready-{}", prefix_, k), std::chrono::milliseconds(100 + 10 * k))) return std::nullopt;
+        reader_.Go([this, r, id] { read(r, id); });
+        pump_ = self({std::string(pumpArg), id});
+        auto [in, ierr] = pump_->StdinPipe();
+        if (ierr) return std::format("can't start the audit's process: {}", errText(ierr));
+        if (auto e = pump_->Start()) {
+            pump_ = nullptr;
+            return std::format("can't start the audit's process: {}", errText(e));
         }
-        return "can't read macOS' log for the audit: log stream shows nothing of what the sandbox denies";
+        {
+            std::lock_guard lock(tellMu_);
+            toPump_ = in;
+        }
+        // The log shows what is made from some moment on: until it does.
+        if (!reached(steadyNow(), std::chrono::seconds(30))) return "can't read macOS' log for the audit: log stream shows nothing of what the sandbox denies";
+        auto [kept, kerr] = os::ReadFile(minuteFile());
+        const std::string text(asStringView(kept));
+        std::int64_t minute = 0;
+        const std::int64_t now = steadyNow();
+        if (!kerr && std::from_chars(text.data(), text.data() + text.size(), minute).ec == std::errc{} && minute < now && minute > now - mac::LogGaps::Minute) {
+            {
+                std::lock_guard lock(mu_);
+                if (!gaps_->Started()) gaps_->Known(minute);
+            }
+            tellMinute();
+        }
+        return std::nullopt;
     }
 
     void stop() {
+        {
+            std::lock_guard lock(tellMu_);
+            if (toPump_) (void)toPump_->Close();
+            toPump_ = nullptr;
+        }
+        if (pump_ && pump_->Process) {
+            (void)pump_->Process->Kill();
+            (void)pump_->Wait();
+        }
+        pump_ = nullptr;
         if (stream_) {
             (void)stream_->Process->Kill();
             reader_.Wait();
@@ -246,23 +364,44 @@ private:
         denials_.clear();
     }
 
-    void read(const ptr<os::File>& r) {
+    // Tells the pump what the log said of minutes, if it is new.
+    void tellMinute() {
+        std::string line;
+        {
+            std::lock_guard lock(mu_);
+            if (gaps_->LogsAll()) {
+                if (std::exchange(told_, -1) != -1) line = "q\n";
+            } else if (auto at = gaps_->Started().value_or(0); at != told_) {
+                told_ = at;
+                line = std::format("w {}\n", at);
+            }
+        }
+        if (line.empty()) return;
+        tell(line);
+        if (line[0] == 'w' && line != "w 0\n") (void)os::WriteFile(minuteFile(), std::string_view(line).substr(2), 0600);
+    }
+
+    void read(const ptr<os::File>& r, const std::string& id) {
         auto in = make_ptr<bufio::Reader>(r);
         for (;;) {
             auto [line, err] = in->ReadString('\n');
-            if (!line.view().empty() && !line.view().starts_with('{')) {
-                std::lock_guard lock(mu_);
-                said_ = util::Trim(line.str());
-            }
             if (line.view().starts_with('{')) {
                 struct Event {
                     std::string eventMessage;
                 } e;
                 if (!json::Unmarshal(line.view(), &e)) {
-                    if (auto d = mac::ParseDenial(e.eventMessage); d && d->tag.starts_with(prefix_)) {
-                        std::lock_guard lock(mu_);
-                        ++read_;
-                        denials_[d->tag].push_back(std::move(*d));
+                    if (auto d = mac::ParseDenial(e.eventMessage)) {
+                        if (auto p = mac::ParsePumpPath(d->target)) {
+                            {
+                                std::lock_guard lock(mu_);
+                                gaps_->See(*p);
+                                if (p->id == id) pumped_ = std::max(pumped_, p->time);
+                            }
+                            tellMinute();
+                        } else if (d->tag.starts_with(prefix_)) {
+                            std::lock_guard lock(mu_);
+                            denials_[d->tag].push_back(std::move(*d));
+                        }
                     }
                 }
             }
@@ -277,13 +416,16 @@ private:
     int jobs_ = 0;
     std::string prefix_;
     long next_ = 0;
-    ptr<os::exec::Cmd> stream_;
+    ptr<os::exec::Cmd> stream_, pump_;
     gopp::sync::WaitGroup reader_;
+    gopp::sync::Mutex tellMu_;
+    ptr<os::File> toPump_;
     gopp::sync::Mutex mu_;
     std::map<std::string, std::vector<mac::Denial>> denials_;  // by tag
-    long read_ = 0;       // denials since the log was first read
-    bool ended_ = false;  // log stream has
-    std::string said_;    // its last line that is no message
+    std::optional<mac::LogGaps> gaps_;
+    std::int64_t pumped_ = 0;  // when the last of the pump's that was read was made
+    std::int64_t told_ = 0;    // the minute the pump was told
+    bool ended_ = false;       // log stream has
 };
 
 AuditLog& auditLog() {
@@ -294,7 +436,7 @@ AuditLog& auditLog() {
 // What the probe found missing, or nothing: a process that confines itself,
 // which one that is confined already can't.
 std::optional<std::string> probe() {
-    auto cmd = self({std::string(markerArg), ""});
+    auto cmd = self({std::string(probeArg)});
     auto [out, err] = cmd->CombinedOutput();
     if (!err) return std::nullopt;
     const std::string said(asStringView(out));
@@ -312,15 +454,14 @@ std::vector<std::string> NetworkFiles() {
 }
 
 std::optional<int> InitMain(int argc, char** argv) {
-    if (argc >= 3 && argv[1] == markerArg) {
-        if (auto err = unix::SandboxInit(mac::MarkerProfile(markerFile(argv[2]), argv[2]))) {
+    if (argc == 2 && argv[1] == probeArg) {
+        if (auto err = unix::SandboxInit("(version 1)\n(allow default)\n")) {
             (void)os::Stderr.WriteString(errText(err));
             return 125;
         }
-        auto [f, err] = os::OpenFile(markerFile(argv[2]), os::O_WRONLY_ | os::O_CREATE_, 0600);
-        if (!err) (void)f->Close();
         return 0;
     }
+    if (argc == 3 && argv[1] == pumpArg) return pumpMain(argv[2]);
     if (argc < 5 || argv[1] != initArg) return std::nullopt;
     unix::CloseOnExec(errorPipe);
     auto fail = [](const std::string& why) {
@@ -405,7 +546,7 @@ Result Run(const Spec& spec) {
     const mac::Access& access = std::get<mac::Access>(planned);
 
     // Its tag in macOS' log, if the build audits.
-    std::string tag;
+    AuditLog::Job job;
     struct Audited {
         bool on = false;
         ~Audited() {
@@ -413,7 +554,7 @@ Result Run(const Spec& spec) {
         }
     } audited;
     if (spec.detect) {
-        if (auto why = auditLog().Begin(tag)) {
+        if (auto why = auditLog().Begin(job)) {
             res.error = *why;
             return res;
         }
@@ -421,7 +562,7 @@ Result Run(const Spec& spec) {
     }
 
     const std::string profile = filepath::Join(spec.scratch, "profile.sb").str();
-    if (auto err = os::WriteFile(profile, std::string_view(mac::Profile(spec, access, tag)), 0600)) {
+    if (auto err = os::WriteFile(profile, std::string_view(mac::Profile(spec, access, job.tag)), 0600)) {
         res.error = std::format("can't write the sandbox's profile: {}", errText(err));
         return res;
     }
@@ -538,7 +679,7 @@ Result Run(const Spec& spec) {
     res.timed_out = timedOut;
     if (spec.detect) {
         std::vector<mac::Denial> denials;
-        if (auto why = auditLog().Collect(tag, denials)) {
+        if (auto why = auditLog().Collect(job, denials)) {
             res.error = *why;
             return res;
         }

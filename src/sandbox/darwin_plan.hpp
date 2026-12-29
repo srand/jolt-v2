@@ -6,7 +6,9 @@
 
 #include "sandbox/sandbox.hpp"
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -53,9 +55,64 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
 // or not at all if tag is "".
 std::string Profile(const Spec& spec, const Access& access, std::string_view tag);
 
-// A profile that allows everything but creating path, whose denial, logged
-// with tag, says that every denial before it has been logged.
-std::string MarkerProfile(const std::string& path, std::string_view tag);
+// macOS doesn't log the first eight denials of each minute, whoever's they
+// are (docs/macos-port.md). So a build that audits has a process of Jolt's,
+// the pump, make numbered denials when a minute starts, for those to be the
+// eight. What is missing among the numbers says which minutes started when,
+// and whether something else's denial, perhaps a job's, was among the eight.
+
+// A pump's denial: what it is denied to create, and the time it was made
+// (a steady clock's ns, the same for every process of the machine).
+struct PumpEntry {
+    std::string id;  // the pump's, without '-'
+    long seq = 0;    // from 0, each one more than the last
+    std::int64_t time = 0;
+};
+inline constexpr std::string_view PumpTag = "jolt-pump";
+std::string PumpPath(const PumpEntry& e);
+std::optional<PumpEntry> ParsePumpPath(std::string_view path);
+// A profile that allows everything but a pump's paths.
+std::string PumpProfile();
+
+// What the log lacks, from the pumps' entries in the log's order. The
+// machine's other builds have pumps too, whose denials count as well.
+class LogGaps {
+public:
+    static constexpr int Unlogged = 8;                                     // denials of a minute that aren't logged
+    static constexpr std::int64_t Minute = 60'000'000'000, Second = 1'000'000'000;
+
+    // own is this process's pump.
+    explicit LogGaps(std::string own) : own_(std::move(own)) {}
+    // That a minute started at time, as an earlier process found out.
+    void Known(std::int64_t time);
+    void See(const PumpEntry& e);
+
+    // When the last minute that is known of started, at the earliest;
+    // nothing if a minute's start is still to be found.
+    std::optional<std::int64_t> Started() const { return started_; }
+    // Whether this macOS logs every denial: a pump that never paused for
+    // more than a minute missed none.
+    bool LogsAll() const { return logs_all_; }
+    // Whether the log has every denial made from one time to another but
+    // the pumps' own; Pending while a later entry may tell.
+    enum class Answer { Complete, Incomplete, Pending };
+    Answer Between(std::int64_t from, std::int64_t to) const;
+
+private:
+    struct Gap {
+        std::int64_t from, to;
+        long missing;
+    };
+    std::string own_;
+    std::map<std::string, PumpEntry> last_;  // by pump
+    std::vector<Gap> gaps_;                  // the minutes' starts, those of all pumps together
+    std::vector<Gap> unknown_;               // when a start went by that no pump noticed
+    std::optional<std::int64_t> started_;
+    std::int64_t searching_ = 0;  // since when the pump looks for a start
+    std::int64_t now_ = 0;        // the last entry's time
+    bool logs_all_ = false;
+    bool any_ = false;  // a gap was seen
+};
 
 // text as a string of SBPL, quoted.
 std::string Quote(std::string_view text);

@@ -228,3 +228,114 @@ TEST(DarwinPlan, SANDBOX001_ALookupIsNamedByItsProgram) {
     auto v = mac::Violations({denial("network-outbound", "/private/var/run/mDNSResponder", "curl")}, s, accessOf(s, m), m.Get());
     EXPECT_EQ(ViolationsText(v), "the sandbox forbids what it tried: look up a host name (curl)");
 }
+
+// ---- what macOS' log lacks (SANDBOX-011): the first eight denials of each
+// minute.
+
+namespace {
+
+constexpr std::int64_t ms = 1'000'000, second = 1000 * ms;
+using Answer = mac::LogGaps::Answer;
+
+// Pumps on a machine whose log lacks what it lacks on macOS.
+struct FakeLog {
+    mac::LogGaps gaps{"own"};
+    std::int64_t minute = -1;
+    int unlogged = 0;
+    std::map<std::string, long> seq;
+    bool logsAll = false;
+    // Whether a denial made at t is logged.
+    bool Denied(std::int64_t t) {
+        if (logsAll) return true;
+        if (minute < 0 || t >= minute + 60 * second) minute = t, unlogged = 0;
+        return unlogged >= 8 || (++unlogged, false);
+    }
+    void Pump(std::int64_t from, std::int64_t to, std::int64_t every, const std::string& id = "own") {
+        for (auto t = from; t < to; t += every) One(t, id);
+    }
+    void One(std::int64_t t, const std::string& id = "own") {
+        const long n = seq[id]++;
+        if (Denied(t)) gaps.See({id, n, t});
+    }
+};
+
+}  // namespace
+
+TEST(DarwinPlan, APumpsPathSaysWhichItIs) {
+    auto e = mac::ParsePumpPath(mac::PumpPath({"12x3f", 7, 123456789}));
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->id, "12x3f");
+    EXPECT_EQ(e->seq, 7);
+    EXPECT_EQ(e->time, 123456789);
+    for (const char* p : {"/private/tmp/x", "/private/tmp/jolt-pump-", "/private/tmp/jolt-pump-a-1", "/private/tmp/jolt-pump-a-1-2x", "/private/tmp/jolt-pump--1-2"}) {
+        EXPECT_FALSE(mac::ParsePumpPath(p)) << p;
+    }
+}
+
+TEST(DarwinPlan, SANDBOX011_AMinuteWhoseEightWereThePumpsLosesNothingElse) {
+    FakeLog l;
+    l.Denied(0);  // a minute is under way
+    l.Pump(10 * second, 60 * second + 200 * ms, 5 * ms);
+    ASSERT_TRUE(l.gaps.Started());
+    EXPECT_GE(*l.gaps.Started(), 60 * second - 5 * ms);
+    EXPECT_LE(*l.gaps.Started(), 60 * second);
+    EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 100 * ms), Answer::Complete);
+    // Until the next minute, whose start is to be seen first.
+    EXPECT_EQ(l.gaps.Between(61 * second, 119 * second), Answer::Complete);
+    EXPECT_EQ(l.gaps.Between(61 * second, 121 * second), Answer::Pending);
+    l.Pump(120 * second - 10 * ms, 120 * second + 100 * ms, ms);
+    EXPECT_EQ(l.gaps.Between(61 * second, 121 * second), Answer::Complete);
+}
+
+TEST(DarwinPlan, SANDBOX011_AnotherDenialAmongTheEightMakesTheLogIncomplete) {
+    FakeLog l;
+    l.gaps.Known(0);
+    l.minute = 0, l.unlogged = 8;
+    l.One(59 * second);
+    EXPECT_FALSE(l.Denied(60 * second));  // a job's
+    l.Pump(60 * second + ms, 60 * second + 50 * ms, ms);
+    EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 20 * ms), Answer::Pending);
+    l.One(62 * second);
+    EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 20 * ms), Answer::Incomplete);
+    // Not for a job that ended before, or started after.
+    EXPECT_EQ(l.gaps.Between(10 * second, 50 * second), Answer::Complete);
+    EXPECT_EQ(l.gaps.Between(61 * second, 62 * second), Answer::Complete);
+}
+
+TEST(DarwinPlan, SANDBOX011_TheEightOfTwoBuildsPumpsCountTogether) {
+    FakeLog l;
+    l.gaps.Known(0);
+    l.minute = 0, l.unlogged = 8;
+    l.One(59 * second);
+    l.One(59 * second, "other");
+    for (int k = 0; k < 20; ++k) {
+        l.One(60 * second + 2 * k * ms);
+        l.One(60 * second + (2 * k + 1) * ms, "other");
+    }
+    EXPECT_EQ(l.gaps.Between(10 * second, 61 * second), Answer::Complete);
+}
+
+TEST(DarwinPlan, SANDBOX011_EightOfOthersAreNoticed) {
+    FakeLog l;
+    l.gaps.Known(0);
+    l.minute = 0, l.unlogged = 8;
+    for (int k = 0; k < 8; ++k) EXPECT_FALSE(l.Denied(60 * second + k));
+    l.Pump(60 * second + ms, 63 * second, 5 * ms);
+    EXPECT_FALSE(l.gaps.Started());
+    EXPECT_EQ(l.gaps.Between(10 * second, 61 * second), Answer::Incomplete);
+    EXPECT_EQ(l.gaps.Between(10 * second, 59 * second), Answer::Complete);
+    // The one after is found again.
+    l.Pump(63 * second, 121 * second, 5 * ms);
+    EXPECT_TRUE(l.gaps.Started());
+    EXPECT_EQ(l.gaps.Between(70 * second, 121 * second), Answer::Complete);
+}
+
+TEST(DarwinPlan, SANDBOX011_AMacOSThatLogsEveryDenialIsNoticed) {
+    FakeLog l;
+    l.logsAll = true;
+    l.Pump(0, 61 * second, 5 * ms);
+    EXPECT_FALSE(l.gaps.LogsAll());
+    l.Pump(61 * second, 63 * second, 5 * ms);
+    EXPECT_TRUE(l.gaps.LogsAll());
+    EXPECT_EQ(l.gaps.Between(0, 500 * second), Answer::Complete);
+}

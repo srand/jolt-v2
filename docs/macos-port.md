@@ -93,10 +93,23 @@ command.
 - **Tags**: `(deny default (with message "<tag>"))` ends each denial's log
   message with the job's tag. macOS merges repeated denials of one process
   only, never those of two.
-- **The end of a job's denials**: `log stream` keeps their order. After the
-  command, a process of Jolt's is denied a file of its own; when that shows,
+- **The end of a job's denials**: `log stream` keeps their order. Beside the
+  jobs of a build that audits runs a process of Jolt's, the pump, which is
+  denied files with numbered names. When one made after the command shows,
   so has all before it. `log stream` misses what happens in its first
   seconds, so Jolt waits for a first denial before it starts an audited job.
+- **Denials that aren't logged**: macOS doesn't log the first eight denials
+  of each minute, of all processes together. A minute starts with the first
+  denial after the last one's 60 s. No modifier or directive of a profile
+  that was tried changes that (`telemetry`, `no-callout`, `(debug deny)`,
+  `(disable-callouts)` and others). So the pump makes a burst of denials
+  when a minute starts, for those to be the eight, and the numbers that are
+  missing in the log tell when it was and how many of the eight were the
+  pump's. If fewer than eight were, one of a job's may be missing: a job
+  that ran then and has no violation in the log fails, with an error that
+  says to build it again (`LogGaps` in `darwin_plan.hpp`). One case stays
+  unnoticed: until the first start of a minute has been seen, eight denials
+  of others within the 5 ms between two of the pump's.
 - **Paths**: a missing path gives "No such file or directory", an undeclared
   one that exists a permission error. `file-test-existence` must be allowed
   for that, so `access(path, F_OK)` tells whether an undeclared path exists,

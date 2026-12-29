@@ -161,8 +161,87 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
     return out;
 }
 
-std::string MarkerProfile(const std::string& path, std::string_view tag) {
-    return std::format("(version 1)\n(allow default)\n(deny file-write-create (with message {}) (literal {}))\n", Quote(tag), Quote(path));
+namespace {
+constexpr std::string_view pumpPrefix = "/private/tmp/jolt-pump-";
+}
+
+std::string PumpPath(const PumpEntry& e) { return std::format("{}{}-{}-{}", pumpPrefix, e.id, e.seq, e.time); }
+
+std::optional<PumpEntry> ParsePumpPath(std::string_view path) {
+    if (!path.starts_with(pumpPrefix)) return std::nullopt;
+    path.remove_prefix(pumpPrefix.size());
+    const auto a = path.find('-'), b = a == std::string_view::npos ? a : path.find('-', a + 1);
+    if (b == std::string_view::npos || a == 0) return std::nullopt;
+    PumpEntry e;
+    e.id = path.substr(0, a);
+    auto number = [](std::string_view s, auto& out) {
+        auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+        return ec == std::errc{} && p == s.data() + s.size();
+    };
+    if (!number(path.substr(a + 1, b - a - 1), e.seq) || !number(path.substr(b + 1), e.time)) return std::nullopt;
+    return e;
+}
+
+std::string PumpProfile() {
+    return std::format("(version 1)\n(allow default)\n(deny file-write-create (with message {}) (regex #\"^{}\"))\n", Quote(PumpTag), pumpPrefix);
+}
+
+void LogGaps::Known(std::int64_t time) {
+    gaps_.push_back({time, time, Unlogged});
+    started_ = time;
+    any_ = true;
+}
+
+void LogGaps::See(const PumpEntry& e) {
+    now_ = std::max(now_, e.time);
+    const bool own = e.id == own_;
+    auto [it, first] = last_.try_emplace(e.id, e);
+    long missing = first ? 0 : e.seq - it->second.seq - 1;
+    std::int64_t from = first ? e.time : it->second.time;
+    // Another build's pump that has just started: the first it made aren't
+    // logged. This one's may have been made before the log was read.
+    if (first && !own && e.seq <= 2 * Unlogged) missing = e.seq;
+    if (first && own) searching_ = e.time;
+    it->second = e;
+    if (missing > 0) {
+        any_ = true;
+        // One start of a minute shows in each pump that made denials then.
+        if (!gaps_.empty() && gaps_.back().missing < Unlogged && from <= gaps_.back().to + Second) {
+            gaps_.back().from = std::min(gaps_.back().from, from);
+            gaps_.back().to = std::max(gaps_.back().to, e.time);
+            gaps_.back().missing += missing;
+        } else {
+            gaps_.push_back({from, e.time, missing});
+        }
+        started_ = gaps_.back().from;
+        return;
+    }
+    if (!own) return;
+    if (started_ && e.time > gaps_.back().to + Minute + 2 * Second) {
+        // The minute is over, and the next one's start took none of the
+        // pump's: eight others'.
+        unknown_.push_back({*started_ + Minute, e.time, 0});
+        started_ = std::nullopt;
+        searching_ = e.time;
+    } else if (!started_ && e.time > searching_ + Minute + 2 * Second) {
+        if (any_) unknown_.push_back({searching_, e.time, 0});
+        else logs_all_ = true;
+        searching_ = e.time;
+    }
+}
+
+LogGaps::Answer LogGaps::Between(std::int64_t from, std::int64_t to) const {
+    if (logs_all_) return Answer::Complete;
+    auto meets = [&](const Gap& g) { return g.from <= to && g.to >= from; };
+    if (std::any_of(unknown_.begin(), unknown_.end(), meets)) return Answer::Incomplete;
+    for (const auto& g : gaps_) {
+        if (!meets(g) || g.missing >= Unlogged) continue;
+        // Another pump's next entry may account for the rest.
+        return &g == &gaps_.back() && now_ < g.to + Second ? Answer::Pending : Answer::Incomplete;
+    }
+    // Past the minute, the next one's start is yet to show.
+    if (started_ && to >= *started_ + Minute) return Answer::Pending;
+    return Answer::Complete;
 }
 
 std::optional<std::string> FindProgram(const std::string& argv0, const std::vector<std::pair<std::string, std::string>>& env,
