@@ -573,6 +573,10 @@ TEST_F(CompdbTest, IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImpor
 // .jolt/compdb.
 class CompdbNativeTest : public CompdbTest {
 protected:
+    void SetUp() override {
+        JOLT_SKIP_WITHOUT_EDGE_JOBS();
+        CompdbTest::SetUp();
+    }
     // Each entry's directory, which is the same for all; the files it
     // holds that the entries read.
     void checkBuildDirectory(const std::vector<Entry>& es, const std::string& task, const std::vector<std::string>& holds) {

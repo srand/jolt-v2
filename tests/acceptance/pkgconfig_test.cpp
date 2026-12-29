@@ -151,7 +151,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/zlib.pc DESTINATION lib/pkgconfig)
         return "project('pix', 'c')\n" + deps + "\nlibrary('pix', 'pix.c', dependencies : zdep, install : true)\ninstall_headers('pix.h')\n" + extra;
     }
     static void project(const std::string& root) {
-        writeIn(root, "jolt.workspace", workspaceText);
+        writeIn(root, "jolt.workspace", OnThisOs(workspaceText));
         writeIn(root, "build/rules/hosts.rules", "host rm\n");
         zlibIn(root);
         writeIn(root, "third_party/pix/jolt.build", pixBuild());
@@ -391,7 +391,7 @@ protected:
         writeIn(machine, "lib/glib-2.0/include/glibconfig.h", "#define GLIB_ANSWER 42\n");
         writeIn(machine, "lib/libglib-2.0.a", "!<arch>\n");
         pkgConfigPath.emplace("PKG_CONFIG_PATH", Join(machine, "lib/pkgconfig"));
-        write("jolt.workspace", workspaceText);
+        write("jolt.workspace", OnThisOs(workspaceText));
         write("build/rules/system.rules", "syslib glib {\n  pkgconfig = \"glib-2.0\"\n}\n");
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.glib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\n#include <glib.h>\nint main() { std::printf(\"%d\\n\", g_answer()); return 0; }\n");

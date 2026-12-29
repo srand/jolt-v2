@@ -62,7 +62,7 @@ protected:
         cache = Join(base, "cache");
         MkdirAll(ws);
         jolt::testing::HelperOnPath();  // host jolttest
-        write("jolt.workspace", workspaceText);
+        write("jolt.workspace", OnThisOs(workspaceText));
         write("build/rules/hosts.rules", "host jolttest\n");
         write("hello/jolt.build", "task hello {\n  use rule.ninja\n}\n");
         write("hello/build.ninja", helloNinja());

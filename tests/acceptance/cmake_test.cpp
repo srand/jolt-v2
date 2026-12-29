@@ -98,7 +98,7 @@ protected:
         WriteFile(Join(root, rel), text);
     }
     static void miniProject(const std::string& root) {
-        writeIn(root, "jolt.workspace", workspaceText);
+        writeIn(root, "jolt.workspace", OnThisOs(workspaceText));
         writeIn(root, "build/rules/.keep", "");
         writeIn(root, "third_party/mini/jolt.build", R"(task mini {
   use rule.cmake
@@ -289,7 +289,7 @@ TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSetti
 }
 
 TEST_F(CMakeTest, CMAKE001_S04_AToolchainSysrootIsPassed) {
-    write("jolt.workspace", std::string(workspaceText) + "config sdk {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n  sysroot   = \"/\"\n}\n");
+    write("jolt.workspace", OnThisOs(workspaceText) + "config sdk {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n  sysroot   = \"/\"\n}\n");
     auto r = run({"mini@sdk"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* j = cmakeJob(r, "mini@sdk");

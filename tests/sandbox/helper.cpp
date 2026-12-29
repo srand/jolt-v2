@@ -1640,6 +1640,16 @@ std::optional<std::string> OnPath(const std::string& name) {
 #endif
 }
 
+std::string OnThisOs(std::string workspace) {
+#if defined(_WIN32)
+    const std::string at = "  toolchain = \"gcc\"\n}";
+    for (std::size_t k = workspace.find(at); k != std::string::npos; k = workspace.find(at, k + at.size())) {
+        workspace.insert(k + at.size() - 1, "  exec {\n    os = \"windows\"\n  }\n");
+    }
+#endif
+    return workspace;
+}
+
 bool HasShell() {
 #if defined(_WIN32)
     return true;

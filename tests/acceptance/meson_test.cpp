@@ -74,7 +74,7 @@ protected:
         }
         if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         makeWorkspace("meson-");
-        write("jolt.workspace", workspaceText);
+        write("jolt.workspace", OnThisOs(workspaceText));
         write("build/rules/hosts.rules", "host rm\n");
         write("third_party/pix/jolt.build", pixBuild());
         write("third_party/pix/src/meson.build", pixMeson);
