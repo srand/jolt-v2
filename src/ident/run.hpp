@@ -75,6 +75,7 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 // library the loader can't find is left out, with the others listed
 // (SANDBOX-001 rule 19). With loader_of, the loader that executable names lists them, for a
 // shared object, which names none.
+// On macOS, the libraries a Mach-O file loads (MachOLibraries).
 std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of = {});
 
 // The dynamic loader an ELF executable names (PT_INTERP); nothing for a

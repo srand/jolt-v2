@@ -1,5 +1,7 @@
 #include "ident/run.hpp"
 
+#include "ident/macho.hpp"
+
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/strings.hpp>
@@ -309,9 +311,14 @@ std::optional<std::string> interpreterOf(const std::string& exe) { return ElfRea
 std::optional<std::string> Interpreter(const std::string& exe) { return interpreterOf(exe); }
 
 std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of) {
+#if defined(__APPLE__)
+    (void)loader_of;  // dyld is every program's
+    return MachOLibraries(exe);
+#else
     auto interp = interpreterOf(loader_of.empty() ? exe : loader_of);
     if (!interp) return {};  // static, or not ELF: it needs none
     return SharedLibrariesWith(*interp, {}, exe);
+#endif
 }
 
 std::vector<std::string> SharedLibrariesWith(const std::string& loader, const std::vector<std::string>& dirs, const std::string& exe) {

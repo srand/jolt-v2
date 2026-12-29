@@ -1,0 +1,111 @@
+// Tests of the libraries a macOS program loads (SANDBOX-001 rules 3, 19),
+// with Mach-O files written here, so that they run on every OS.
+#include "ident/macho.hpp"
+
+#include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gtest/gtest.h>
+
+#include <gopp/os.hpp>
+
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+using jolt::ident::MachOLibraries;
+using jolt::testing::Join;
+using jolt::testing::WriteFile;
+
+namespace {
+
+std::string le(std::uint32_t v) {
+    std::string s;
+    for (int k = 0; k < 4; ++k) s += static_cast<char>(v >> (8 * k));
+    return s;
+}
+std::string be(std::uint32_t v) {
+    std::string s = le(v);
+    return {s.rbegin(), s.rend()};
+}
+
+constexpr std::uint32_t loadDylib = 0xc, idDylib = 0xd, reexport = 0x8000001f, rpath = 0x8000001c, arm64 = 0x0100000c, x86_64 = 0x01000007;
+
+// A Mach-O image with these commands: each its number and its name.
+std::string image(const std::vector<std::pair<std::uint32_t, std::string>>& commands, std::uint32_t cpu = arm64) {
+    std::string cmds;
+    for (const auto& [cmd, name] : commands) {
+        const std::uint32_t off = cmd == rpath ? 12 : 24;
+        std::string c = std::string(off - 12, '\0') + name + '\0';
+        while ((12 + c.size()) % 8) c += '\0';
+        cmds += le(cmd) + le(static_cast<std::uint32_t>(12 + c.size())) + le(off) + c;
+    }
+    return le(0xfeedfacf) + le(cpu) + le(0) + le(2) + le(static_cast<std::uint32_t>(commands.size())) + le(static_cast<std::uint32_t>(cmds.size())) +
+           le(0) + le(0) + cmds;
+}
+
+class MachOTest : public ::testing::Test {
+protected:
+    std::string dir;
+    void SetUp() override {
+        std::string home = gopp::os::Getenv("HOME").str();
+        dir = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
+                   "macho-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        jolt::testing::RemoveAll(dir);
+        for (const char* d : {"bin", "lib", "other"}) jolt::testing::MkdirAll(Join(dir, d));
+        dir = jolt::testing::Canonical(dir);
+    }
+    void TearDown() override { jolt::testing::RemoveAll(dir); }
+    std::string at(const std::string& p) { return Join(dir, p); }
+};
+
+}  // namespace
+
+TEST_F(MachOTest, SANDBOX001_LibrariesAreFoundAsDyldFindsThem) {
+    WriteFile(at("bin/prog"), image({{rpath, "@executable_path/../nowhere"},
+                                     {rpath, "@loader_path/../lib"},
+                                     {loadDylib, "@rpath/liba.dylib"},
+                                     {loadDylib, "@executable_path/../other/libb.dylib"},
+                                     {loadDylib, at("other/libc.dylib")},
+                                     {loadDylib, "/usr/lib/in-the-shared-cache-only.dylib"}}));
+    // Its own name isn't one it loads; the run paths of prog are searched
+    // for what liba loads; libd and liba load each other.
+    WriteFile(at("lib/liba.dylib"), image({{idDylib, "@rpath/liba.dylib"}, {reexport, "@loader_path/libd.dylib"}, {loadDylib, "@rpath/libe.dylib"}}));
+    WriteFile(at("lib/libd.dylib"), image({{loadDylib, "@rpath/liba.dylib"}}));
+    WriteFile(at("lib/libe.dylib"), image({}));
+    WriteFile(at("other/libb.dylib"), image({}));
+    WriteFile(at("other/libc.dylib"), image({}));
+    EXPECT_EQ(MachOLibraries(at("bin/prog")),
+              (std::vector<std::string>{at("lib/liba.dylib"), at("other/libb.dylib"), at("other/libc.dylib"), at("lib/libd.dylib"), at("lib/libe.dylib")}));
+}
+
+TEST_F(MachOTest, SANDBOX001_OfAUniversalFileTheArm64SliceIsRead) {
+    WriteFile(at("lib/libarm.dylib"), image({}));
+    WriteFile(at("lib/libintel.dylib"), image({}));
+    const std::string intel = image({{loadDylib, at("lib/libintel.dylib")}}, x86_64), arm = image({{loadDylib, at("lib/libarm.dylib")}});
+    const auto n = static_cast<std::uint32_t>(intel.size());
+    const std::string both = be(0xcafebabe) + be(2) + be(x86_64) + be(3) + be(48) + be(n) + be(0) + be(arm64) + be(0) + be(48 + n) +
+                             be(static_cast<std::uint32_t>(arm.size())) + be(0) + intel + arm;
+    WriteFile(at("bin/both"), both);
+    EXPECT_EQ(MachOLibraries(at("bin/both")), std::vector<std::string>{at("lib/libarm.dylib")});
+}
+
+TEST_F(MachOTest, SANDBOX001_AFileThatIsntMachOLoadsNothing) {
+    WriteFile(at("text"), "#!/bin/sh\n");
+    WriteFile(at("empty"), "");
+    WriteFile(at("Some.class"), be(0xcafebabe) + be(65) + std::string(200, 'x'));
+    // One cut off in its load commands.
+    const std::string whole = image({{loadDylib, at("text")}});
+    WriteFile(at("cut"), whole.substr(0, whole.size() - 1));
+    for (const char* f : {"text", "empty", "Some.class", "cut", "missing"}) EXPECT_TRUE(MachOLibraries(at(f)).empty()) << f;
+}
+
+#if defined(__APPLE__)
+TEST(MachO, SANDBOX001_ThisProgramsLibrariesAreListed) {
+    // The test program links Homebrew's OpenSSL.
+    bool ssl = false;
+    for (const auto& lib : jolt::ident::SharedLibraries(jolt::testing::HelperProgram())) ssl = ssl || lib.find("libssl") != std::string::npos;
+    EXPECT_TRUE(ssl);
+}
+#endif
