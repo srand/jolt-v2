@@ -1,7 +1,8 @@
 # Jolt on macOS
 
 Status: milestone 1 (building `jolt` and the test program on Apple silicon,
-running the tests) in progress. The client and workers run on Linux, macOS
+running the tests) is done: the tests that need neither a sandbox nor a
+Linux toolchain pass. Until milestone 2 jolt runs no job there. The client and workers run on Linux, macOS
 and Windows (`requirements/product/vision.md`); the scheduler and the shared
 cache run on Linux only. go++ (`third_party/go++`) runs on Apple silicon
 since its own port (`third_party/go++/docs/macos-port.md`), which needs
@@ -40,6 +41,17 @@ serves every OS but Linux. Small differences inside a portable file use
 - **Dependency artifacts** (SANDBOX-001 rule 17, ADR-0020): each job gets its
   own copy, cloned with `clonefile(2)` on APFS. `.jolt/out` is cloned too
   (ENGINE-004 rule 15).
+
+## Tests
+
+- A test whose workspace builds for Linux with g++ skips
+  (`JOLT_SKIP_LINUX_WORKSPACE`), and so does one that runs a job, until
+  milestone 2 (`sandbox::Unavailable`). macOS' `/usr/bin/g++` is Apple's
+  clang, so the tests' `OnPath` finds neither `g++` nor `gcc` there.
+- macOS' malloc overwrites what is freed: the tests there found uses of
+  freed memory that pass on Linux.
+- A test server's handler that sleeps must not outlive its test: it enters
+  the fixture's `HandlerGate` (`tests/sandbox/handler_gate.hpp`).
 
 ## Milestones
 
