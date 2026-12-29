@@ -85,6 +85,16 @@ TEST(DarwinPlan, SANDBOX001_TheAccessIsTheMountsAndTheJobsOwnDirectories) {
     EXPECT_FALSE(a.Reads("/ws/secret.txt"));
 }
 
+TEST(DarwinPlan, SANDBOX001_AJobThatRunsShRunsTheShellItStandsFor) {
+    auto m = machine();
+    m.files.insert({"/bin/sh", "/bin/bash"});
+    m.links["/private/var/select/sh"] = "/bin/bash";
+    auto s = spec();
+    EXPECT_FALSE(accessOf(s, m).Reads("/bin/bash"));
+    s.mounts.push_back(Mount{"/bin/sh"});
+    EXPECT_TRUE(accessOf(s, m).Reads("/bin/bash"));
+}
+
 TEST(DarwinPlan, SANDBOX001_AMountAtAnotherPathIsAnError) {
     auto s = spec();
     s.mounts.push_back(Mount{"/ws/dir", false, "/jolt/src"});

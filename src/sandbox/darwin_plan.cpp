@@ -87,6 +87,9 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
         }
         allow(m.path, m.writable);
     }
+    // macOS' /bin/sh only runs the shell that this link names, bash as it
+    // comes: a job that may run the one runs the other.
+    if (a.Reads("/bin/sh")) allow("/private/var/select/sh", false);
     allow(spec.tmp, true);
     allow(spec.home, true);
     // Name resolution's and TLS' files, for a job with the network
