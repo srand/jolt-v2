@@ -221,6 +221,9 @@ TEST(DarwinPlan, SANDBOX002_S10_WritingOutsideTheJobsDirectoriesIsAViolationAnyw
 }
 
 TEST(DarwinPlan, SANDBOX001_RunningAProgramIsAViolationUnlessThePathSearchFindsAnother) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "PATH is separated by ';' on Windows";
+#endif
     auto m = machine();
     m.files.insert("/usr/bin/tool");
     auto s = spec();

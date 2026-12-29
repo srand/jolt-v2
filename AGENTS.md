@@ -246,7 +246,8 @@ branch named `macos-*` (a push cancels the branch's run in progress). It is
 not a gate. Jobs run there in a Seatbelt sandbox (`src/sandbox/darwin.cpp`;
 what it decides is in `darwin_plan.cpp`, which Linux tests too). Tests that
 are known to fail on macOS go on `scripts/macos_known_failures.txt`, which
-works as Windows' list does.
+works as Windows' list does. A test that fails because macOS left a
+denial out of its log, with an audit's "build it again", runs once more.
 
 Jolt and go++ also build with CMake (ADR-0026): `CMakeLists.txt`,
 and `third_party/go++/CMakeLists.txt` with `cmake/`, which Jolt's includes

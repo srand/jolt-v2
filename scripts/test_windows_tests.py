@@ -55,6 +55,14 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(sorted(failed), ["A.Three", "A.Two"])
         self.assertIn("exited with code 3", failed["A.Two"])
 
+    def test_a_test_an_audit_asks_to_repeat_runs_once_more(self):
+        program = self.program('echo "$1" >> "$0.ran"\necho "[ RUN      ] A.One"\necho "[       OK ] A.One (0 ms)"\n')
+        failed = {"A.One": "x: " + wt.AGAIN, "A.Two": "1 != 2", "B.One": wt.AGAIN}
+        passed, still = wt.run_again(program, failed, {"B.One"}, self.dir, 60)
+        self.assertEqual(passed, ["A.One"])
+        self.assertNotIn("A.One", still)
+        self.assertEqual((self.dir / "tests.ran").read_text(), "--gtest_filter=A.One\n")
+
     def test_a_hang_is_ended(self):
         program = self.program("echo '[ RUN      ] A.One'\nexec sleep 60\n")
         _, _, failed = wt.run_suite(program, "A", ["One"], self.dir, 1)

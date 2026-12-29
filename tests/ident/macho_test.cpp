@@ -52,6 +52,9 @@ class MachOTest : public ::testing::Test {
 protected:
     std::string dir;
     void SetUp() override {
+#if defined(_WIN32)
+        GTEST_SKIP() << "macOS' programs are read on macOS, and tested where paths are /-separated";
+#endif
         std::string home = gopp::os::Getenv("HOME").str();
         dir = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
                    "macho-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
@@ -59,7 +62,9 @@ protected:
         for (const char* d : {"bin", "lib", "other"}) jolt::testing::MkdirAll(Join(dir, d));
         dir = jolt::testing::Canonical(dir);
     }
-    void TearDown() override { jolt::testing::RemoveAll(dir); }
+    void TearDown() override {
+        if (!dir.empty()) jolt::testing::RemoveAll(dir);
+    }
     std::string at(const std::string& p) { return Join(dir, p); }
 };
 

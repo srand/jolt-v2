@@ -11,6 +11,10 @@ in scripts/windows_known_failures.txt, one "Suite.Test" or "Suite.*" a line,
 exit code is 1 when a test that isn't listed fails, or when one that is
 listed by its full name passes: its line must then be removed, so that the
 list only shrinks.
+
+An audited build on macOS fails, and says to build it again, when macOS left
+a denial out of its log (SANDBOX-011, docs/macos-port.md). A test that fails
+with that message runs once more, on its own, and that run counts.
 """
 import argparse
 import concurrent.futures
@@ -22,6 +26,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+AGAIN = "macOS didn't log every denial made while it ran; build it again"
 KNOWN = pathlib.Path(__file__).with_name("windows_known_failures.txt")
 
 
@@ -72,11 +77,11 @@ def verdict(passed, failed, known):
     return sorted(t for t in failed if not is_known(t, known)), sorted(t for t in passed if t in known)
 
 
-def run_suite(program, suite, tests, report, timeout):
-    """(passed, skipped, failed) of one suite."""
+def run_suite(program, suite, tests, report, timeout, only="*"):
+    """(passed, skipped, failed) of one suite, or of its test only."""
     xml = report / (suite.replace("/", "_") + ".xml")
     log = report / (suite.replace("/", "_") + ".log")
-    command = [str(program), "--gtest_filter=" + suite + ".*", "--gtest_output=xml:" + str(xml)]
+    command = [str(program), "--gtest_filter=" + suite + "." + only, "--gtest_output=xml:" + str(xml)]
     # To a file rather than a pipe, which a process that outlives a killed
     # test program would hold open.
     with open(log, "wb") as out:
@@ -116,6 +121,21 @@ def run_suite(program, suite, tests, report, timeout):
     return passed, skipped, failed
 
 
+def run_again(program, failed, known, report, timeout):
+    """The tests among failed, and not known to fail, that failed with AGAIN,
+    each run once more: (passed, failed) of these runs."""
+    passed, still = [], {}
+    for name in sorted(t for t, message in failed.items() if AGAIN in message and not is_known(t, known)):
+        directory = report / "again" / name.replace("/", "_")
+        directory.mkdir(parents=True, exist_ok=True)
+        suite, test = name.split(".", 1)
+        p, _, f = run_suite(program, suite, [test], directory, timeout, test)
+        passed += p
+        still |= f
+        print(f"run again, as an audit asked: {name}: {'passed' if name in p else 'failed'}", flush=True)
+    return passed, still
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("program", type=pathlib.Path)
@@ -148,6 +168,10 @@ def main():
             for name, message in sorted(f.items()):
                 print(f"{'known failure' if is_known(name, known) else 'FAILED'}: {name}\n    " +
                       message.strip().replace("\n", "\n    "), flush=True)
+
+    p, f = run_again(program, failed, known, report, args.timeout)
+    failed = {t: m for t, m in failed.items() if t not in p} | f
+    passed += p
 
     new, fixed = verdict(passed, failed, known)
     summary = (f"{len(suites)} suites: {len(passed)} tests passed, {len(skipped)} skipped, "
