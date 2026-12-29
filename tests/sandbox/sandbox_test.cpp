@@ -252,11 +252,6 @@ TEST_F(SandboxTest, CMAKE002_AMountAppearsAtItsFixedPath) {
     s.mounts.push_back(Mount{Join(dir, "ws/build"), true, "/jolt/build"});
     s.cwd = "/jolt/build";
     Result r = jolt::sandbox::Run(s);
-    if (mac) {  // Every path is at its real one (SANDBOX-001 rule 18).
-        ASSERT_TRUE(r.error);
-        EXPECT_NE(r.error->find("can't be shown at /jolt/src/in.txt"), std::string::npos) << *r.error;
-        return;
-    }
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_EQ(ReadFile(Join(dir, "ws/build/copy.txt")), "input\n");

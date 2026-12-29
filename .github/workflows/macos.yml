@@ -106,6 +106,14 @@ jobs:
           otool -L build/cmake/jolt
           build/cmake/jolt --help
 
+      # On its own: the image's dotnet has later versions too, and is the latest.
+      - name: Install the .NET 8 SDK
+        if: ${{ !cancelled() }}
+        run: |
+          sudo mkdir -p /opt/jolt && sudo chown "$USER" /opt/jolt
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
+          bash "$RUNNER_TEMP/dotnet-install.sh" --channel 8.0 --install-dir /opt/jolt/dotnet --no-path
+
       # Each suite in a process of its own, with a time limit. The tests that
       # are known to fail are on scripts/macos_known_failures.txt.
       - name: Test
@@ -113,12 +121,16 @@ jobs:
         timeout-minutes: 90
         run: |
           ulimit -n 10240
-          # g++ and gcc are Apple's clang here: the tests' gcc toolchain is Homebrew's.
-          mkdir -p "$RUNNER_TEMP/gcc"
-          for p in g++ gcc; do ln -sf "$(command -v $p-16)" "$RUNNER_TEMP/gcc/$p"; done
-          for p in ar nm ranlib; do ln -sf "$(command -v gcc-$p-16)" "$RUNNER_TEMP/gcc/gcc-$p"; done
+          # g++ and gcc are Apple's clang here: the tests' gcc toolchain is
+          # Homebrew's. Outside the home directory, as Homebrew is: an audit
+          # reports what a job looks for below it (SANDBOX-001 rule 7).
+          gcc=/opt/jolt/gcc
+          mkdir -p "$gcc"
+          for p in g++ gcc; do ln -sf "$(command -v $p-16)" "$gcc/$p"; done
+          for p in ar nm ranlib; do ln -sf "$(command -v gcc-$p-16)" "$gcc/gcc-$p"; done
           # GCC runs Apple's assembler, linker and archiver, not /usr/bin's
           # stand-ins, which look for the developer directory first.
-          for p in as ld ar; do ln -sf "$(xcrun -f $p)" "$RUNNER_TEMP/gcc/$p"; done
-          export PATH="$RUNNER_TEMP/gcc:$PATH"
+          for p in as ld ar; do ln -sf "$(xcrun -f $p)" "$gcc/$p"; done
+          # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
+          export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
           python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt
