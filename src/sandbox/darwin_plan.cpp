@@ -72,13 +72,14 @@ bool Access::Reads(std::string_view path) const { return underAny(path, readable
 
 std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files) {
     Access a;
-    std::set<std::string> readable, writable, passed;
+    std::set<std::string> readable, writable, passed, listed;
     auto allow = [&](const std::string& path, bool write) {
         if (path.empty() || !files.exists(path)) return;
         std::vector<std::string> steps;
         const std::string real = Resolve(path, files, &steps);
         for (auto& s : steps) add(a.passed, passed, std::move(s));
         add(a.readable, readable, real);
+        if (!files.is_dir(real)) add(a.listed, listed, real.substr(0, std::max<std::size_t>(real.rfind('/'), 1)));
         if (write) add(a.writable, writable, real);
     };
     for (const auto& m : spec.mounts) {
@@ -103,7 +104,7 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
         const std::string real = Resolve(spec.cwd, files, &steps);
         for (auto& s : steps) add(a.passed, passed, std::move(s));
         add(a.passed, passed, real);
-        a.cwd = real;
+        add(a.listed, listed, real);
     }
     for (const auto& w : spec.watched) {
         if (w.starts_with('/')) a.watched.push_back(Resolve(w, files));
@@ -162,7 +163,7 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
     out += "(allow file-test-existence)\n";
     rule(out, "file-read* file-map-executable process-exec*", "subpath", access.readable);
     rule(out, "file-read-metadata", "literal", access.passed);
-    if (!access.cwd.empty()) rule(out, "file-read-data", "literal", {access.cwd});
+    rule(out, "file-read-data", "literal", access.listed);
     rule(out, "file-write* file-ioctl network*", "subpath", access.writable);
     // The devices and files of SANDBOX-002, besides system.sb's, and what
     // /bin/sh reads of the machine: which shell it is.

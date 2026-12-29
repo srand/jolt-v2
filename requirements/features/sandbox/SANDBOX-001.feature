@@ -291,3 +291,13 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And the job's command connects to 192.168.1.20 port 8080
     When the user runs "jolt build gen@macos-arm64-clang" in "ws"
     Then the connection succeeds
+
+  @SANDBOX-001-S36
+  Scenario: On macOS, a job can list a directory that holds a file it can read
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the user's account is an administrator of the machine
+    And "ws/rules" holds "gen.py", an input of the job, and the undeclared "secret.txt"
+    And the job's command lists "ws/rules"
+    When the user runs "jolt build --audit gen@macos-arm64-clang" in "ws"
+    Then the command sees the names "gen.py" and "secret.txt"
+    And the job succeeds

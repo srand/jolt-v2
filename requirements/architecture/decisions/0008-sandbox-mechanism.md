@@ -429,7 +429,8 @@ the same day (SANDBOX-001 rule 14, SANDBOX-011 rule 9):
 
 - `file-test-existence` must be allowed, or a missing path would look
   forbidden, so an existence check alone isn't reported.
-- `getcwd` opens the working directory for reading, so a job can list it.
+- `getcwd` opens the working directory for reading, so a job can list it. It can also list the directories that directly hold
+  files it reads, where Python looks for modules.
 - A filter on the address `localhost` matches every address of the machine,
   so these count as its loopback.
 - A worker whose account isn't an administrator's can't audit: an audited

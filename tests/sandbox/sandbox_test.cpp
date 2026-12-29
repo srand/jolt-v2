@@ -475,17 +475,27 @@ TEST_F(SandboxTest, SANDBOX001_S32_OnMacOSAnExistenceCheckAloneIsntReported) {
 
 TEST_F(SandboxTest, SANDBOX001_S33_OnMacOSAJobCanListItsWorkingDirectory) {
     if (!mac) GTEST_SKIP() << "macOS only (SANDBOX-001 rule 14)";
-    Spec s = spec({"try-list", Join(dir, "ws/gen")});
-    s.cwd = Join(dir, "ws/gen");
+    Spec s = spec({"try-list", Join(dir, "ws")});
+    s.cwd = Join(dir, "ws");
     Result r = jolt::sandbox::Run(s);
     ASSERT_FALSE(r.error) << *r.error;
-    EXPECT_EQ(r.output, "2 entries\n");
+    EXPECT_EQ(r.output, "1 entries\n");
     EXPECT_TRUE(r.violations.empty()) << listed(r);
     // Not to read what it lists.
-    s = spec({"try-read", "secret.txt"});
-    s.cwd = Join(dir, "ws/gen");
+    s = spec({"try-read", "gen/secret.txt"});
+    s.cwd = Join(dir, "ws");
     r = jolt::sandbox::Run(s);
     EXPECT_TRUE(has(r, "read", Join(dir, "ws/gen/secret.txt"))) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S36_OnMacOSAJobCanListADirectoryThatHoldsAFileItCanRead) {
+    if (!mac) GTEST_SKIP() << "macOS only (SANDBOX-001 rule 14)";
+    // ws/gen holds in.txt, which it reads, and secret.txt; ws holds neither.
+    auto r = run({"try-list", Join(dir, "ws/gen")});
+    EXPECT_EQ(r.output, "2 entries\n");
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    r = run({"try-list", Join(dir, "ws")});
+    EXPECT_TRUE(has(r, "list", Join(dir, "ws"))) << listed(r);
 }
 
 TEST_F(SandboxTest, SANDBOX001_S34_OnMacOSTheFrameworksTextEncodingSettingsArentReported) {

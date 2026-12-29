@@ -1385,7 +1385,7 @@ requirements:
       - src/sandbox/sandbox.cpp
     evidence:
       # Rule 14, macOS: S13, S31 and S34 as macOS logs them, on every OS; S32
-      # to S35 also in the sandbox itself (SandboxTest, macos.yml).
+      # to S36 also in the sandbox itself (SandboxTest, macos.yml).
       - kind: unit
         ref: tests/sandbox/darwin_plan_test.cpp#DarwinPlan.SANDBOX001
       - kind: unit

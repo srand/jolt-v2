@@ -142,15 +142,9 @@ command.
 - An audited job on a worker whose account isn't an administrator's fails
   there, naming the worker (SANDBOX-011 rule 9, S13).
 - An audit doesn't report an existence check alone (`access` with `F_OK`), a
-  listing of the working directory, or a read of `~/.CFUserTextEncoding`,
+  listing of the working directory or of a directory that directly holds a
+  file the job reads, where Python looks for modules, or a read of `~/.CFUserTextEncoding`,
   which Apple's frameworks read by themselves (SANDBOX-001 rule 14).
 - The machine's own addresses count as its loopback (SANDBOX-001 rule 14).
 - Homebrew's CMake has its data in `share/cmake`, which its jobs read where
   no `share/cmake-<version>` is (CMAKE-001 rule 14).
-
-## Open question for the requirements
-
-- May a job list the directories that hold the files it reads, as it may its
-  working directory (SANDBOX-001 rule 14)? On Linux it can, and sees only
-  what it declared; on macOS it would see the names of undeclared files too.
-  Without it Python finds no module beside a script (DSL-025 rule 5).

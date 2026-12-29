@@ -325,8 +325,8 @@ TEST_F(PythonTest, DSL025_S09_WithoutAWorkspaceDefinitionTheFallbackPython3IsUse
     genRule(R"(python {
         import pathlib, sys
         exe = pathlib.Path(sys.executable).resolve()
-        libs = sorted((exe.parent.parent / "lib").glob("python3*"))
-        assert any((l / "os.py").is_file() for l in libs), libs
+        lib = exe.parent.parent / "lib" / ("python%d.%d" % sys.version_info[:2])
+        assert (lib / "os.py").is_file(), lib
         (out / "gen/version.h").write_text(str(exe))
     })");
     auto r = run();

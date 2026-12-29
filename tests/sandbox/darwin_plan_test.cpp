@@ -115,8 +115,10 @@ TEST(DarwinPlan, SANDBOX001_TheProfileDeniesAllButTheJobsPaths) {
     EXPECT_TRUE(has(p, "(allow file-write* file-ioctl network*\n  (subpath \"/out\")\n  (subpath \"/private/tmp/job\")\n  (subpath \"/home\"))")) << p;
     EXPECT_FALSE(has(p, "secret"));
     EXPECT_FALSE(has(p.substr(p.find("(deny default")), "(subpath \"/ws\")"));
-    // Its working directory itself, without which getcwd(3) fails.
-    EXPECT_TRUE(has(p, "(allow file-read-data\n  (literal \"/ws\"))")) << p;
+    // The directories that hold a file it reads, one of them its working
+    // directory, without which getcwd(3) fails; not one that holds a
+    // directory it reads.
+    EXPECT_TRUE(has(p, "(allow file-read-data\n  (literal \"/ws\")\n  (literal \"/opt/homebrew/Cellar/x/1.0/bin\"))")) << p;
     EXPECT_FALSE(has(p, "/missing"));
     // Every parenthesis outside a string is closed.
     int depth = 0;

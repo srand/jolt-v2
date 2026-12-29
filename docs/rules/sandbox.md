@@ -523,7 +523,8 @@ itself uses for applications.
 
 - **Files.** A path that the job may not read gives a permission error. A job
   can still check whether such a path exists, and list the names in its
-  working directory; an audit reports neither.
+  working directory and in each folder that directly holds a file it may
+  read, undeclared files' names included; an audit reports none of this.
 - **Network.** Without `caps.network` a job reaches only the machine's
   loopback, which it shares with everything else on the machine. The
   machine's own network addresses count as loopback.

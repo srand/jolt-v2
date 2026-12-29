@@ -363,11 +363,6 @@ NamedToolchainTest.SANDBOX001_S23_AMachineClangToolchainLinksWithTheMachinesLdIn
 NamedToolchainTest.SANDBOX001_TheMachinesClangFindsItsGccInstallation
 PchTest.CXX016_S02_ClangUsesThePrecompiledHeaderWithIncludePch
 
-# A job may not list the directories that hold the files it reads, where
-# Python looks for modules (docs/macos-port.md, open question).
-PythonTest.DSL025_AModuleTheScriptImportsMustBeAnInput
-PythonTest.DSL025_S09_WithoutAWorkspaceDefinitionTheFallbackPython3IsUsed
-
 # The tests' toolchain is a copy of Homebrew's python3, which starts the
 # Python.app of its framework, a program the job may not run.
 PythonToolchainTest.DSL031_CreatedPythonJobsRunTheInterpreterATaskProvides
