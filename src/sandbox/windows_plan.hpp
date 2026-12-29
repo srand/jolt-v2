@@ -73,6 +73,9 @@ std::variant<std::uint64_t, std::string> AffinityMask(const std::vector<int>& cp
 // on its command line, its own path's too, for the start of its options.
 std::string NameOfItself(const std::string& argv0);
 
+// The program a command line starts, its first word, without its quotes.
+std::string ProgramOf(std::string_view command_line);
+
 // Where the command's program is: argv0 itself if it has a directory,
 // else the first directory of the environment's PATH (';'-separated)
 // where argv0, or argv0 with an extension of PATHEXT (";"-separated, as

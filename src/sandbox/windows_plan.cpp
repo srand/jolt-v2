@@ -171,6 +171,17 @@ std::variant<std::uint64_t, std::string> AffinityMask(const std::vector<int>& cp
     return mask;
 }
 
+std::string ProgramOf(std::string_view command_line) {
+    const auto start = command_line.find_first_not_of(" \t");
+    if (start == std::string_view::npos) return {};
+    command_line.remove_prefix(start);
+    if (command_line.front() == '"') {
+        command_line.remove_prefix(1);
+        return std::string(command_line.substr(0, command_line.find('"')));
+    }
+    return std::string(command_line.substr(0, command_line.find_first_of(" \t")));
+}
+
 std::optional<std::string> FindProgram(const std::string& argv0, const std::vector<std::pair<std::string, std::string>>& env,
                                        const std::function<bool(const std::string&)>& is_file) {
     if (argv0.empty()) return std::nullopt;

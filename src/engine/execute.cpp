@@ -60,6 +60,7 @@
 #include "oci/run.hpp"
 #include "patch/patch.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/windows_plan.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/errors.hpp>
@@ -9598,6 +9599,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A rule.ninja job's source files shown in its build directory, by
     // their paths in it (NINJA-001).
     std::vector<std::string> ninjaShown;
+#if defined(_WIN32)
+    // Where its build directory is while its command runs.
+    auto ninjaOnWindows = [&] { return slash(stage, "ninja") + ninjaBuild.substr(std::strlen(ninja::JobRoot)); };
+#endif
     // The workspace files it reads, its inputs and its candidate headers:
     // a directory that holds nothing but files of them is shown whole, one
     // mount for it and none for each of its files, which a job with the
@@ -9698,7 +9703,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::set<std::string> wholeShown;  // the tree's entries shown whole
         const std::string treeText = ninjaTree ? (ninjaTree->text == "." ? std::string() : ninjaTree->text) : base;
         if (depfileEdge && srcdir->producer.empty() && ninjaTree) {
-            const bool beyond = ninjaTree->text != srcdir->text;  // the build directory's own are shown below
+            bool beyond = ninjaTree->text != srcdir->text;  // the build directory's own are shown below
+#if defined(_WIN32)
+            beyond = false;  // its candidates are copied, each by itself (below)
+#endif
             auto [list, lerr] = os::ReadDir(normal(slash(root, ninjaTree->text)));
             for (const auto& e : list) {
                 const std::string name = e->Name().str();
@@ -9805,6 +9813,33 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 return res;
             }
         }
+#if defined(_WIN32)
+        // What a job on Linux sees mounted below /jolt/ninja is copied into
+        // one directory, and the build directory lies in it while the
+        // command runs, as relative paths lead from one to the other
+        // (SANDBOX-001 rule 18).
+        const std::string tree = slash(stage, "ninja"), at = ninjaOnWindows();
+        os::MkdirAll(parentPath(at), 0777);
+        gopp::error moved = os::Rename(build, at);
+        std::vector<sandbox::Mount> others;
+        for (const auto& m : fixed) {
+            if (m.at == ninjaBuild) continue;
+            if (!m.at.starts_with(std::string(ninja::JobRoot) + "/")) {
+                others.push_back(m);
+                continue;
+            }
+            const std::string to = tree + m.at.substr(std::strlen(ninja::JobRoot));
+            if (!moved) moved = os::MkdirAll(parentPath(to), 0777);
+            if (!moved) moved = util::CopyFileTo(m.path, to, true);
+        }
+        if (moved) {
+            res.error = std::format("{}: can't assemble the build directory: {}", req.name, util::ErrnoText(moved));
+            return res;
+        }
+        fixed = std::move(others);
+        fixed.push_back(sandbox::Mount{tree, false, ninja::JobRoot});
+        fixed.push_back(sandbox::Mount{at, true, ninjaBuild});
+#endif
     } else if (native) {
         // The source directory at its fixed path: all of srcdir for the
         // configure and install jobs and a job with a depfile, whose
@@ -12094,6 +12129,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // What the job sees of its staging directory, at fixed paths
     // (SANDBOX-001 rule 18).
     for (auto& a : spec.argv) a = inJob(a);
+#if defined(_WIN32)
+    // A Ninja edge's command, one line that is run as it is (NINJA-001 rule 7).
+    if (job.kind == "ninja.edge" && spec.argv.size() == 1) {
+        spec.command_line = spec.argv.front();
+        spec.argv = {sandbox::win::ProgramOf(spec.command_line)};
+    }
+#endif
     for (auto& kv : spec.env) kv.second = inJob(kv.second);
     spec.cwd = inJob(spec.cwd);
     for (auto& m : spec.mounts) {
@@ -13020,6 +13062,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const std::string prefix = inJob(slash(slash(stage, "deps"), prefixField->second.Plain()));
         if (auto e = python::InstallWheels(wheels, slash(slash(stage, "out"), "venv"), std::get<python::Layout>(layout), prefix)) return fail(*e);
     }
+#if defined(_WIN32)
+    // A rule.ninja job's build directory, back where its outputs are read.
+    if (ninjaJob) {
+        if (auto err = os::Rename(ninjaOnWindows(), slash(slash(stage, "out"), "build"))) {
+            res.error = std::format("{}: can't move its build directory: {}", req.name, util::ErrnoText(err));
+            return res;
+        }
+    }
+#endif
     // The files it stores: its output files, and every file below its
     // output directories (DSL-008). A symbolic link among them is stored as
     // a link, never followed (CACHE-004). An empty directory below the
@@ -13081,7 +13132,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         cache::LocalCache::IncludeRecord record;
         // Its depfile's, or with deps = msvc, its output's (NINJA-001 rule 9).
         for (const auto& dep : msvcDepsEdge ? shownIncludes : DependencyFile(slash(slash(out, "build"), depfile))) {
+#if defined(_WIN32)
+            std::string p = filepath::FromOS(dep).str();
+            const std::string assembled = slash(stage, "ninja") + "/";
+            if (ninjaJob && normal(p).starts_with(assembled)) p = slash(ninja::JobRoot, normal(p).substr(assembled.size()));
+            p = normal(filepath::IsAbs(p) || p.starts_with("/") ? p : slash(bld, p));
+#else
             std::string p = normal(dep.starts_with("/") ? dep : slash(bld, dep));
+#endif
             std::string key;
             if (ninjaJob) {
                 // Every file it read where jobs may read (NINJA-001 rule 9):

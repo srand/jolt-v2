@@ -109,6 +109,10 @@ bool Runs(const Emulator& e, std::string_view name, std::string_view head);
 
 struct Spec {
     std::vector<std::string> argv;  // argv[0] is found on the sandbox's PATH if it has no directory
+    // On Windows, the whole command line, given to the program as it is, in
+    // place of one made of argv, which holds its program alone: as Ninja runs
+    // an edge's command there (NINJA-001 rule 7).
+    std::string command_line = {};
     std::vector<std::pair<std::string, std::string>> env;  // the whole environment (SANDBOX-001)
     std::string cwd;
     std::vector<Mount> mounts;      // files and directories the job may read (or write)

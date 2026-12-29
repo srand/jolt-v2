@@ -166,6 +166,14 @@ TEST(DSL015, WindowsCmdIsStartedByAPathWithBackslashes) {
     EXPECT_EQ(win::NameOfItself("C:/mingw64/bin/g++.exe"), "C:/mingw64/bin/g++.exe");
 }
 
+// The program of a Ninja edge's command, one line on Windows (NINJA-001 rule 7).
+TEST(NINJA001, WindowsACommandLinesFirstWordIsItsProgram) {
+    EXPECT_EQ(win::ProgramOf("gcc -c a.c -o \"a b.o\""), "gcc");
+    EXPECT_EQ(win::ProgramOf("  \"C:\\Program Files\\x\\cl.exe\" /c a.c"), "C:\\Program Files\\x\\cl.exe");
+    EXPECT_EQ(win::ProgramOf("cmd.exe"), "cmd.exe");
+    EXPECT_EQ(win::ProgramOf(" "), "");
+}
+
 TEST(SANDBOX002, WindowsNumberOfProcessorsIsTheNumberOfCpusGiven) {
     Spec s;
     s.env = {{"PATH", "C:\\bin"}, {"number_of_processors", "64"}};

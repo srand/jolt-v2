@@ -213,6 +213,16 @@ jobs:
           $helm.DirectoryName
           $helm.DirectoryName >> $env:GITHUB_PATH
 
+      # What the tests of rule.meson and the Zig rules build with, which the
+      # runner doesn't have.
+      - name: Install Meson and Zig
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps meson==1.7.0 ziglang==0.14.1
+          python - <<'EOF' >> "$GITHUB_PATH"
+          import os, ziglang
+          print(os.path.dirname(ziglang.__file__))
+          EOF
+
       - name: Run the unit tests
         run: python scripts/windows_tests.py build/windows/jolt.tests.exe --report build/test-report
 

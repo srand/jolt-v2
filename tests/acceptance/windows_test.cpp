@@ -10,6 +10,7 @@
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 #if defined(_WIN32)
@@ -145,4 +146,235 @@ TEST(WindowsBuild, DSL015_ARuleRunsCmdInTheSandbox) {
     EXPECT_EQ(jolt::testing::ReadFile(Join(ws, ".jolt/out/w/t/file/hello.txt")), "hello\r\n");
     RemoveAll(base);
 #endif
+}
+
+// The rules that build with other tools than Jolt's own C/C++ jobs, each on
+// a small project on Windows: with the tools on PATH, whose tests skip
+// without them. What they check is that the rule works there; its
+// requirement's scenarios are its other tests'.
+class WindowsRules : public WorkspaceTest {
+protected:
+    void SetUp() override {
+#if !defined(_WIN32)
+        GTEST_SKIP() << "Windows only: the rules' other tests are Linux's";
+#endif
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        makeWorkspace("winrules-");
+        workspace("\"gcc\"");
+    }
+    void TearDown() override {
+        if (base.empty()) return;
+        MakeTreeWritable(base);
+        RemoveAll(base);
+    }
+
+    void workspace(const std::string& toolchain, const std::string& more = "") {
+        write("jolt.workspace", "workspace {\n  default_config = w\n  rules          = \"rules\"\n}\n\nconfig w {\n  os        = \"windows\"\n"
+                                "  arch      = \"amd64\"\n  toolchain = " +
+                                    toolchain + "\n" + more + "}\n");
+    }
+    // What a program of the build prints, without the carriage returns; an
+    // explanation if it can't be run.
+    std::string output(const std::string& rel, std::vector<std::string> args = {}) {
+        args.insert(args.begin(), Join(ws, ".jolt/out/w", rel));
+        auto out = jolt::ident::Output(args);
+        std::string s = out ? *out : "(can't run " + args[0] + ")";
+        std::erase(s, '\r');
+        return s;
+    }
+    // The first number of what a program prints, as 21 of "javac 21.0.4".
+    static std::string major(const std::vector<std::string>& argv) {
+        jolt::ident::OutputOptions o;
+        o.with_stderr = true;
+        const std::string s = jolt::ident::Output(argv, o).value_or("");
+        const auto at = s.find_first_of("0123456789");
+        return at == std::string::npos ? std::string() : s.substr(at, s.find_first_not_of("0123456789", at) - at);
+    }
+};
+
+#define JOLT_NEEDS(...)                                                                    \
+    for (const char* program : {__VA_ARGS__}) {                                            \
+        if (!OnPath(program)) GTEST_SKIP() << program << " isn't on PATH";                 \
+    }
+
+const char* const shapesC = "#include \"shapes.h\"\nint area(int a) { return a * a; }\n";
+const char* const shapesH = "#pragma once\nint area(int a);\n";
+const char* const shapesMain = "#include <stdio.h>\n#include \"shapes.h\"\nint main(void) { printf(\"%d\\n\", area(3)); }\n";
+
+// A CMake project with a generated source, whose installed library a C++
+// task links (CMAKE-001).
+TEST_F(WindowsRules, CMAKE001_ACMakeProjectIsBuiltAndLinked) {
+    JOLT_NEEDS("cmake", "ninja", "g++");
+    write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  cmake.libs     = [\"shapes\"]\n  cmake.programs = [\"info\"]\n}\n");
+    write("shapes/CMakeLists.txt",
+          "cmake_minimum_required(VERSION 3.20)\nproject(shapes C)\n"
+          "add_custom_command(OUTPUT three.c COMMAND ${CMAKE_COMMAND} -E echo \"int three(void) { return 3; }\" > three.c)\n"
+          "add_library(shapes shapes.c ${CMAKE_CURRENT_BINARY_DIR}/three.c)\ntarget_include_directories(shapes PUBLIC .)\n"
+          "add_executable(info main.c)\ntarget_link_libraries(info shapes)\n"
+          "install(TARGETS shapes info ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)\ninstall(FILES shapes.h DESTINATION include)\n");
+    write("shapes/shapes.c", shapesC);
+    write("shapes/shapes.h", shapesH);
+    write("shapes/main.c", shapesMain);
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [shapes]\n  cxx.sources = [\"main.c\"]\n}\n");
+    write("app/main.c", "#include <shapes.h>\nint three(void);\nint main(void) { return area(three()) == 9 ? 0 : 1; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(output("app/bin/app.exe"), "");
+    EXPECT_EQ(run({"app"}).exit_code, 0);
+    EXPECT_EQ(printed.find("cxx.link"), std::string::npos) << printed;  // from the cache
+}
+
+// The same with Meson (MESON-001).
+TEST_F(WindowsRules, MESON001_AMesonProjectIsBuiltAndLinked) {
+    JOLT_NEEDS("meson", "ninja", "g++");
+    write("shapes/jolt.build", "task shapes {\n  use rule.meson\n  meson.libs = [\"shapes\"]\n}\n");
+    write("shapes/meson.build", "project('shapes', 'c')\nlib = static_library('shapes', 'shapes.c', install: true)\ninstall_headers('shapes.h')\n"
+                                "executable('info', 'main.c', link_with: lib, install: true)\n");
+    write("shapes/shapes.c", shapesC);
+    write("shapes/shapes.h", shapesH);
+    write("shapes/main.c", shapesMain);
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [shapes]\n  cxx.sources = [\"main.c\"]\n}\n");
+    write("app/main.c", "#include <shapes.h>\nint main(void) { return area(3) == 9 ? 0 : 1; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(output("app/bin/app.exe"), "");
+}
+
+// rule.cmake.test needs the default mode, which Windows doesn't have.
+TEST_F(WindowsRules, CMAKE003_CtestIsAnErrorThatSaysWhy) {
+    write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  use rule.cmake.test\n}\n");
+    write("shapes/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(shapes C)\n");
+    auto r = run({"shapes"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("which doesn't run on Windows"), std::string::npos) << errors(r);
+}
+
+// A Ninja file's edges, a job each, with a source in the directory above the
+// build directory and a header the depfile names (NINJA-001).
+TEST_F(WindowsRules, NINJA001_ANinjaFilesEdgesAreJobs) {
+    JOLT_NEEDS("gcc", "ninja");
+    for (const char* opaque : {"false", "true"}) {
+        SCOPED_TRACE(opaque);
+        write("p/jolt.build", std::string("task p {\n  use rule.ninja {\n    file   = \"build/build.ninja\"\n    opaque = ") + opaque + "\n  }\n}\n");
+        write("p/build/build.ninja", "rule cc\n  command = gcc -MMD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                                     "rule link\n  command = gcc $in -o $out\n"
+                                     "build main.o: cc main.c\nbuild obj/shapes.o: cc ../shapes.c\nbuild p.exe: link main.o obj/shapes.o\n");
+        write("p/build/main.c", "#include <stdio.h>\n#include \"../shapes.h\"\nint main(void) { printf(\"%d\\n\", area(3)); }\n");
+        write("p/shapes.c", shapesC);
+        write("p/shapes.h", shapesH);
+        auto r = run({"p"});
+        EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    }
+}
+
+// A program of a Go module and its tests (GO-001, GO-002).
+TEST_F(WindowsRules, GO001_AGoProgramIsBuiltAndTested) {
+    JOLT_NEEDS("go");
+    workspace("[\"gcc\", \"go\"]");
+    write("hello/jolt.build", "task hello {\n  use rule.go.executable\n}\n\ntask hello.test {\n  use rule.go.test\n}\n");
+    write("hello/go.mod", "module example.com/hello\n\ngo 1.21\n");
+    write("hello/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/hello/words\"\n)\n\nfunc main() { fmt.Println(words.Hello()) }\n");
+    write("hello/words/words.go", "package words\n\nfunc Hello() string { return \"hello\" }\n");
+    write("hello/words/words_test.go", "package words\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tif Hello() != \"hello\" {\n\t\tt.Fatal(Hello())\n\t}\n}\n");
+    auto r = run({"hello", "hello.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(output("hello/bin/hello.exe"), "hello\n");
+}
+
+// A Cargo package without dependencies, and its tests (RUST-001, RUST-002).
+TEST_F(WindowsRules, RUST001_ACargoPackageIsBuiltAndTested) {
+    JOLT_NEEDS("rustc", "cargo");
+    workspace("[\"gcc\", \"rust\"]");
+    write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n\ntask tool.test {\n  use rule.rust.test\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 3\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/src/main.rs", "fn hello() -> &'static str { \"hello\" }\nfn main() { println!(\"{}\", hello()); }\n"
+                              "#[test]\nfn says_hello() { assert_eq!(hello(), \"hello\"); }\n");
+    auto r = run({"tool", "tool.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(output("tool/bin/tool.exe"), "hello\n");
+}
+
+// A Zig program (ZIG-001).
+TEST_F(WindowsRules, ZIG001_AZigProgramIsBuiltAndTested) {
+    JOLT_NEEDS("zig");
+    workspace("[\"gcc\", \"zig\"]");
+    write("hello/jolt.build", "task hello {\n  use rule.zig.executable { name = \"hello\" }\n}\n\ntask hello.test {\n  use rule.zig.test\n}\n");
+    write("hello/main.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"hello\\n\", .{});\n}\n\n"
+                            "test \"adds\" {\n    try std.testing.expect(1 + 1 == 2);\n}\n");
+    auto r = run({"hello", "hello.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out/w/hello/bin/hello.exe")));
+}
+
+// A Java library and a program that uses it, whose launcher runs (JAVA-003).
+TEST_F(WindowsRules, JAVA003_AJavaProgramIsBuiltAndRuns) {
+    JOLT_NEEDS("javac");
+    workspace("[\"gcc\", \"jdk\"]");
+    write("rules/java.rules", "toolchain jdk : java {\n  version = \"" + major({*OnPath("javac"), "-version"}) + "\"\n}\n");
+    write("text/jolt.build", "task text {\n  use rule.java.library { sources = [\"src/Words.java\"] }\n}\n");
+    write("text/src/Words.java", "package text;\n\npublic final class Words {\n  public static String hello() { return \"hello\"; }\n}\n");
+    write("greeter/jolt.build", "task greeter {\n  requires = [text]\n  use rule.java.executable {\n    sources    = [\"src/Main.java\"]\n    main_class = \"greeter.Main\"\n  }\n}\n");
+    write("greeter/src/Main.java", "package greeter;\n\npublic final class Main {\n  public static void main(String[] args) { System.out.println(text.Words.hello()); }\n}\n");
+    auto r = run({"greeter"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string files;
+    for (const auto& f : WalkTree(Join(ws, ".jolt/out/w/greeter"))) files += f + "\n";
+    EXPECT_EQ(output("greeter/bin/greeter.cmd"), "hello\n") << files;
+}
+
+// A C# library and a program that uses it (DOTNET-003).
+TEST_F(WindowsRules, DOTNET003_ACsharpProgramIsBuiltAndRuns) {
+    JOLT_NEEDS("dotnet");
+    const std::string sdk = major({*OnPath("dotnet"), "--version"});
+    workspace("[\"gcc\", \"net\"]");
+    write("rules/dotnet.rules", "toolchain net : dotnet {\n  version          = \"" + sdk + "\"\n  target_framework = \"net" + sdk + ".0\"\n}\n");
+    write("text/jolt.build", "task text {\n  use rule.dotnet.library { sources = [\"Words.cs\"] }\n}\n");
+    write("text/Words.cs", "namespace Text { public static class Words { public static string Hello => \"hello\"; } }\n");
+    write("greeter/jolt.build", "task greeter {\n  requires = [text]\n  use rule.dotnet.executable { sources = [\"Program.cs\"] }\n}\n");
+    write("greeter/Program.cs", "public static class Program { public static void Main() => System.Console.WriteLine(Text.Words.Hello); }\n");
+    auto r = run({"greeter"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string files;
+    for (const auto& f : WalkTree(Join(ws, ".jolt/out/w/greeter"))) files += f + "\n";
+    EXPECT_EQ(output("greeter/bin/greeter.cmd"), "hello\n") << files;
+}
+
+// An npm package's script and its tests, without dependencies (NODE-002,
+// NODE-003).
+TEST_F(WindowsRules, NODE002_AnNpmScriptRuns) {
+    JOLT_NEEDS("node", "npm");
+    workspace("[\"gcc\", \"node\"]");
+    write("web/jolt.build", "task web {\n  use rule.npm.run {\n    script  = \"build\"\n    outputs = [\"dist/\"]\n  }\n}\n\ntask web.test {\n  use rule.npm.test\n}\n");
+    write("web/package.json", "{\"name\": \"web\", \"version\": \"1.0.0\", \"scripts\": {\"build\": \"node build.js\", \"test\": \"node --test\"}}\n");
+    write("web/package-lock.json", "{\n  \"name\": \"web\",\n  \"version\": \"1.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n"
+                                   "    \"\": {\"name\": \"web\", \"version\": \"1.0.0\"}\n  }\n}\n");
+    write("web/build.js", "const fs = require('fs');\nfs.mkdirSync('dist');\nfs.writeFileSync('dist/app.js', fs.readFileSync('src/main.js', 'utf8'));\n");
+    write("web/src/main.js", "console.log('hello');\n");
+    write("web/src/main.test.js", "const test = require('node:test');\ntest('adds', () => { if (1 + 1 !== 2) throw new Error(); });\n");
+    auto r = run({"web"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    r = run({"web.test"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+}
+
+// Inline Python of a rule (DSL-013).
+TEST_F(WindowsRules, DSL013_InlinePythonRuns) {
+    JOLT_NEEDS("python3");
+    write("rules/gen.rules", "rule gen {\n  job {\n    outputs = [\"out.txt\"]\n    run     = python \"\"\"\nopen(outputs[0], \"w\").write(\"hello\\n\")\n\"\"\"\n"
+                             "  }\n  export gen { files = outputs(\".txt\") }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.gen\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+}
+
+// A program split from its debug information (CXX-015), and a file of a
+// long name embedded (CXX-014).
+TEST_F(WindowsRules, CXX015_DebugInformationIsSplitFromTheProgram) {
+    JOLT_NEEDS("g++");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources     = [\"main.cpp\"]\n  cxx.split_debug = true\n}\n");
+    write("app/main.cpp", "#include <cstdio>\nint main() { std::puts(\"hello\"); }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(output("app/bin/app.exe"), "hello\n");
 }

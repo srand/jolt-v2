@@ -466,6 +466,7 @@ Result Run(const Spec& spec) {
     // on the client's console doesn't reach it (ENGINE-003).
     attr.CreationFlags = windows::CREATE_NEW_PROCESS_GROUP_;
     attr.JobObject = job;
+    attr.CmdLine = string(spec.command_line);
     attr.ProcThreadAttributes = {security.ProcThreadAttribute()};
     cmd->SysProcAttr = attr;
 
