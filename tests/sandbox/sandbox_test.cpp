@@ -42,6 +42,10 @@ constexpr bool mac = true;
 constexpr bool mac = false;
 #endif
 
+// A time limit after which the helper has started: the test program takes
+// 0.2 s to start on macOS, and starts more than once there.
+constexpr std::chrono::milliseconds limit(mac ? 2000 : 300);
+
 class SandboxTest : public ::testing::Test {
 protected:
     std::string dir;
@@ -291,19 +295,19 @@ TEST_F(SandboxTest, SANDBOX003_S02_ACommandPastItsLimitIsStopped) {
 
 TEST_F(SandboxTest, SANDBOX003_S04_ProcessesThatIgnoreTheRequestAreKilledAfterTheGracePeriod) {
     Spec s = spec({"ignore-term", "60"});
-    s.timeout = std::chrono::milliseconds(300);
+    s.timeout = limit;
     s.grace = std::chrono::seconds(1);
     auto start = gtime::Now();
     Result r = jolt::sandbox::Run(s);
     auto took = gtime::Since(start);
     EXPECT_TRUE(r.timed_out);
-    EXPECT_GE(took, gtime::Duration(std::chrono::milliseconds(1250))) << "the grace period";
+    EXPECT_GE(took, gtime::Duration(limit + std::chrono::milliseconds(950))) << "the grace period";
     EXPECT_LT(took, gtime::Duration(std::chrono::seconds(6)));
 }
 
 TEST_F(SandboxTest, SANDBOX003_S04_ACommandThatExitsWithinTheGracePeriodIsntKilled) {
     Spec s = spec({"on-term", "60"});
-    s.timeout = std::chrono::milliseconds(300);
+    s.timeout = limit;
     s.grace = std::chrono::seconds(5);
     auto start = gtime::Now();
     Result r = jolt::sandbox::Run(s);
@@ -547,7 +551,14 @@ TEST_F(SandboxTest, SANDBOX001_S28_APathSearchThatRunsAProgramItCanIsNoViolation
     std::vector<std::string> rest = {"--", jolt::testing::helperArg, "exists", "/"};
     std::vector<std::string> cmd = {"exec-each", *sh, Join(dir, "out/bin/sh")};
     cmd.insert(cmd.end(), rest.begin(), rest.end());
-    auto r = run(cmd);
+    Spec s = spec(cmd);
+    // The search is of its PATH, which is what macOS tells: not what the
+    // process ran in the end.
+    for (auto& [k, v] : s.env) {
+        if (k == "PATH") v = jolt::testing::Base(*sh) == "sh" ? sh->substr(0, sh->rfind('/')) + ":" + Join(dir, "out/bin") : v;
+    }
+    auto r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_EQ(r.output, "visible\n");
     EXPECT_TRUE(r.violations.empty()) << listed(r);

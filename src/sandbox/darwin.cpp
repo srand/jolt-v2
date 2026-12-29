@@ -59,8 +59,9 @@ constexpr std::string_view initArg = "__jolt-sandbox-init", markerArg = "__jolt-
 // The pipe on which the init says why it couldn't confine itself; closed
 // when it becomes the command.
 constexpr int errorPipe = 3;
-// What a marker is denied: a file every Mac has.
-constexpr const char* markerFile = "/private/etc/hosts";
+// What a marker is denied to create: a path of its own, as macOS may log
+// equal denials as one.
+std::string markerFile(std::string_view tag) { return std::format("/private/tmp/{}", tag.empty() ? "jolt-probe" : tag); }
 
 std::string errText(const gopp::error& err) { return err ? err.Error().str() : std::string("unknown error"); }
 
@@ -291,11 +292,11 @@ std::vector<std::string> NetworkFiles() {
 
 std::optional<int> InitMain(int argc, char** argv) {
     if (argc >= 3 && argv[1] == markerArg) {
-        if (auto err = unix::SandboxInit(mac::MarkerProfile(markerFile, argv[2]))) {
+        if (auto err = unix::SandboxInit(mac::MarkerProfile(markerFile(argv[2]), argv[2]))) {
             (void)os::Stderr.WriteString(errText(err));
             return 125;
         }
-        auto [f, err] = os::Open(markerFile);
+        auto [f, err] = os::OpenFile(markerFile(argv[2]), os::O_WRONLY_ | os::O_CREATE_, 0600);
         if (!err) (void)f->Close();
         return 0;
     }

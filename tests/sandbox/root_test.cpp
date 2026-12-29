@@ -25,6 +25,9 @@ protected:
     std::string dir;
 
     void SetUp() override {
+#if defined(__APPLE__)
+        GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
+#endif
         if (auto why = Unavailable()) GTEST_SKIP() << *why;
         std::string home = os::Getenv("HOME").str();
         dir = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",

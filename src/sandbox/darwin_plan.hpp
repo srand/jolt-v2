@@ -51,7 +51,7 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
 // or not at all if tag is "".
 std::string Profile(const Spec& spec, const Access& access, std::string_view tag);
 
-// A profile that allows everything but reading path, whose denial, logged
+// A profile that allows everything but creating path, whose denial, logged
 // with tag, says that every denial before it has been logged.
 std::string MarkerProfile(const std::string& path, std::string_view tag);
 

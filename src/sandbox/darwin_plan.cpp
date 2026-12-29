@@ -157,7 +157,7 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
 }
 
 std::string MarkerProfile(const std::string& path, std::string_view tag) {
-    return std::format("(version 1)\n(allow default)\n(deny file-read-data (with message {}) (literal {}))\n", Quote(tag), Quote(path));
+    return std::format("(version 1)\n(allow default)\n(deny file-write-create (with message {}) (literal {}))\n", Quote(tag), Quote(path));
 }
 
 std::optional<std::string> FindProgram(const std::string& argv0, const std::vector<std::pair<std::string, std::string>>& env,
