@@ -100,6 +100,7 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
         const std::string real = Resolve(spec.cwd, files, &steps);
         for (auto& s : steps) add(a.passed, passed, std::move(s));
         add(a.passed, passed, real);
+        a.cwd = real;
     }
     return a;
 }
@@ -138,6 +139,7 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
     out += "(allow file-test-existence)\n";
     rule(out, "file-read* file-map-executable process-exec*", "subpath", access.readable);
     rule(out, "file-read-metadata", "literal", access.passed);
+    if (!access.cwd.empty()) rule(out, "file-read-data", "literal", {access.cwd});
     rule(out, "file-write* file-ioctl network*", "subpath", access.writable);
     // The devices and files of SANDBOX-002, besides system.sb's, and what
     // /bin/sh reads of the machine: which shell it is.

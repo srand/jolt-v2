@@ -20,6 +20,7 @@
 
 #include "files/sys.hpp"
 #include "sandbox/darwin_plan.hpp"
+#include "util/text.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/chan.hpp>
@@ -169,7 +170,8 @@ public:
     // haven't in time.
     std::optional<std::string> Collect(const std::string& tag, std::vector<mac::Denial>& out) {
         const std::string end = tag + "-end";
-        const bool arrived = mark(end, std::chrono::seconds(20));
+        std::string ran;
+        const bool arrived = mark(end, std::chrono::seconds(20), &ran);
         std::lock_guard lock(mu_);
         if (auto it = denials_.find(tag); it != denials_.end()) {
             out = std::move(it->second);
@@ -177,7 +179,8 @@ public:
         }
         denials_.erase(end);
         if (arrived) return std::nullopt;
-        return "the audit can't tell what the job tried: macOS' log didn't show what the sandbox denied within 20 s (log stream)";
+        return std::format("the audit can't tell what the job tried: macOS' log didn't show what the sandbox denied within 20 s (log stream{}: {} denials read{}{}{})",
+                           ended_ ? " ended" : "", read_, ran.empty() ? "" : "; the last marker: ", ran, said_.empty() ? "" : "; it said: " + said_);
     }
 
     void End() {
@@ -186,9 +189,11 @@ public:
     }
 
 private:
-    // Makes the denial tag, and waits until it is read.
-    bool mark(const std::string& tag, std::chrono::milliseconds limit) {
-        (void)self({std::string(markerArg), tag})->Run();
+    // Makes the denial tag, and waits until it is read. ran gets what went
+    // wrong with making it.
+    bool mark(const std::string& tag, std::chrono::milliseconds limit, std::string* ran = nullptr) {
+        auto [out, err] = self({std::string(markerArg), tag})->CombinedOutput();
+        if (ran && err) *ran = errText(err) + " " + std::string(asStringView(out));
         const auto until = std::chrono::steady_clock::now() + limit;
         for (;;) {
             {
@@ -202,6 +207,12 @@ private:
 
     std::optional<std::string> start() {
         if (auto why = AuditUnavailable()) return why;
+        {
+            std::lock_guard lock(mu_);
+            read_ = 0;
+            ended_ = false;
+            said_.clear();
+        }
         std::random_device rd;
         prefix_ = std::format("jolt-{}-{:08x}{:08x}", os::Getpid(), rd(), rd());
         auto [r, w, perr] = os::Pipe();
@@ -239,6 +250,10 @@ private:
         auto in = make_ptr<bufio::Reader>(r);
         for (;;) {
             auto [line, err] = in->ReadString('\n');
+            if (!line.view().empty() && !line.view().starts_with('{')) {
+                std::lock_guard lock(mu_);
+                said_ = util::Trim(line.str());
+            }
             if (line.view().starts_with('{')) {
                 struct Event {
                     std::string eventMessage;
@@ -246,6 +261,7 @@ private:
                 if (!json::Unmarshal(line.view(), &e)) {
                     if (auto d = mac::ParseDenial(e.eventMessage); d && d->tag.starts_with(prefix_)) {
                         std::lock_guard lock(mu_);
+                        ++read_;
                         denials_[d->tag].push_back(std::move(*d));
                     }
                 }
@@ -253,6 +269,8 @@ private:
             if (err) break;
         }
         (void)r->Close();
+        std::lock_guard lock(mu_);
+        ended_ = true;
     }
 
     gopp::sync::Mutex startMu_;
@@ -263,6 +281,9 @@ private:
     gopp::sync::WaitGroup reader_;
     gopp::sync::Mutex mu_;
     std::map<std::string, std::vector<mac::Denial>> denials_;  // by tag
+    long read_ = 0;       // denials since the log was first read
+    bool ended_ = false;  // log stream has
+    std::string said_;    // its last line that is no message
 };
 
 AuditLog& auditLog() {

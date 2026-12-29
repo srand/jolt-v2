@@ -35,6 +35,7 @@ struct Access {
     std::vector<std::string> readable;  // writable's too
     std::vector<std::string> writable;
     std::vector<std::string> passed;    // the directories and links on the way to them
+    std::string cwd;                    // the working directory
     bool Reads(std::string_view path) const;
 };
 // The access of spec: its mounts that exist, its temp and home directories
@@ -46,7 +47,8 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
 // macOS' own system.sb lets every program do, reading and running what the
 // job may read, writing its own directories, its own processes and the
 // loopback, or with spec.network any network (SANDBOX-001, SANDBOX-002,
-// SANDBOX-004). A path outside that exists is denied; one that doesn't
+// SANDBOX-004). It can list its working directory, without which getcwd(3)
+// fails. A path outside that exists is denied; one that doesn't
 // looks as it is. Denials are logged with tag as their message's last line,
 // or not at all if tag is "".
 std::string Profile(const Spec& spec, const Access& access, std::string_view tag);
