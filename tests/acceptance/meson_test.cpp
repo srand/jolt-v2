@@ -57,8 +57,8 @@ executable('pixtool', 'tool.c', link_with : lib, install : true)
 // the tasks grant it with use host.rm, pending the open question of whether
 // they must.
 std::string pixBuild(const std::string& extra = "") {
-    return "task pix {\n  use rule.meson {\n    use host.rm\n    opaque   = true\n    srcdir   = \"src\"\n    libs     = [\"pix\"]\n"
-           "    programs = [\"pixtool\"]\n" + extra + "  }\n}\n";
+    return OnThisOs("task pix {\n  use rule.meson {\n    use host.rm\n    opaque   = true\n    srcdir   = \"src\"\n    libs     = [\"pix\"]\n"
+           "    programs = [\"pixtool\"]\n" + extra + "  }\n}\n");
 }
 
 std::string readFile(const std::string& p) {
@@ -75,7 +75,7 @@ protected:
         if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
         makeWorkspace("meson-");
         write("jolt.workspace", OnThisOs(workspaceText));
-        write("build/rules/hosts.rules", "host rm\n");
+        write("build/rules/hosts.rules", OnThisOs("host rm\n"));
         write("third_party/pix/jolt.build", pixBuild());
         write("third_party/pix/src/meson.build", pixMeson);
         write("third_party/pix/src/pix.h", "#pragma once\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nint pix_answer(void);\n#ifdef __cplusplus\n}\n#endif\n");
@@ -175,7 +175,7 @@ TEST_F(MesonTest, MESON001_S01_AnExecutableLinksTheStaticLibraryAMesonProjectIns
     const auto* link = jobOf(r, "app@linux-amd64-gcc", "cxx.link");
     ASSERT_TRUE(link);
     EXPECT_NE(args(*link).find("install/lib/libpix.a"), std::string::npos) << args(*link);
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "42\n");
 }
 
 TEST_F(MesonTest, MESON001_S03_AProgramTheProjectInstallsIsUsedAsATool) {
@@ -234,8 +234,8 @@ TEST_F(MesonTest, MESON001_S06_ADependencyBuiltWithRuleCmakeIsFoundThroughTheCMa
     if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
     zlibProject();
     // Meson's cmake method runs cmake, a host program the task grants.
-    write("third_party/pix/jolt.build", "task pix {\n  requires = [zlib]\n  use rule.meson {\n    use host.cmake\n    use host.rm\n    opaque = true\n"
-                                        "    srcdir = \"src\"\n    libs   = [\"pix\"]\n  }\n}\n");
+    write("third_party/pix/jolt.build", OnThisOs("task pix {\n  requires = [zlib]\n  use rule.meson {\n    use host.cmake\n    use host.rm\n    opaque = true\n"
+                                        "    srcdir = \"src\"\n    libs   = [\"pix\"]\n  }\n}\n"));
     write("third_party/pix/src/meson.build", R"(project('pix', 'c')
 zdep = dependency('ZLIB', method : 'cmake')
 library('pix', 'pix.c', dependencies : zdep, install : true)
@@ -262,7 +262,7 @@ TEST_F(MesonTest, MESON001_S07_ASrcdirWithoutMesonBuildIsAnEvaluationError) {
 }
 
 TEST_F(MesonTest, MESON001_S08_ALibraryNamedInLibsThatIsntInstalledFailsTheJob) {
-    write("third_party/pix/jolt.build", "task pix {\n  use rule.meson {\n    use host.rm\n    opaque = true\n    srcdir = \"src\"\n    libs   = [\"pix\", \"missing\"]\n  }\n}\n");
+    write("third_party/pix/jolt.build", OnThisOs("task pix {\n  use rule.meson {\n    use host.rm\n    opaque = true\n    srcdir = \"src\"\n    libs   = [\"pix\", \"missing\"]\n  }\n}\n"));
     auto r = run({"pix"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
@@ -332,7 +332,7 @@ TEST_F(MesonTest, MESON001_S14_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
     write("app/main.cpp", "#include <Eigen/Dense>\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", eigen_answer()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "42\n");
     bool found = false;
     const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
     ASSERT_TRUE(i);
@@ -351,7 +351,7 @@ TEST_F(MesonTest, MESON001_S14_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
 // waits for the meson.install job, reads the installed header, and runs
 // again when the install tree changes.
 TEST_F(MesonTest, DSL008_S51_MesonInstallFeedsALaterRuleOfTheSameTask) {
-    write("third_party/pix/jolt.build", R"(task pix {
+    write("third_party/pix/jolt.build", OnThisOs(R"(task pix {
   r = use rule.meson {
     use host.rm
     srcdir = "src"
@@ -362,7 +362,7 @@ TEST_F(MesonTest, DSL008_S51_MesonInstallFeedsALaterRuleOfTheSameTask) {
     incpaths = [r.install / "include"]
   }
 }
-)");
+)"));;
     // Without pix.h, pix_answer is undeclared, which GCC 14 and later
     // reject in C.
     write("third_party/pix/use.c", "#include <pix.h>\nint use_answer(void) { return pix_answer(); }\n");
@@ -393,7 +393,7 @@ TEST_F(MesonIntegrationTest, MESON001_ASharedLibraryIsInTheExecutablesLibArtifac
     EXPECT_TRUE(Exists(out("app/lib/libpix.so")));  // DSL-037 rule 11
     jolt::ident::OutputOptions o;
     o.unset = {"LD_LIBRARY_PATH"};
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}, o).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}, o).value_or("")), "42\n");
 }
 
 TEST_F(MesonIntegrationTest, MESON001_TheSettingsAndTheNativeFile) {

@@ -272,7 +272,10 @@ std::vector<Value> linesOf(std::string_view s) {
 
 }  // namespace
 
-std::string_view PythonBootstrap() { return bootstrap; }
+std::string_view PythonBootstrap() {
+    static const std::string text = std::string(PythonMkdir) + "\n" + std::string(bootstrap);
+    return text;
+}
 
 void MakePythonJob(DeclaredJob& j, const PythonRun& p) {
     Encoder e;
@@ -292,7 +295,7 @@ void MakePythonJob(DeclaredJob& j, const PythonRun& p) {
         run.push_back(a);
     }
     j.run = std::move(run);
-    j.files.emplace_back(PythonBootstrapFile, linesOf(bootstrap));
+    j.files.emplace_back(PythonBootstrapFile, linesOf(PythonBootstrap()));
     j.files.emplace_back(PythonValuesFile, std::move(e.lines));
     if (p.script) {
         j.run.push_back(text("script"));

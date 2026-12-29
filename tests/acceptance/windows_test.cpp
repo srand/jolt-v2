@@ -256,10 +256,13 @@ TEST_F(WindowsRules, NINJA001_ANinjaFilesEdgesAreJobs) {
     JOLT_NEEDS("gcc", "ninja");
     for (const char* opaque : {"false", "true"}) {
         SCOPED_TRACE(opaque);
-        write("p/jolt.build", std::string("task p {\n  use rule.ninja {\n    file   = \"build/build.ninja\"\n    opaque = ") + opaque + "\n  }\n}\n");
-        write("p/build/build.ninja", "rule cc\n  command = gcc -MMD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+        // The opaque job sees what lies below the build directory (NINJA-001
+        // rule 13): the package's directory is it.
+        const std::string dir = opaque == std::string("true") ? "" : "build/";
+        write("p/jolt.build", "task p {\n  use rule.ninja {\n    file   = \"" + dir + "build.ninja\"\n    opaque = " + opaque + "\n  }\n}\n");
+        write("p/" + dir + "build.ninja", "rule cc\n  command = gcc -MMD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
                                      "rule link\n  command = gcc $in -o $out\n"
-                                     "build main.o: cc main.c\nbuild obj/shapes.o: cc ../shapes.c\nbuild p.exe: link main.o obj/shapes.o\n");
+                                     "build main.o: cc " + std::string(dir.empty() ? "build/" : "") + "main.c\nbuild obj/shapes.o: cc " + (dir.empty() ? "" : "../") + "shapes.c\nbuild p.exe: link main.o obj/shapes.o\n");
         write("p/build/main.c", "#include <stdio.h>\n#include \"../shapes.h\"\nint main(void) { printf(\"%d\\n\", area(3)); }\n");
         write("p/shapes.c", shapesC);
         write("p/shapes.h", shapesH);
@@ -286,7 +289,8 @@ TEST_F(WindowsRules, GO001_AGoProgramIsBuiltAndTested) {
 // A Cargo package without dependencies, and its tests (RUST-001, RUST-002).
 TEST_F(WindowsRules, RUST001_ACargoPackageIsBuiltAndTested) {
     JOLT_NEEDS("rustc", "cargo");
-    workspace("[\"gcc\", \"rust\"]");
+    // rustc's Windows installer builds for msvc, whose link.exe links.
+    workspace("[\"msvc\", \"rust\"]");
     write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n\ntask tool.test {\n  use rule.rust.test\n}\n");
     write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
     write("tool/Cargo.lock", "version = 3\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
@@ -347,7 +351,7 @@ TEST_F(WindowsRules, DOTNET003_ACsharpProgramIsBuiltAndRuns) {
 TEST_F(WindowsRules, NODE002_AnNpmScriptRuns) {
     JOLT_NEEDS("node", "npm");
     workspace("[\"gcc\", \"node\"]");
-    write("web/jolt.build", "task web {\n  use rule.npm.run {\n    script  = \"build\"\n    outputs = [\"dist/\"]\n  }\n}\n\ntask web.test {\n  use rule.npm.test\n}\n");
+    write("web/jolt.build", "task web {\n  use rule.npm.run {\n    script  = \"build\"\n    outputs = [\"dist/\"]\n  }\n}\n\ntask web.test {\n  use rule.npm.test {\n    use preset.npm.node_test\n  }\n}\n");
     write("web/package.json", "{\"name\": \"web\", \"version\": \"1.0.0\", \"scripts\": {\"build\": \"node build.js\", \"test\": \"node --test\"}}\n");
     write("web/package-lock.json", "{\n  \"name\": \"web\",\n  \"version\": \"1.0.0\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n"
                                    "    \"\": {\"name\": \"web\", \"version\": \"1.0.0\"}\n  }\n}\n");

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <format>
 #include <map>
+#include <set>
 
 namespace jolt::sandbox::win {
 
@@ -43,7 +44,7 @@ std::string above(const std::string& p) {
     return end <= 2 ? std::string() : p.substr(0, end);
 }
 
-int rank(Access a) { return a == Access::write ? 3 : a == Access::read ? 2 : a == Access::list ? 1 : 0; }
+int rank(Access a) { return a == Access::write ? 4 : a == Access::read ? 3 : a == Access::list ? 2 : a == Access::enter ? 1 : 0; }
 
 std::string valueOf(const std::vector<std::pair<std::string, std::string>>& env, std::string_view name) {
     for (const auto& [k, v] : env) {
@@ -109,6 +110,7 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     }
     if (!spec.tmp_at.empty() && key(spec.tmp_at) != key(spec.tmp)) return std::format("{} can't be shown at {} on Windows", spec.tmp, spec.tmp_at);
     if (!spec.home_at.empty() && key(spec.home_at) != key(spec.home)) return std::format("{} can't be shown at {} on Windows", spec.home, spec.home_at);
+    add(spec.started, Access::read);
     add(spec.tmp, Access::write);
     add(spec.home, Access::write);
     // Its working directory, which it can enter but not list, unless a
@@ -122,15 +124,21 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
     // holds them. A grant isn't inherited upwards, and a program asks
     // whether a directory exists before it uses one: gcc drops an include
     // directory it can't see, though it may read the headers in it.
+    std::set<std::string> searched;
+    for (const auto& d : splitList(valueOf(spec.env, "PATH"))) searched.insert(key(d));
     const std::size_t granted = out.size();
     for (std::size_t i = 0; i < granted; ++i) {
         const std::string path = out[i].path;
         for (std::string d = above(path); !d.empty(); d = above(d)) {
-            if (std::none_of(spec.watched.begin(), spec.watched.end(), [&](const std::string& w) { return !w.empty() && within(d, w); })) break;
+            const bool watched = std::any_of(spec.watched.begin(), spec.watched.end(), [&](const std::string& w) { return !w.empty() && within(d, w); });
+            if (!watched && !spec.resolves_paths) break;
             if (auto it = at.find(key(d)); it != at.end() && it->second >= granted) break;  // and so are those above it
-            const bool listed = std::any_of(spec.listed.begin(), spec.listed.end(), [&](const std::string& l) { return !l.empty() && within(d, l); });
-            add(d, listed ? Access::list : Access::enter);
+            // The directory of a program or a file it reads: zig finds itself in its own by listing it.
+            const bool listed = searched.contains(key(d)) || (spec.resolves_paths && key(d) == key(above(path))) || std::any_of(spec.listed.begin(), spec.listed.end(), [&](const std::string& l) { return !l.empty() && within(d, l); });
+            add(d, listed ? Access::list : watched ? Access::enter : Access::see);
         }
+        // The drive's root, which above leaves out.
+        if (spec.resolves_paths && path.size() > 2 && path[1] == ':') add(path.substr(0, 2) + "/", Access::see);
     }
     return out;
 }

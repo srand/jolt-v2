@@ -3,6 +3,7 @@
 #include "files/paths.hpp"
 
 #include "cxx/googletest.hpp"
+#include "dsl/python.hpp"
 #include "python/packages.hpp"
 
 #include <gopp/path/filepath.hpp>
@@ -82,7 +83,7 @@ void start(Command& c, const std::string& listing) {
     c.run.push_back(withPlaceholder("", "tmp", std::string("/") + RunnerFile));
     c.run.push_back(listing.empty() ? text("-") : withPlaceholder("", "out", "/" + listing));
     for (const char* a : {"-p", "no:cacheprovider", "--rootdir=.", "-o", "junit_family=xunit1"}) c.run.push_back(text(a));
-    c.files.emplace_back(RunnerFile, linesOf(runner));
+    c.files.emplace_back(RunnerFile, linesOf(std::string(dsl::PythonMkdir) + "\n" + std::string(runner)));
 }
 
 void selection(Command& c, const FieldValues& f) {

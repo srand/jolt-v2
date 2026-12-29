@@ -745,7 +745,7 @@ TEST_F(CMakeTest, CMAKE001_S22_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
     write("app/main.cpp", "#include <Eigen/Dense>\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", eigen_answer()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "42\n");
     // The compile names eigen's install/include/eigen3, a path into eigen's artifact.
     const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
     ASSERT_TRUE(i);

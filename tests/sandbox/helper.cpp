@@ -1642,12 +1642,20 @@ std::optional<std::string> OnPath(const std::string& name) {
 
 std::string OnThisOs(std::string workspace) {
 #if defined(_WIN32)
-    const std::string at = "  toolchain = \"gcc\"\n}";
-    for (std::size_t k = workspace.find(at); k != std::string::npos; k = workspace.find(at, k + at.size())) {
-        workspace.insert(k + at.size() - 1, "  exec {\n    os = \"windows\"\n  }\n");
+    const std::string from = "  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n";
+    for (std::size_t k = workspace.find(from); k != std::string::npos; k = workspace.find(from, k + 1)) {
+        workspace.replace(workspace.find("linux", k), 5, "windows");
+    }
+    for (const std::string rm : {"    use host.rm\n", "host rm\n"}) {
+        for (std::size_t k = workspace.find(rm); k != std::string::npos; k = workspace.find(rm, k)) workspace.erase(k, rm.size());
     }
 #endif
     return workspace;
+}
+
+std::string UnixLines(std::string text) {
+    std::erase(text, '\r');
+    return text;
 }
 
 bool HasShell() {

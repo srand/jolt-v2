@@ -220,10 +220,12 @@ std::optional<std::string> OnPath(const std::string& name);
 // commands with: /bin/sh, or cmd.exe, which every Windows has.
 bool HasShell();
 
-// A jolt.workspace whose configurations with gcc run their jobs on this
-// machine's OS: on Windows with an exec block that says so, where a rule's
-// jobs are others there (CMAKE-002, MESON-002, NINJA-001 rule 7).
+// A jolt.workspace whose amd64 configurations with gcc build for this
+// machine's OS, whatever their names say: for Windows there, where a rule's
+// jobs are others (CMAKE-002, MESON-002, NINJA-001 rule 7).
 std::string OnThisOs(std::string workspace);
+// What a program wrote, with its lines ended as on Linux.
+std::string UnixLines(std::string text);
 
 // Whether the machine's Nix store can only be read: the Nix daemon can't
 // be reached and the store's database isn't writable, as in a sandboxed

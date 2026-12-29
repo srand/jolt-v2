@@ -10,6 +10,7 @@
 #include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
 #include "node/primitives.hpp"
+#include "engine/launcher.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -70,6 +71,7 @@ void raiseOpenFiles() {
 int run(int argc, char** argv) {
     // Started as pkg-config, in a job's sandbox (PKGCONFIG-001).
     if (auto code = jolt::pkgconfig::ProgramMain(argc, argv)) return *code;
+    if (auto code = jolt::engine::LauncherMain(argc, argv)) return *code;
     // Started as jolt-go, Jolt's Go helper, in a Go job's sandbox (GO-001).
     if (auto code = jolt::golang::ProgramMain(argc, argv)) return *code;
     // Started as jolt-rust, Jolt's Rust helper, in a Rust job's sandbox (RUST-001).

@@ -144,15 +144,15 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/zlib.pc DESTINATION lib/pkgconfig)
     // Meson's rule for static libraries runs rm -f before ar, a host
     // program the task grants (MESON-002, DSL-015).
     static std::string pixBuild(const std::string& extra = "", const std::string& requires_ = "[zlib]") {
-        return "task pix {\n  requires = " + requires_ + "\n  use rule.meson {\n    use host.rm\n    srcdir = \"src\"\n    libs   = [\"pix\"]\n" +
-               extra + "  }\n}\n";
+        return OnThisOs("task pix {\n  requires = " + requires_ + "\n  use rule.meson {\n    use host.rm\n    srcdir = \"src\"\n    libs   = [\"pix\"]\n" +
+               extra + "  }\n}\n");
     }
     static std::string pixMeson(const std::string& deps = "zdep = dependency('zlib')", const std::string& extra = "") {
         return "project('pix', 'c')\n" + deps + "\nlibrary('pix', 'pix.c', dependencies : zdep, install : true)\ninstall_headers('pix.h')\n" + extra;
     }
     static void project(const std::string& root) {
         writeIn(root, "jolt.workspace", OnThisOs(workspaceText));
-        writeIn(root, "build/rules/hosts.rules", "host rm\n");
+        writeIn(root, "build/rules/hosts.rules", OnThisOs("host rm\n"));
         zlibIn(root);
         writeIn(root, "third_party/pix/jolt.build", pixBuild());
         writeIn(root, "third_party/pix/src/meson.build", pixMeson());
@@ -234,7 +234,7 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S02_ACMakeProjectFindsADependencysModuleWithP
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(readFile(out("app/cmake/install/share/found.txt")), "1|" + zlibInstall + "/include|1.2.13\n");
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/install/bin/app")}).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/install/bin/app")}).value_or("")), "42\n");
 }
 
 TEST_F(PkgConfigTest, PKGCONFIG001_S02_AnOpaqueCMakeJobFindsItAtItsStagedDependency) {
@@ -424,7 +424,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S01_ACxxTaskCompilesAndLinksWithTheModu
     std::string link = commandOf(app + " cxx.link app");
     EXPECT_NE(link.find(" -lglib-2.0"), std::string::npos) << link;
     EXPECT_NE(link.find(" -L" + Join(machine, "lib")), std::string::npos) << link;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "42\n");
 }
 
 TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S02_AnUpdatedHeaderInTheModulesIncludeDirectoryRecompiles) {
@@ -444,9 +444,9 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S03_AMesonProjectFindsTheModuleThroughJ
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
     if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
-    write("build/rules/hosts.rules", "host rm\n");
+    write("build/rules/hosts.rules", OnThisOs("host rm\n"));
     // In one opaque job: see the open question on per-edge builds.
-    write("pix/jolt.build", "task pix {\n  requires = [syslib.glib]\n  use rule.meson {\n    use host.rm\n    srcdir = \".\"\n    opaque = true\n    libs   = [\"pix\"]\n  }\n}\n");
+    write("pix/jolt.build", OnThisOs("task pix {\n  requires = [syslib.glib]\n  use rule.meson {\n    use host.rm\n    srcdir = \".\"\n    opaque = true\n    libs   = [\"pix\"]\n  }\n}\n"));
     write("pix/meson.build", "project('pix', 'c')\ng = dependency('glib-2.0')\nmessage('cflags: ' + ' '.join(g.get_variable(pkgconfig : 'includedir')))\n"
                              "library('pix', 'pix.c', dependencies : g, install : true)\n");
     write("pix/pix.c", "#include <glib.h>\nint pix_answer(void) { return g_answer(); }\n");
@@ -529,7 +529,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S07_CompilesOfEveryLanguageGetTheModule
         EXPECT_LT(inc, pthread) << compile;
         EXPECT_NE(compile.find(" -pthread -O3 -c "), std::string::npos) << compile;
     }
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "42\n");
 }
 
 TEST_F(PkgConfigSyslibTest, CXX002_S17_APkgConfigSystemLibrarysFlagsComeBeforeCxxFlags) {

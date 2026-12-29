@@ -1,6 +1,7 @@
 #include "engine/execute.hpp"
 #include "engine/job_attempt.hpp"
 #include "engine/job_paths.hpp"
+#include "engine/launcher.hpp"
 #include "files/paths.hpp"
 #include "files/sys.hpp"
 
@@ -45,6 +46,7 @@
 #include "cmake/testrun.hpp"
 #include "cxx/config.hpp"
 #include "docs/docs.hpp"
+#include "dsl/python.hpp"
 #include "dsl/layout.hpp"
 #include "k8s/k8s.hpp"
 #include "k8s/manifests.hpp"
@@ -11155,6 +11157,52 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{pc, false, at});
 #endif
     }
+    // msvc's driver, cl.exe, isn't one that links what rustc passes: its
+    // link.exe is, which finds the libraries of the msvc tools and the SDK
+    // through LIB.
+    auto linkerOf = [](const ident::ToolchainSpec& s) { return s.kind == "msvc" && !s.link.empty() ? s.link : s.cc; };
+    // Jolt's launchers of this job by the program each starts, and their
+    // environment (engine/launcher.hpp).
+    std::map<std::string, std::string> launchers;
+    std::vector<std::pair<std::string, std::string>> launchEnv;
+#if defined(_WIN32)
+    const std::string launchDir = slash(stage, "launch");
+    {
+        auto launcher = [&](const std::string& name, const std::string& program) {
+            auto made = helperProgram(name);
+            gopp::error err;
+            if (std::holds_alternative<std::string>(made)) {
+                const std::string from = std::get<0>(made), exe = slash(launchDir, fileName(from));
+                os::MkdirAll(launchDir, 0777);
+                err = os::Link(from, exe);
+                if (err) err = util::CopyFileTo(from, exe, true);
+                exes.push_back(exe);
+                launchers[program] = exe;
+                std::string variable = LaunchVariable;
+                for (char c : name) variable += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                launchEnv.emplace_back(variable, program);
+            }
+            if (auto* e = std::get_if<HelperError>(&made); e || err) {
+                res.error = std::format("{}: can't copy the jolt executable, which starts {} in the job: {}", req.name, name, e ? e->why : util::ErrnoText(err));
+                return false;
+            }
+            return true;
+        };
+        if (auto h = hosts.find("ninja"); h != hosts.end() && !launcher("ninja", h->second.exe)) return res;
+        const ident::ToolchainSpec* msvc = !rt ? nullptr : t.spec.kind == "msvc" ? &t.spec : hostLinker && hostLinker->spec.kind == "msvc" ? &hostLinker->spec : nullptr;
+        if (msvc) {
+            if (!launcher("link", linkerOf(*msvc))) return res;
+            std::string lib;
+            for (const auto& d : msvc->library_dirs) lib += (lib.empty() ? "" : ";") + d;
+            launchEnv.emplace_back(LaunchLibVariable, lib);
+        }
+    }
+#endif
+    // The program itself, or the launcher that starts it.
+    auto launched = [&](const std::string& program) {
+        auto it = launchers.find(program);
+        return it == launchers.end() ? program : it->second;
+    };
     for (const auto* dirs : {&t.spec.include_dirs, &t.spec.c_include_dirs}) {
         for (const auto& d : *dirs) {
             if (!image && util::Exists(d)) mounts.insert(d);
@@ -11492,6 +11540,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (!nodeExe.empty()) path = parentPath(nodeExe) + (path.empty() ? "" : sep) + path;
     // Inside an image, the image's PATH (SANDBOX-008).
     if (image) path = image->path;
+#if defined(_WIN32)
+    if (!launchers.empty()) path = launchDir + (path.empty() ? "" : sep) + path;
+#endif
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
     if (pkgconfigJob) path = slash(pkgconfig::JobDir, "bin") + (path.empty() ? "" : sep) + path;
     // The tag that turns the timestamps off for the doxygen a doxygen job
@@ -11840,7 +11891,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // rule 8), among the helper's options, before its "--".
     if (hostLinker) {
         auto dashes = std::find(spec.argv.begin(), spec.argv.end(), std::string("--"));
-        spec.argv.insert(dashes, {"--host=" + rt->host, "--host-linker=" + hostLinker->spec.cc});
+        spec.argv.insert(dashes, {"--host=" + rt->host, "--host-linker=" + launched(linkerOf(hostLinker->spec))});
+    }
+    if (rt && t.spec.kind == "msvc") {
+        for (auto& a : spec.argv) {
+            if (a == "--") break;
+            if (a.starts_with("--linker=")) a = "--linker=" + launched(linkerOf(t.spec));
+        }
     }
     // The files it reads that Jolt writes, in its temp directory (CXX-006);
     // a meson.configure job's native file in its build directory, so that
@@ -11972,6 +12029,37 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::erase_if(spec.env, [&](const auto& x) { return x.first == kv.first; });
         spec.env.push_back(kv);
     }
+#if defined(_WIN32)
+    // CMake's own rules for GNU compilers on Windows replace the archive
+    // commands that the job's cache entries give (CXX-004) with ones that
+    // write timestamps and run ranlib: a file it reads after them sets
+    // Jolt's again. The entry for appending, which is without effect there,
+    // makes room for the file's, so that the job's steps keep their length.
+    if (job.kind == "cmake" || job.kind == "cmake.configure") {
+        for (auto& a : spec.argv) {
+            if (!a.starts_with("-DCMAKE_C_ARCHIVE_APPEND=")) continue;
+            const std::string rules = slash(slash(stage, "tmp"), "jolt-archives.cmake");
+            os::MkdirAll(slash(stage, "tmp"), 0777);
+            writeText(rules, "foreach(lang C CXX)\n"
+                             "  if(CMAKE_${lang}_ARCHIVE_CREATE MATCHES \"^<CMAKE_AR> qc\")\n"
+                             "    set(CMAKE_${lang}_ARCHIVE_CREATE \"<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>\")\n"
+                             "    set(CMAKE_${lang}_ARCHIVE_APPEND \"<CMAKE_AR> qD <TARGET> <LINK_FLAGS> <OBJECTS>\")\n"
+                             "    set(CMAKE_${lang}_ARCHIVE_FINISH \"<CMAKE_AR> sD <TARGET>\")\n"
+                             "  endif()\n"
+                             "endforeach()\n");
+            a = "-DCMAKE_USER_MAKE_RULES_OVERRIDE=" + rules;
+        }
+    }
+    // Python on Windows makes a directory with mode 0700, as tempfile's are,
+    // one that only its user may open, which a process in an AppContainer
+    // isn't: meson's Python makes them as any other.
+    if (job.kind == "meson" || job.kind.starts_with("meson.")) {
+        const std::string site = slash(slash(stage, "tmp"), "jolt-site");
+        os::MkdirAll(site, 0777);
+        writeText(slash(site, "sitecustomize.py"), dsl::PythonMkdir);
+        spec.env.emplace_back("PYTHONPATH", site);
+    }
+#endif
     // rule.mkdocs's and rule.doxygen's jobs date what they write
     // 1970-01-01, and MkDocs's Python hashes with a fixed seed (DOCS-001
     // rule 5, DOCS-002 rule 6).
@@ -12191,6 +12279,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // user's home is a violation (SANDBOX-001 rules 6 and 7).
     spec.watched = {root_, cache_.Dir()};
     spec.listed = {normal(root), stage};
+    spec.resolves_paths = !job.kind.starts_with("cxx.");
+#if defined(_WIN32)
+    if (spec.resolves_paths) {
+        spec.started = slash(stage, "started");
+        os::MkdirAll(spec.started, 0777);
+    }
+    if (!launchers.empty()) {
+        launchEnv.emplace_back(LaunchStartedVariable, spec.started);
+        for (const auto& kv : launchEnv) spec.env.push_back(kv);
+        // The job's own program is started as it is.
+        if (auto h = hosts.find("ninja"); h != hosts.end() && !h->second.exe.empty()) {
+            const std::string to = launched(h->second.exe);
+            for (std::size_t k = 1; k < spec.argv.size(); ++k) {
+                for (std::size_t at = 0; (at = spec.argv[k].find(h->second.exe, at)) != std::string::npos; at += to.size()) spec.argv[k].replace(at, h->second.exe.size(), to);
+            }
+        }
+    }
+#endif
     if (auto [home, herr] = os::UserHomeDir(); !herr && !home.empty()) spec.watched.push_back(home.str());
     // jolt compdb: the compile's entry, its files named where they are
     // placed below .jolt/compdb, instead of running it (IDE-002). A gcc or

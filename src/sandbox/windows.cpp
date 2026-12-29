@@ -60,6 +60,11 @@ std::string errText(const gopp::error& err) { return err ? err->Error().str() : 
 // named by its SID with the profile's name as its value Moniker.
 constexpr std::string_view MappingsKey = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
 
+// Removes the entries of an AppContainer from the devices, and from the
+// drive's root and the other directories above the user's home and the
+// working directory.
+void removeEntries(const ptr<windows::SID>& sid);
+
 // Deletes the AppContainer profiles that Jolt processes which no longer
 // run left (a process killed while its job ran).
 void deleteLeftoverProfiles() {
@@ -76,6 +81,8 @@ void deleteLeftoverProfiles() {
         if (nerr) continue;
         auto pid = win::ProfileProcess(name.view());
         if (!pid || *pid == static_cast<long>(os::Getpid()) || files::ProcessAlive(*pid)) continue;
+        // Its entries on what outlives its job.
+        if (auto [id, ierr] = windows::StringToSid(sid.view()); !ierr) removeEntries(id);
         (void)windows::DeleteAppContainerProfile(name.view());
     }
     (void)k.Close();
@@ -130,6 +137,109 @@ std::optional<std::string> probe() {
     return std::nullopt;
 }
 
+constexpr const char* nulDevice = "\\\\.\\NUL";
+constexpr const char* mountManager = "\\\\.\\MountPointManager";
+
+// The device map of the jobs' processes (syscall::SysProcAttr::DeviceMap),
+// 0 if it can't be made: \\.\pipe leads to the part of the named pipes that
+// is the AppContainer's own, \\.\pipe\LOCAL, the only one where it may
+// create a pipe. ninja creates one for each command it runs, by a name of
+// its own.
+windows::Handle deviceMap() {
+    static const windows::Handle map = [] -> windows::Handle {
+        // Looked up in by everyone, AppContainers included; the link is
+        // added by its owner, this process's user.
+        auto [sd, err] = windows::SecurityDescriptorFromString("D:(A;;GRGX;;;WD)(A;;GRGX;;;AC)(A;;GA;;;OW)");
+        if (err) return 0;
+        windows::SecurityAttributes attr;
+        attr.Length = sizeof(attr);
+        attr.SecurityDescriptor = sd->Pointer();
+        auto [dir, derr] = windows::NtCreateDirectoryObject(&attr);
+        if (derr) return 0;
+        // The link lives while its handle is open: as long as this process.
+        auto [link, lerr] = windows::NtCreateSymbolicLinkObject(dir, "pipe", "\\Device\\NamedPipe\\LOCAL", &attr);
+        (void)link;
+        if (lerr) {
+            (void)windows::CloseHandle(dir);
+            return 0;
+        }
+        return dir;
+    }();
+    return map;
+}
+
+// Gives every process that a job starts the device map of its first one,
+// which Windows doesn't pass on: Windows reports each new process of the
+// job object. A process runs meanwhile, so that one that creates a named
+// pipe at once may come too soon; Jolt's launcher waits for the file named
+// by the process id in started.
+class DeviceMapper {
+public:
+    DeviceMapper(windows::Handle job, std::string started) : job_(job), started_(std::move(started)) {
+        if (!deviceMap()) return;
+        auto [port, err] = windows::CreateIoCompletionPort(windows::InvalidHandle, 0, 0, 1);
+        if (err) return;
+        // JOBOBJECT_ASSOCIATE_COMPLETION_PORT
+        struct {
+            uintptr CompletionKey;
+            windows::Handle CompletionPort;
+        } with{0, port};
+        auto [n, serr] = windows::SetInformationJobObject(job, windows::JobObjectAssociateCompletionPortInformation, &with, sizeof(with));
+        (void)n;
+        if (serr) {
+            (void)windows::CloseHandle(port);
+            return;
+        }
+        port_ = port;
+        wg_.Go([this] { serve(); });
+    }
+    // Once the job's processes have ended.
+    ~DeviceMapper() {
+        if (!port_) return;
+        (void)windows::PostQueuedCompletionStatus(port_, 0, endKey, nullptr);
+        wg_.Wait();
+        (void)windows::CloseHandle(port_);
+    }
+    DeviceMapper(const DeviceMapper&) = delete;
+    DeviceMapper& operator=(const DeviceMapper&) = delete;
+
+private:
+    void serve() {
+        // JOB_OBJECT_MSG_NEW_PROCESS, _EXIT_PROCESS and
+        // _ABNORMAL_EXIT_PROCESS, whose process id takes the place of the
+        // OVERLAPPED.
+        constexpr uint32 newProcess = 6, exitProcess = 7, abnormalExit = 8;
+        for (;;) {
+            uint32 message = 0;
+            uintptr k = 0;
+            windows::Overlapped* o = nullptr;
+            if (windows::GetQueuedCompletionStatus(port_, &message, &k, &o, windows::INFINITE_) || k == endKey) return;
+            const auto pid = static_cast<uint32>(reinterpret_cast<uintptr>(o));
+            const std::string file = started_.empty() ? std::string() : filepath::Join(started_, std::to_string(pid)).str();
+            if (message == newProcess && map(pid)) {
+                if (!file.empty()) (void)os::WriteFile(file, std::string_view(), 0600);
+            } else if ((message == exitProcess || message == abnormalExit) && !file.empty()) {
+                (void)os::Remove(file);  // its id may be another's next
+            }
+        }
+    }
+    bool map(uint32 pid) const {
+        constexpr uint32 setInformation = 0x0200;  // PROCESS_SET_INFORMATION
+        auto [p, err] = windows::OpenProcess(setInformation | windows::PROCESS_QUERY_LIMITED_INFORMATION_, false, pid);
+        if (err) return false;
+        // It may have ended, and its id be a process's outside the job.
+        bool ours = false;
+        const bool done = !windows::IsProcessInJob(p, job_, &ours) && ours && !windows::SetProcessDeviceMap(p, deviceMap());
+        (void)windows::CloseHandle(p);
+        return done;
+    }
+
+    static constexpr uintptr endKey = 1;
+    windows::Handle job_, port_ = 0;
+    std::string started_;
+    gopp::sync::WaitGroup wg_;
+};
+
 // The ACL entries of a job's AppContainer: added to a file's or
 // directory's DACL, and removed when the command ends. A DACL is read,
 // changed and written: one change at a time, in this process (aclMu) and
@@ -168,16 +278,24 @@ windows::ACCESS_MASK maskOf(win::Access a) {
         return windows::FILE_GENERIC_READ_ | windows::FILE_GENERIC_WRITE_ | windows::FILE_GENERIC_EXECUTE_ | windows::DELETE_ |
                windows::FILE_DELETE_CHILD_;
     case win::Access::list:
-        return windows::FILE_TRAVERSE_ | windows::SYNCHRONIZE_ | windows::FILE_READ_ATTRIBUTES_ | windows::FILE_LIST_DIRECTORY_;
-    case win::Access::enter: return windows::FILE_TRAVERSE_ | windows::SYNCHRONIZE_ | windows::FILE_READ_ATTRIBUTES_;
+        return windows::FILE_GENERIC_READ_ | windows::FILE_TRAVERSE_;  // all of what go opens a directory with
+    case win::Access::see:
+    case win::Access::enter:
+        // All of what a program opens a directory with to look a name up
+        // below it (zig), but its listing.
+        return (windows::FILE_GENERIC_READ_ | windows::FILE_TRAVERSE_) & ~windows::FILE_LIST_DIRECTORY_;
     }
     return 0;
 }
 
-// changeAcl for enter and list, whose entry nothing below the directory
+// Whether an entry for a is for the directory alone.
+bool alone(win::Access a) { return a == win::Access::see || a == win::Access::enter || a == win::Access::list; }
+
+// changeAcl for see, enter and list, whose entry nothing below the directory
 // inherits, and for a device (what says which rights): through a handle, as
-// a kernel object's, which changes this directory or device alone. SetNamedSecurityInfo goes through the whole tree below, which
-// takes a second and a half for 20,000 files.
+// a kernel object's, which changes this directory or device alone.
+// SetNamedSecurityInfo goes through the whole tree below, which takes a
+// second and a half for 20,000 files.
 gopp::error changeAlone(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode, windows::ACCESS_MASK rights) {
     AclLock lock;
     auto [h, oerr] = windows::CreateFile(path, windows::READ_CONTROL_ | windows::WRITE_DAC_,
@@ -214,9 +332,10 @@ gopp::error changeAlone(const std::string& path, const ptr<windows::SID>& sid, w
 }
 
 // Adds (mode GRANT_ACCESS_) or removes (REVOKE_ACCESS_) the entry of sid on
-// path; a directory's entry, but enter's and list's, is inherited by all it holds.
+// path; a directory's entry, but one that is for it alone, is inherited by all it
+// holds.
 gopp::error changeAcl(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode, win::Access access, bool dir) {
-    if (access == win::Access::enter || access == win::Access::list) return changeAlone(path, sid, mode, maskOf(access));
+    if (alone(access)) return changeAlone(path, sid, mode, maskOf(access));
     AclLock lock;
     auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
     if (err) return err;
@@ -241,17 +360,19 @@ public:
     explicit Granted(ptr<windows::SID> sid) : sid_(std::move(sid)) {}
     ~Granted() {
         for (const auto& [path, access, dir] : done_) (void)changeAcl(path, sid_, windows::REVOKE_ACCESS_, access, dir);
-        if (nul_) (void)changeAlone(nulDevice, sid_, windows::REVOKE_ACCESS_, 0);
+        for (const char* d : devices_) (void)changeAlone(d, sid_, windows::REVOKE_ACCESS_, 0);
     }
     Granted(const Granted&) = delete;
     Granted& operator=(const Granted&) = delete;
 
-    // Grants the NUL device (SANDBOX-002 rule 1), which Windows Server 2025
-    // lets no AppContainer open: most programs that start others open it for
-    // them (go, cargo, cmake, node). Its DACL is the administrators' to
-    // change: without their rights, a job runs without it.
-    void GrantNul() {
-        nul_ = !changeAlone(nulDevice, sid_, windows::GRANT_ACCESS_, windows::FILE_GENERIC_READ_ | windows::FILE_GENERIC_WRITE_);
+    // Grants the devices that Windows Server 2025 lets no AppContainer
+    // open: NUL (SANDBOX-002 rule 1), which most programs that start others
+    // open for them (go, cargo, cmake, node), and the mount manager, for a
+    // job that resolves paths. Their DACLs are the administrators' to
+    // change: without their rights, a job runs without them.
+    void GrantDevices(bool resolves_paths) {
+        if (!changeAlone(nulDevice, sid_, windows::GRANT_ACCESS_, windows::FILE_GENERIC_READ_ | windows::FILE_GENERIC_WRITE_)) devices_.push_back(nulDevice);
+        if (resolves_paths && !changeAlone(mountManager, sid_, windows::GRANT_ACCESS_, windows::FILE_GENERIC_READ_)) devices_.push_back(mountManager);
     }
 
     // Grants g; a path that doesn't exist is left out, as Linux mounts
@@ -268,7 +389,7 @@ public:
         if (auto err = changeAcl(g.path, sid_, windows::GRANT_ACCESS_, g.access, dir)) {
             // A directory above, whose DACL the user may not change: the
             // job may read what it was granted below it all the same.
-            if (g.access == win::Access::enter || g.access == win::Access::list) return std::nullopt;
+            if (alone(g.access)) return std::nullopt;
             return std::format("{}: can't grant the job access: {}", g.path, errText(err));
         }
         done_.push_back({g.path, g.access, dir});
@@ -281,11 +402,27 @@ private:
         win::Access access;
         bool dir;
     };
-    static constexpr const char* nulDevice = "\\\\.\\NUL";
     ptr<windows::SID> sid_;
     std::vector<Done> done_;
-    bool nul_ = false;
+    std::vector<const char*> devices_;
 };
+
+void removeEntries(const ptr<windows::SID>& sid) {
+    std::vector<std::string> on = {nulDevice, mountManager};
+    auto [home, herr] = os::UserHomeDir();
+    auto [cwd, cerr] = os::Getwd();
+    if (herr) home = string();
+    if (cerr) cwd = string();
+    for (std::string d : {home.str(), cwd.str()}) {
+        while (!d.empty()) {
+            on.push_back(d);
+            std::string up = filepath::Dir(d).str();
+            if (up == d) break;
+            d = std::move(up);
+        }
+    }
+    for (const auto& p : on) (void)changeAlone(p, sid, windows::REVOKE_ACCESS_, 0);
+}
 
 // The AppContainer profile of one command, deleted when it is destroyed.
 struct Profile {
@@ -414,7 +551,7 @@ Result Run(const Spec& spec) {
     }
     if (!spec.tmp.empty()) (void)os::MkdirAll(win::ContainerTemp(spec.tmp, profile.name), 0777);
     Granted granted(profile.sid);
-    granted.GrantNul();
+    granted.GrantDevices(spec.resolves_paths);
     for (const auto& g : std::get<0>(grants)) {
         if (auto e = granted.Grant(g)) {
             res.error = *e;
@@ -480,12 +617,15 @@ Result Run(const Spec& spec) {
     // on the client's console doesn't reach it (ENGINE-003).
     attr.CreationFlags = windows::CREATE_NEW_PROCESS_GROUP_;
     attr.JobObject = job;
+    attr.DeviceMap = deviceMap();
     attr.CmdLine = string(spec.command_line);
     attr.ProcThreadAttributes = {security.ProcThreadAttribute()};
     cmd->SysProcAttr = attr;
 
     auto parts = std::make_shared<Parts>();
     parts->on_output = spec.on_output;
+    std::optional<DeviceMapper> mapper;
+    if (spec.resolves_paths) mapper.emplace(job, spec.started);
     gopp::error err = cmd->Start();
     (void)outW->Close();
     (void)errW->Close();
@@ -527,6 +667,7 @@ Result Run(const Spec& spec) {
     // ends (SANDBOX-001 rule 11), which closes their ends of the pipes.
     (void)windows::TerminateJobObject(job, 1);
     readers.Wait();
+    mapper.reset();
     bool timedOut = false;
     {
         std::lock_guard lock(lim->mu);

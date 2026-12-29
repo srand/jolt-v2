@@ -60,5 +60,18 @@ std::optional<HostDef> DefaultHost(const std::string& name);
 
 // The bootstrap's source, for tests.
 std::string_view PythonBootstrap();
+// Python code that has os.mkdir, on Windows, make a directory with mode 0700
+// as any other: Python makes it one that only its user may open, which a
+// process in a job's AppContainer isn't, so that a job couldn't use the
+// temporary directories that it makes with tempfile.
+inline constexpr std::string_view PythonMkdir = R"py(import os
+
+if os.name == "nt":
+
+    def _mkdir(path, mode=0o777, *, dir_fd=None, _make=os.mkdir):
+        _make(path, 0o777 if mode == 0o700 else mode)
+
+    os.mkdir = _mkdir
+)py";
 
 }  // namespace jolt::dsl
