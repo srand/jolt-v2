@@ -150,9 +150,17 @@ the jobserver as a named semaphore, no devices) is another branch's.
 - [x] The network: none, not even a loopback, without capabilities; with
   caps.network the internetClient, internetClientServer and
   privateNetworkClientServer capabilities (SANDBOX-004).
-- [x] The `NUL` device, `HKLM\SYSTEM` and `HKLM\SOFTWARE` readable and
-  registry writes denied (SANDBOX-002 rules 1 and 11): what an
+- [x] `HKLM\SYSTEM` and `HKLM\SOFTWARE` readable and
+  registry writes denied (SANDBOX-002 rule 11): what an
   AppContainer gets from Windows's own ACLs; Jolt changes no registry ACL.
+- [x] The `NUL` device (SANDBOX-002 rule 1): on Windows Server 2025 its
+  DACL has no entry for application packages, so that an AppContainer's
+  open of it is denied, whatever the access. Jolt adds an entry of the
+  job's SID to it and removes it afterwards, as to files, which only an
+  administrator may (`Granted::GrantNul`). go, cargo, cmake (libuv) and
+  Jolt's own helpers open it for the programs they start.
+- [x] Directories of the workspace and of the stage that hold an input can
+  be listed (`Spec::listed`), as go, cargo and python need.
 - [x] Time limit (SANDBOX-003 rule 3): `CTRL_BREAK_EVENT` to the command's
   process group (`CREATE_NEW_PROCESS_GROUP`), then the job object
   terminated `grace` (10 s) later.

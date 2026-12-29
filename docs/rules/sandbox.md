@@ -552,6 +552,21 @@ A job object is a group of processes that Windows manages as one.
   removed when the command ends. A path that every AppContainer may read
   already (most of `C:\Windows` and `C:\Program Files` grant ALL
   APPLICATION PACKAGES read access) gets no entry.
+- **Directories.** On Linux a directory looks to a job as if it held only
+  what the job may read. Windows can't show a directory with only some of
+  its entries, and tools such as Go, Cargo and Python fail on a directory
+  they can't list. In the workspace, a job can therefore list the
+  directories that hold its inputs, and sees the names of all the files
+  there. It can't read those it doesn't declare. A tool that picks up
+  every file it finds by name fails on such a file: declare it, or move it
+  elsewhere.
+- **The NUL device.** `NUL` is Windows's `/dev/null`. Go, Cargo, CMake,
+  Node.js and .NET open it for each program they start. Windows Server 2025
+  lets no AppContainer use it, so Jolt grants each job the use of it while
+  the job runs. Only an administrator may do that. For such rules on such a
+  machine, start `jolt` from an administrator's terminal, or run the worker
+  as a service with those rights. Without them those tools fail with an
+  access-denied error; C and C++ tasks build either way.
 - **Violations.** Everything else gets an access-denied error, which
   doesn't fail the job: Windows can't report it, so an
   [audit](#audits) runs the jobs there as any build does. `--audit` and
