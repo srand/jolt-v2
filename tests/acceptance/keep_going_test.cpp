@@ -83,6 +83,9 @@ protected:
     gopp::sync::Mutex printedMu;
     // SessionOptions::cpus_given_back, for the next run, if set.
     std::function<void(const std::string&, bool)> givenBack;
+    // The CPU limit of the next run, counted in a place of the test's own;
+    // the machine's if unset.
+    std::optional<int> cpus;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -124,6 +127,8 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.jobs = jobs;
+        o.cpus = cpus;
+        if (cpus) o.cpu_slots_dir = Join(ws, ".cpus");
         o.cpus_given_back = givenBack;
         o.print = [this](const std::string& s) {
             std::lock_guard g(printedMu);
@@ -300,6 +305,9 @@ TEST_F(KeepGoingTest, ENGINE018_S05_AFailureInAnotherTaskStopsTheShardsAndTheMer
 )");
     write("lib/jolt.build", "task lib {\n  use rule.broken\n}\n");
     unittests("    failing = \"none\"\n    sleep   = \"3\"\n");
+    // Enough for the three shards and lib's job at once, which on a machine
+    // with three CPUs would wait for a shard, and fail after the merge.
+    cpus = 4;
     auto r = run({"unittests", "lib"});
     EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
     EXPECT_NE(errors(r).find("lib@linux-amd64-gcc"), std::string::npos) << errors(r);
