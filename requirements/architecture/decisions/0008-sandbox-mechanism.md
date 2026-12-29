@@ -179,25 +179,31 @@ fails with an error naming the missing facility and how to enable it.
   also list the directories of the workspace and the stage that hold its
   inputs, and a job other than a C/C++ compile, archive or link those on
   its PATH and those of the files it reads, and see the directories above
-  them up to the drive's root (SANDBOX-001 rule 20). The same kind of
-  temporary entry goes on the `NUL` device and, for such jobs, on the
-  mount manager's device and the drives' roots, which Windows Server 2025
-  denies to every AppContainer. Only an administrator may add those three;
-  for anyone else the job runs without them (SANDBOX-002 rule 15).)
-- **Named pipes** (amended 2026-12-29, user-approved;
-  SANDBOX-002 rule 16). An AppContainer may create named pipes
-  only below `\\.\pipe\LOCAL\`, and the pipe file system's root takes no
-  other ACL. ninja, zig, node and CMake name theirs elsewhere. Each process
-  of a job other than a C/C++ compile, archive or link therefore gets a
-  *device map* of Jolt's: an object directory in which `pipe` is a symbolic
-  link to `\Device\NamedPipe\LOCAL`. It takes no administrator's rights, but
-  `NtSetInformationProcess`'s `ProcessDeviceMap` is undocumented. Without
-  it, those tools fail as they did before; nothing else depends on it.
-  Windows doesn't pass the map on to child processes: Jolt learns of each
-  new process from the job object's completion port and sets it then, a
-  moment after the process started. ninja, which gives up at the first
-  failure, is started by a launcher (the jolt executable under ninja's
-  name) that holds it until its map is set.
+  them, but not the drive's root (SANDBOX-001 rule 20).)
+- **Names of a job's own** (amended 2026-12-29: named pipes user-approved;
+  proposed, not approved yet: the logon session, in place of permissions
+  that only an administrator may set; SANDBOX-002 rules 15 and 16).
+  Windows Server lets no AppContainer use `NUL`, and an AppContainer may
+  create named pipes only below `\\.\pipe\LOCAL\`, where ninja, zig, node
+  and CMake name none. Windows looks up such names in a directory of DOS
+  device names that each logon session has. So Jolt starts jobs from a
+  helper, the jolt executable itself, in a logon session of its own
+  (`CreateProcessWithLogonW` with `LOGON_NETCREDENTIALS_ONLY`, which any
+  user may call and which checks no password). The helper makes symbolic
+  links in its session's directory, and the job and all that it starts
+  inherit them:
+  - `pipe` leads to `\Device\NamedPipe\LOCAL`, the AppContainer's own pipes;
+  - `NUL`, where Windows denies it, to a named pipe that the helper serves:
+    a read is at the end, and what is written is dropped;
+  - `J:` to a directory of the job's.
+
+  A helper runs one job at a time and is kept for the next. It runs at high
+  priority, so that it answers for `NUL` while the job keeps every CPU
+  busy; the job runs at normal priority. It needs the service Secondary
+  Logon (`seclogon`), which Windows starts on demand. Rejected: temporary
+  entries on the machine's `NUL`, mount manager and drives' roots, which
+  only an administrator may add; and a device map for each process
+  (`ProcessDeviceMap`), which child processes don't inherit.
 - Dependency artifacts and tools' files are copied per job, not
   hard-linked, as a hard link shares the cache file's ACL (SANDBOX-001
   rule 17); block cloning is to be used where the volume supports it.

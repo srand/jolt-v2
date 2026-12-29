@@ -80,3 +80,18 @@ Feature: Give every job the system files and devices ordinary programs need
     When the user runs "jolt build --audit t@macos-arm64-clang" in "ws"
     Then the job fails
     And the error names the path "/tmp/scratch" and the access "write"
+
+  @SANDBOX-002-S11
+  Scenario: On Windows, an ordinary user's job and what it starts use NUL and named pipes
+    Given a Windows machine, and a user who isn't an administrator
+    And a job whose command, and a process that it starts, each open NUL many times at once, read and write it, and create a named pipe
+    When the user builds the job
+    Then the job succeeds
+    And each read of NUL was at the end
+
+  @SANDBOX-002-S12
+  Scenario: On Windows, jobs that run at once don't see each other's device names, nor does the machine
+    Given a Windows machine
+    When several jobs run at once, and others after them
+    Then each uses its own NUL and its own named pipes
+    And the machine's device names are what they were before

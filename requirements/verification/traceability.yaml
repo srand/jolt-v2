@@ -1894,6 +1894,7 @@ requirements:
       - src/sandbox/linux.cpp
       - src/sandbox/windows.cpp
       - src/sandbox/windows_plan.cpp
+      - src/sandbox/windows_session.cpp
     evidence:
       - kind: unit
         ref: tests/sandbox/windows_plan_test.cpp#SANDBOX002
@@ -1901,6 +1902,8 @@ requirements:
         ref: tests/engine/cpus_test.cpp#SANDBOX002
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+      - kind: integration
+        ref: tests/sandbox/windows_session_test.cpp#WindowsSessionTest
   - id: SANDBOX-003
     implementation:
       - src/sandbox/sandbox.hpp
