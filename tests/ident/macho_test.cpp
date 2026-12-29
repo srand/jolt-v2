@@ -14,7 +14,10 @@
 #include <utility>
 #include <vector>
 
+using jolt::ident::AppleAssemblerPrograms;
+using jolt::ident::FrameworkProgram;
 using jolt::ident::MachOLibraries;
+using jolt::ident::SdkLinks;
 using jolt::testing::Join;
 using jolt::testing::WriteFile;
 
@@ -109,3 +112,36 @@ TEST(MachO, SANDBOX001_ThisProgramsLibrariesAreListed) {
     EXPECT_TRUE(ssl);
 }
 #endif
+
+TEST_F(MachOTest, IDENT001_WhatApplesAssemblerScriptRunsIsPartOfTheToolchain) {
+    WriteFile(at("bin/as"), "#!/bin/zsh\n\nDIR=\"$(dirname \"$(realpath \"$0\")\")\"\n$DIR/clang -x assembler -c \"$@\"\n");
+    ASSERT_FALSE(gopp::os::Symlink(at("bin/as"), at("other/as")));
+    EXPECT_EQ(AppleAssemblerPrograms(at("other/as")), (std::vector<std::string>{"/bin/zsh", "/usr/bin/dirname", "/bin/realpath", at("bin/clang")}));
+    WriteFile(at("lib/as"), "#!/bin/sh\nexec real-as\n");
+    EXPECT_TRUE(AppleAssemblerPrograms(at("lib/as")).empty());
+    EXPECT_TRUE(AppleAssemblerPrograms(at("missing")).empty());
+}
+
+TEST_F(MachOTest, SANDBOX001_AFrameworksPythonIsTheProgramItsLauncherRuns) {
+    const std::string v = "Python.framework/Versions/3.14";
+    jolt::testing::MkdirAll(at(v + "/bin"));
+    WriteFile(at(v + "/bin/python3.14"), "launcher");
+    ASSERT_FALSE(gopp::os::Symlink(at(v + "/bin/python3.14"), at("bin/python3")));
+    EXPECT_EQ(FrameworkProgram(at("bin/python3")), std::nullopt);
+    jolt::testing::MkdirAll(at(v + "/Resources/Python.app/Contents/MacOS"));
+    WriteFile(at(v + "/Resources/Python.app/Contents/MacOS/Python"), "python");
+    EXPECT_EQ(FrameworkProgram(at("bin/python3")), at(v + "/Resources/Python.app/Contents/MacOS/Python"));
+    WriteFile(at("bin/other"), "x");
+    EXPECT_EQ(FrameworkProgram(at("bin/other")), std::nullopt);
+}
+
+TEST_F(MachOTest, SANDBOX001_AnSdkIsReadByTheLinksThatNameIt) {
+    jolt::testing::MkdirAll(at("SDKs/MacOSX15.5.sdk/usr/include"));
+    jolt::testing::MkdirAll(at("SDKs/MacOSX14.5.sdk/usr/include"));
+    for (auto [to, link] : {std::pair{"MacOSX15.5.sdk", "MacOSX15.sdk"}, std::pair{"MacOSX15.sdk", "MacOSX.sdk"}, std::pair{"MacOSX14.5.sdk", "MacOSX14.sdk"}}) {
+        ASSERT_FALSE(gopp::os::Symlink(to, at(std::string("SDKs/") + link)));
+    }
+    EXPECT_EQ(SdkLinks(at("SDKs/MacOSX15.5.sdk/usr/include")),
+              (std::vector<std::string>{at("SDKs/MacOSX.sdk/usr/include"), at("SDKs/MacOSX15.sdk/usr/include")}));
+    EXPECT_TRUE(SdkLinks(at("lib")).empty());
+}

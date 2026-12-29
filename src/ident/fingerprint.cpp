@@ -2,6 +2,7 @@
 #include "files/inputs.hpp"
 #include "files/paths.hpp"
 
+#include "ident/macho.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 
@@ -732,6 +733,15 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             if (auto path = findIn({d}, prog)) addProgram(*path);
         }
     }
+#if defined(__APPLE__)
+    // Apple's as is a script, and what it runs assembles too.
+    for (std::size_t k = 0; k < spec.programs.size(); ++k) {
+        if (filepath::Base(spec.programs[k]) != "as") continue;
+        for (const auto& p : AppleAssemblerPrograms(spec.programs[k])) {
+            if (util::IsRegularFile(p)) addProgram(p);
+        }
+    }
+#endif
 #if defined(_WIN32)
     // The DLLs those programs load that aren't Windows' own, such as MinGW's
     // libwinpthread-1.dll, which are the toolchain's (IDENT-001 rule 9), as
@@ -771,6 +781,9 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
                 path += (path.empty() ? "" : std::string(1, listSeparator)) + util::CleanKeepingSlash(d);
             }
         }
+#if defined(__APPLE__)
+        path += ":/bin:/usr/bin";  // for the script that is Apple's as
+#endif
         std::erase_if(linkEnv, [](const auto& kv) { return kv.first == "PATH"; });
         linkEnv.emplace_back("PATH", path);
     }

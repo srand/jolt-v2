@@ -150,4 +150,36 @@ std::vector<std::string> MachOLibraries(const std::string& exe) {
     return out;
 }
 
+std::vector<std::string> AppleAssemblerPrograms(const std::string& as) {
+    auto [fi, serr] = os::Stat(as);
+    if (serr || !fi->Mode().IsRegular() || fi->Size() > 4096) return {};
+    const auto text = util::ReadFile(as);
+    if (!text || !text->starts_with("#!/bin/zsh\n") || text->find("$DIR/clang") == std::string::npos) return {};
+    return {"/bin/zsh", "/usr/bin/dirname", "/bin/realpath", filepath::Join(filepath::Dir(util::WeaklyCanonical(as)), "clang").str()};
+}
+
+std::vector<std::string> SdkLinks(const std::string& dir) {
+    const std::size_t at = dir.find("/SDKs/");
+    if (at == std::string::npos) return {};
+    const std::string sdks = dir.substr(0, at + 5);
+    const std::string sdk = dir.substr(0, dir.find('/', at + 6)), rest = dir.substr(sdk.size());
+    std::vector<std::string> out;
+    auto [entries, err] = os::ReadDir(sdks);
+    for (const auto& e : entries) {
+        const std::string p = filepath::Join(sdks, e->Name()).str();
+        if ((e->Type() & os::ModeSymlink) && util::WeaklyCanonical(p) == sdk) out.push_back(p + rest);
+    }
+    return out;
+}
+
+std::optional<std::string> FrameworkProgram(const std::string& exe) {
+    // <...>/Python.framework/Versions/3.14/bin/python3.14
+    const std::string real = util::WeaklyCanonical(exe);
+    const std::string bin = filepath::Dir(real).str(), version = filepath::Dir(bin).str(), versions = filepath::Dir(version).str();
+    if (filepath::Base(bin) != "bin" || filepath::Base(versions) != "Versions" || filepath::Base(filepath::Dir(versions)) != "Python.framework") return std::nullopt;
+    const std::string app = filepath::Join(version, "Resources", "Python.app", "Contents", "MacOS", "Python").str();
+    if (!util::IsRegularFile(app)) return std::nullopt;
+    return app;
+}
+
 }  // namespace jolt::ident

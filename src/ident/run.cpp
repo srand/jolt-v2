@@ -313,7 +313,14 @@ std::optional<std::string> Interpreter(const std::string& exe) { return interpre
 std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of) {
 #if defined(__APPLE__)
     (void)loader_of;  // dyld is every program's
-    return MachOLibraries(exe);
+    std::vector<std::string> out = MachOLibraries(exe);
+    if (auto app = FrameworkProgram(exe)) {
+        out.push_back(*app);
+        for (auto& lib : MachOLibraries(*app)) {
+            if (std::find(out.begin(), out.end(), lib) == out.end()) out.push_back(std::move(lib));
+        }
+    }
+    return out;
 #else
     auto interp = interpreterOf(loader_of.empty() ? exe : loader_of);
     if (!interp) return {};  // static, or not ELF: it needs none

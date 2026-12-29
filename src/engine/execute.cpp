@@ -46,6 +46,7 @@
 #include "dsl/layout.hpp"
 #include "k8s/k8s.hpp"
 #include "k8s/manifests.hpp"
+#include "ident/macho.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
@@ -1144,6 +1145,16 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
                 std::set<std::string, PathLess> bins;
                 for (const auto& p : t.spec.programs) bins.insert(parentPath(p));
                 t.bin_dirs.assign(bins.begin(), bins.end());
+#if defined(__APPLE__)
+                // What Apple's as runs of the system's (AppleAssemblerPrograms)
+                // comes last: /usr/bin has stand-ins for as, ld and the rest.
+                std::stable_partition(t.bin_dirs.begin(), t.bin_dirs.end(), [](const std::string& d) { return d != "/bin" && d != "/usr/bin"; });
+                for (const auto* dirs : {&t.spec.include_dirs, &t.spec.c_include_dirs}) {
+                    for (const auto& d : *dirs) {
+                        for (auto& l : ident::SdkLinks(d)) t.sdk_dirs.push_back(std::move(l));
+                    }
+                }
+#endif
                 result = std::move(t);
             }
         }
@@ -10977,6 +10988,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!image && util::Exists(d)) mounts.insert(d);
         }
     }
+    mounts.insert(t.sdk_dirs.begin(), t.sdk_dirs.end());
     // The default library directories the compiler reports for the job's
     // target, -print-search-dirs' libraries (SANDBOX-001 rule 3): clang
     // selects a GCC installation, and with it libstdc++'s include

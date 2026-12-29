@@ -1075,6 +1075,9 @@ private:
         ident::ToolchainSpec spec;
         ident::Digest identity{};
         std::vector<std::string> bin_dirs;
+        // The include directories below a macOS SDK by the names of the links to
+        // it, one of which the driver names it by (SdkLinks).
+        std::vector<std::string> sdk_dirs = {};
         std::optional<ident::NixToolchain> nix;  // a toolchain from a Nix shell (CXX-005)
         // With --remote, its identity is the one the scheduler chose
         // (DIST-001), which the job's workers must offer.
