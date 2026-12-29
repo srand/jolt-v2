@@ -27,7 +27,7 @@
     "A build.ninja that can't be parsed fails the import job with an error naming the file, the line and what was expected there. An edge with an output outside the build directory fails the import job with an error naming the edge and the output.",
     "The same job in two workspaces whose paths differ has the same fingerprint and produces byte-identical outputs, given a deterministic compiler (CXX-001).",
     "rule.cmake with cmake.opaque = false in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain, as with cmake.opaque = true (CMAKE-001).",
-    "Platform exception, Windows: on a Windows execution platform rule.cmake always builds as with cmake.opaque = true (CMAKE-001), also when the task sets cmake.opaque = false: the build runs in one job there, because a job's directories are at real paths that differ from job to job (SANDBOX-001 rule 18) and CMake writes them into the files it generates. The jobs of this requirement don't exist there, and a change of one source file runs the whole build again."
+    "Platform exception, Windows: the jobs of this requirement see their source, build and dependency directories on the drive J:, which each job has for itself (SANDBOX-001 rule 18), at J:/jolt/src, J:/jolt/build and J:/jolt/deps, the same on every machine; an absolute path is one with a drive letter, with / or \\ between its parts. An imported job's command is run as Ninja runs it there: the command line itself, not a shell. Where this requirement says /bin/sh, cmd.exe in the Windows system directory (%SystemRoot%\\System32\\cmd.exe) stands for it, which a command may name with or without its directory. A job can't make symbolic links there."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -63,7 +63,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix). Amendment drafted 2026-12-29, awaiting the user's approval: rule 18, the platform exception for Windows."
+    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix). Amendment drafted 2026-12-29, awaiting the user's approval: rule 18, the platform exception for Windows, by which each edge is a job there too (the user: \"CMake should generate and import ninja files and run each edge in parallel\")."
   },
   "open_questions": []
 }
