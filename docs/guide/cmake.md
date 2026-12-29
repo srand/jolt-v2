@@ -534,6 +534,12 @@ What follows from it:
   Windows' `cmd.exe`, which jobs may run there. A command written for a
   Unix shell fails.
 
+A program in `cmake.programs` is named without its `.exe`: with `programs =
+["info"]`, a configuration whose `os` is `windows` expects the project to
+install `bin/info.exe`. Shared libraries of such a project
+(`cmake.shared = true`) aren't supported for Windows yet: `libs` looks for
+`lib<name>.so`, not for a DLL. Build them static.
+
 ## Which mode to use
 
 | | `cmake.opaque = false` (default) | `cmake.opaque = true` |

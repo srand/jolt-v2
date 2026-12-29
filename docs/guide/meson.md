@@ -370,6 +370,12 @@ What follows from it:
   isn't needed. A command written for a
   Unix shell fails.
 
+A program in `meson.programs` is named without its `.exe`: with `programs =
+["info"]`, a configuration whose `os` is `windows` expects the project to
+install `bin/info.exe`. Shared libraries of such a project
+(`meson.shared = true`) aren't supported for Windows yet: `libs` looks for
+`lib<name>.so`, not for a DLL. Build them static.
+
 Example: `examples/cmake-meson` in the Jolt repository builds a small Meson project and uses it from a C++ program.
 
 Next: [Autotools projects](autotools.md).

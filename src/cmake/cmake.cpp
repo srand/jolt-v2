@@ -145,7 +145,9 @@ std::variant<std::vector<std::string>, std::string> InstallOutputs(const FieldVa
     }
     for (const auto& p : getList(f, "programs")) {
         if (!plainName(p.Plain())) return std::format("\"{}\" in programs isn't the name of a program in bin", p.Plain());
-        outputs.push_back("install/bin/" + p.Plain());
+        // The rules' bin artifact names it the same way.
+        const bool exe = ctx.target_os == "windows" && !p.Plain().ends_with(".exe");
+        outputs.push_back("install/bin/" + p.Plain() + (exe ? ".exe" : ""));
     }
     return outputs;
 }

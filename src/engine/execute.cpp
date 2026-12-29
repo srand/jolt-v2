@@ -11830,6 +11830,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::string q;
         for (char ch : p) {
             if (std::string_view(".^$|()[]{}*+?\\").find(ch) != std::string_view::npos) q += '\\';
+#if defined(_WIN32)
+            // clang-tidy names a header with either separator.
+            if (ch == '/') {
+                q += "[/\\\\]";
+                continue;
+            }
+#endif
             q += ch;
         }
         return q;
@@ -11852,11 +11859,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (stepStarts.contains(k)) stepAt.push_back(spec.argv.size());
         if (auto p = tidyArg(a); p && *p == cxx::TidyHeadersPlaceholder) {
             const std::string ws = regexQuoted(normal(root));
-            spec.argv.push_back("--header-filter=^" + ws + "/");
+            spec.argv.push_back("--header-filter=^" + ws + regexQuoted("/"));
             // The workspaces it includes, below its own, aren't its own (DSL-022).
             std::string excluded;
             for (const auto& w : req.included_workspaces) excluded += (excluded.empty() ? "" : "|") + regexQuoted(w);
-            if (!excluded.empty()) spec.argv.push_back("--exclude-header-filter=^" + ws + "/(" + excluded + ")/");
+            if (!excluded.empty()) spec.argv.push_back("--exclude-header-filter=^" + ws + regexQuoted("/") + "(" + excluded + ")" + regexQuoted("/"));
             continue;
         }
         if (auto p = tidyArg(a); p && *p == cxx::TidySystemPlaceholder) {

@@ -135,8 +135,8 @@ rule autotools {
   switch programs == [] {
     case false {
       export bin {
-        program  = outputs("install/bin/${programs[0]}")
-        programs = {for p in programs: p = outputs("install/bin/${p}")}
+        program  = outputs("install/bin/${config.os == "windows" ? replace("${programs[0]}.exe", ".exe.exe", ".exe") : programs[0]}")
+        programs = {for p in programs: p = outputs("install/bin/${config.os == "windows" ? replace("${p}.exe", ".exe.exe", ".exe") : p}")}
         files    = [for o in outputs("") if o.dir.name == "bin": o]
       }
     }

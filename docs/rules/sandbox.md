@@ -572,6 +572,9 @@ A job object is a group of processes that Windows manages as one.
   the root directory of a drive, which Node.js looks at, and for the
   service that says which drive a volume has, which Zig asks for its own
   path.
+- **Symbolic links.** A job can't create any: Windows refuses that in the
+  sandbox. A task whose job writes links as outputs has to run on Linux or
+  macOS.
 - **Named pipes.** Ninja, CMake, Zig and Node.js talk to the programs they
   start through named pipes. Each job has its own: it can't reach another
   job's or the machine's.

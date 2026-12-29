@@ -466,7 +466,7 @@ install_data('absl_base.pc', 'absl_strings.pc', 'absl_log.pc', install_dir : get
         write("third_party/abseil/strings.c", "#include \"absl.h\"\nint absl_strings(void) { return absl_base() + 1; }\n");
         write("third_party/abseil/log.c", "#include \"absl.h\"\nint absl_log(void) { return absl_strings() + 1; }\n");
         write("third_party/protobuf/jolt.build",
-              "task protobuf.lib {\n  requires = [abseil]\n  use rule.meson {\n    use host.rm\n    pkgconfig = [\"protobuf\"]\n  }\n}\n");
+              OnThisOs("task protobuf.lib {\n  requires = [abseil]\n  use rule.meson {\n    use host.rm\n    pkgconfig = [\"protobuf\"]\n  }\n}\n"));
         write("third_party/protobuf/meson.build", R"(project('protobuf', 'c')
 library('protobuf', 'protobuf.c', install : true)
 install_headers('protobuf.h')
@@ -477,7 +477,7 @@ install_data('protobuf.pc', install_dir : get_option('libdir') / 'pkgconfig')
         write("third_party/protobuf/protobuf.c", "#include \"protobuf.h\"\nint absl_log(void);\nint protobuf_answer(void) { return absl_log() * 10; }\n");
     }
     static std::string abseilBuild(const std::string& modules, const std::string& extra = "") {
-        return "task abseil {\n  use rule.meson {\n    use host.rm\n    pkgconfig = " + modules + "\n" + extra + "  }\n}\n";
+        return OnThisOs("task abseil {\n  use rule.meson {\n    use host.rm\n    pkgconfig = " + modules + "\n" + extra + "  }\n}\n");
     }
     // app, which links statically against the task it requires.
     void app(const std::string& dep, const std::string& header, const std::string& call) {

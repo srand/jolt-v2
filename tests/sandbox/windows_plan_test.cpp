@@ -180,19 +180,19 @@ TEST(SANDBOX001, WindowsADirectoryOfTheWorkspaceThatHoldsAnInputCanBeListed) {
                                                     {"C:/u", win::Access::enter}}));
 }
 
-// A job whose tools resolve paths sees each directory above what it reads,
-// up to the drive's root, and no more of them.
+// A job whose tools resolve paths lists the directory of what it reads and
+// sees each one above it, up to the drive's root (SANDBOX-001 rule 20).
 TEST(SANDBOX001, WindowsAToolSeesTheDirectoriesUpToTheDrivesRoot) {
     Spec s;
     s.mounts = {{"C:/tools/node/node.exe", false}};
     s.resolves_paths = true;
     EXPECT_EQ(grantsOf(s), (std::vector<win::Grant>{{"C:/tools/node/node.exe", win::Access::read},
-                                                    {"C:/tools/node", win::Access::see},
+                                                    {"C:/tools/node", win::Access::list},
                                                     {"C:/tools", win::Access::see},
                                                     {"C:/", win::Access::see}}));
     // cmd.exe lists a directory of PATH to find a program in it.
-    s.env = {{"Path", "C:\\tools\\node;C:\\other"}};
-    EXPECT_EQ(grantsOf(s).at(1), (win::Grant{"C:/tools/node", win::Access::list}));
+    s.env = {{"Path", "C:\\tools;C:\\other"}};
+    EXPECT_EQ(grantsOf(s).at(2), (win::Grant{"C:/tools", win::Access::list}));
     s.resolves_paths = false;
     EXPECT_EQ(grantsOf(s).size(), 1u);
 }

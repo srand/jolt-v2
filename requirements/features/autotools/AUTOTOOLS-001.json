@@ -29,7 +29,8 @@
     "Both jobs run in the sandbox like any job (SANDBOX-001): a project that downloads during configure or make fails its job with an error naming the host it tried to reach, and one that writes outside its work directory, its temp directory and ${out} fails it with an error naming the path.",
     "A step that exits with an error fails its job; the error names the job and the step (autoreconf, configure, make or make install), and the step's output is shown and logged as in ENGINE-006. When the configure step fails, the last 100 lines of config.log, or all of it if it has fewer, are shown after configure's output, and the whole config.log is in the job's log (ENGINE-006); a configure step that fails before writing config.log shows its output only.",
     "rule.autotools in a configuration whose C/C++ toolchain is msvc, or that names no C/C++ toolchain, is an evaluation error naming the task, the configuration and its toolchain.",
-    "autoconf's configure scripts run these programs by their absolute paths to describe the machine in config.log: /usr/bin/uname, /bin/uname, /bin/arch, /usr/bin/arch, /usr/convex/getsysinfo, /usr/bin/oslevel, /bin/universe, /usr/bin/hostinfo and /bin/machine. In the autotools.configure and autotools.build jobs, running one of exactly these paths fails as if the file didn't exist, and is not a sandbox violation (SANDBOX-001): the job goes on, and config.log records the result as unknown. Running any other path that the job doesn't grant remains a violation (rule 14)."
+    "autoconf's configure scripts run these programs by their absolute paths to describe the machine in config.log: /usr/bin/uname, /bin/uname, /bin/arch, /usr/bin/arch, /usr/convex/getsysinfo, /usr/bin/oslevel, /bin/universe, /usr/bin/hostinfo and /bin/machine. In the autotools.configure and autotools.build jobs, running one of exactly these paths fails as if the file didn't exist, and is not a sandbox violation (SANDBOX-001): the job goes on, and config.log records the result as unknown. Running any other path that the job doesn't grant remains a violation (rule 14).",
+    "In a configuration whose os is windows, a program named in programs is install/bin/<name>.exe, unless its name already ends with .exe: rules and artifacts that say install/bin/<name> mean that file, as rule.cxx.executable names its own (CXX-003). The keys of the bin artifact's programs stay the names given."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -70,7 +71,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need make, autoconf, automake, libtool and m4 on the test machine (shell.nix), and the utilities of rule 14 on PATH. Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S12 and S17 run jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does."
+    "notes": "Acceptance tests need make, autoconf, automake, libtool and m4 on the test machine (shell.nix), and the utilities of rule 14 on PATH. Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S12 and S17 run jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does. Amendment drafted 2026-12-29, awaiting the user's approval: rule 21, the names of programs for Windows."
   },
   "open_questions": []
 }

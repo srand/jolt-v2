@@ -842,7 +842,7 @@ any library's. Guide: [CMake projects](../guide/cmake.md).
 | `shared` | `cmake.shared` | `bool` | `false` | `BUILD_SHARED_LIBS`, and whether `cmake.libs` are shared libraries. |
 | `libs` | `cmake.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `pkgconfig` | `cmake.pkgconfig` | `list<string>` | `[]` | pkg-config modules the project installs that name its libraries, in place of `cmake.libs` (see below). Not with `cmake.libs` or `cmake.shared = true`. |
-| `programs` | `cmake.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
+| `programs` | `cmake.programs` | `list<string>` | `[]` | The programs the project installs in `bin`, named without the `.exe` they have on Windows. |
 
 With `cmake.opaque = true`, the `cmake` job asks for 4 CPUs
 (`resources cmake { cpus = ... }` in the task changes that). With
@@ -1021,7 +1021,7 @@ builds a CMake project: the params, modes and artifacts correspond. Guide:
 | `shared` | `meson.shared` | `bool` | `false` | `default_library=shared` or `static`, and whether `meson.libs` are shared libraries. |
 | `libs` | `meson.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `pkgconfig` | `meson.pkgconfig` | `list<string>` | `[]` | pkg-config modules the project installs that name its libraries, in place of `meson.libs`, as for [rule.cmake](#rulecmake). Not with `meson.libs` or `meson.shared = true`. |
-| `programs` | `meson.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
+| `programs` | `meson.programs` | `list<string>` | `[]` | The programs the project installs in `bin`, named without the `.exe` they have on Windows. |
 
 With `meson.opaque = true`, the `meson` job asks for 4 CPUs
 (`resources meson { cpus = ... }` in the task changes that).
@@ -1156,7 +1156,7 @@ is the configured tree; and an `autotools.build` job, which runs
 | `shared` | `autotools.shared` | `bool` | `false` | `--enable-shared --disable-static` or `--enable-static --disable-shared`, and whether `autotools.libs` are shared libraries. |
 | `libs` | `autotools.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `pkgconfig` | `autotools.pkgconfig` | `list<string>` | `[]` | pkg-config modules the project installs that name its libraries, in place of `autotools.libs`, as for [rule.cmake](#rulecmake). Not with `autotools.libs` or `autotools.shared = true`. |
-| `programs` | `autotools.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
+| `programs` | `autotools.programs` | `list<string>` | `[]` | The programs the project installs in `bin`, named without the `.exe` they have on Windows. |
 
 `configure` gets, in order: `--prefix=/`; `--host=<the toolchain's
 target>` when the configuration cross-compiles; `--enable-static

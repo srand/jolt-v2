@@ -101,6 +101,14 @@ TEST(CMAKE001, TheOutputsAreTheInstallTreeAndTheDeclaredFiles) {
     EXPECT_EQ(steps(c).back(), (std::pair<std::string, std::string>{"install", "<host.cmake> -E copy <out>/install/lib/libz.so <out>/libz.so"}));
 }
 
+// For Windows a program is named without its .exe, or with it (CMAKE-001).
+TEST(CMAKE001, AProgramForWindowsIsAnExe) {
+    auto win = context();
+    win.target_os = "windows";
+    EXPECT_EQ(translate(fields({}, {"tool", "other.exe"}), win).outputs,
+              (std::vector<std::string>{"install/", "install/include/", "install/bin/tool.exe", "install/bin/other.exe"}));
+}
+
 TEST(CMAKE001, TargetsOptionsAndThePrefixPath) {
     auto f = fields();
     f["targets"] = Value::List(strings({"a", "b"}));
