@@ -350,6 +350,26 @@ these reasons:
   directory, and a grant, `use host.rm` in the task's use block. This is
   why the examples on this page have that line.
 
+## On Windows
+
+When the configuration's execution platform is Windows, `rule.meson`
+always builds as with `meson.opaque = true`, also when the task sets
+`meson.opaque = false`: the whole project in one job. The default mode
+shares a configured build tree among many jobs, and Meson writes the
+tree's absolute paths into it. On Linux every job sees the tree at the
+same path. On Windows each job has its directories at a path of its own,
+so a tree that one job configured is no use to another.
+
+What follows from it:
+
+- a change of one source file builds the whole project again;
+- `rule.meson.test`, which needs the default mode, is an error that says
+  so. Run the tests in a configuration for Linux;
+- there is no `/bin/sh`. The project's commands run directly, or with
+  Windows' `cmd.exe`, which jobs may run there. The `rm` above
+  isn't needed. A command written for a
+  Unix shell fails.
+
 Example: `examples/cmake-meson` in the Jolt repository builds a small Meson project and uses it from a C++ program.
 
 Next: [Autotools projects](autotools.md).

@@ -24,6 +24,10 @@ The rule runs two jobs, each cached and scheduled on its own:
 - an **`autotools.build`** job, which runs `make` and `make install` in a
   copy of that tree.
 
+A `configure` script is a Unix shell script, which Windows can't run, so
+`rule.autotools` needs a configuration whose execution platform is Linux or
+macOS.
+
 There are no incremental builds: every run of a job starts from a fresh
 copy of what it builds, so a changed source file configures and builds
 the whole project again.

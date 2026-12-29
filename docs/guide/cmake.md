@@ -515,6 +515,25 @@ these reasons:
 [The sandbox](../rules/sandbox.md) describes what a job can read, write
 and reach.
 
+## On Windows
+
+When the configuration's execution platform is Windows, `rule.cmake`
+always builds as with `cmake.opaque = true`, also when the task sets
+`cmake.opaque = false`: the whole project in one job. The default mode
+shares a configured build tree among many jobs, and CMake writes the
+tree's absolute paths into it. On Linux every job sees the tree at the
+same path. On Windows each job has its directories at a path of its own,
+so a tree that one job configured is no use to another.
+
+What follows from it:
+
+- a change of one source file builds the whole project again;
+- `rule.cmake.test`, which needs the default mode, is an error that says
+  so. Run the tests in a configuration for Linux;
+- there is no `/bin/sh`. The project's commands run directly, or with
+  Windows' `cmd.exe`, which jobs may run there. A command written for a
+  Unix shell fails.
+
 ## Which mode to use
 
 | | `cmake.opaque = false` (default) | `cmake.opaque = true` |

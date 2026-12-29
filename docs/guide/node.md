@@ -207,6 +207,12 @@ The sandbox has no `/usr/bin/env`. Many executables of
 with the toolchain's `node`, so a script that calls a package's command,
 such as `vitest`, works.
 
+On Windows npm runs scripts with `cmd.exe`, and the packages' commands are
+the `.cmd` files that npm writes into `node_modules/.bin`. A job can't make
+symbolic links there, so it gets a copy of `node_modules`, where on other
+systems it gets links to the installed one. With many packages that takes
+noticeable time in each job.
+
 The params. "Name" is the task-scope address: you set a param in the
 rule's use block by the short name of the first column, or in the task
 body by the name of the second.

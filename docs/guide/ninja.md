@@ -137,6 +137,14 @@ A known limitation: `\\server\share` paths are always outside what jobs
 may read for now, even on a share that holds the workspace, so the import
 fails for them.
 
+### Commands on Windows
+
+On Windows, Ninja starts an edge's command itself, without a shell, and
+Jolt does the same: a command's first word must be a program, and `&&`,
+`>` or `|` in it are passed to that program as they are. A command that
+needs a shell says so, as with Ninja itself: `cmd /c echo hello > $out`.
+On Linux and macOS commands run with `/bin/sh -c`.
+
 ## Paths outside the build directory
 
 Build files often keep their sources outside the build directory and
