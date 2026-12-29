@@ -105,6 +105,9 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
         add(a.passed, passed, real);
         a.cwd = real;
     }
+    for (const auto& w : spec.watched) {
+        if (w.starts_with('/')) a.watched.push_back(Resolve(w, files));
+    }
     return a;
 }
 
@@ -130,8 +133,19 @@ void rule(std::string& out, std::string_view head, std::string_view filter, cons
 }  // namespace
 
 std::string Profile(const Spec& spec, const Access& access, std::string_view tag) {
-    std::string out = "(version 1)\n(import \"system.sb\")\n";
-    out += tag.empty() ? "(deny default (with no-log))\n" : std::format("(deny default (with message {}))\n", Quote(tag));
+    const std::string logged = tag.empty() ? "(with no-log)" : std::format("(with message {})", Quote(tag));
+    // What Violations never reports isn't logged either: it would only take
+    // the place of the pump's denials (LogGaps). Before the rules that allow
+    // some of it, as the last one that matches counts.
+    std::string out =
+        "(version 1)\n(deny file-read* file-map-executable mach* iokit* ipc* sysctl* system* user-preference* process-info* signal "
+        "distributed-notification-post (with no-report))\n";
+    if (!access.watched.empty()) {
+        out += std::format("(deny file-read* file-map-executable {}", logged);
+        for (const auto& w : access.watched) out += std::format("\n  (subpath {})", Quote(w));
+        out += ")\n";
+    }
+    out += std::format("(import \"system.sb\")\n(deny default {})\n", logged);
     // Its own processes, and semaphores and shared memory between them.
     out +=
         "(allow process-fork)\n(allow process-info* (target same-sandbox))\n(allow signal (target same-sandbox))\n(allow sysctl-read)\n"
@@ -290,10 +304,6 @@ std::optional<Denial> ParseDenial(std::string_view message) {
 }
 
 std::vector<Violation> Violations(const std::vector<Denial>& denials, const Spec& spec, const Access& access, const Files& files) {
-    std::vector<std::string> watched;
-    for (const auto& w : spec.watched) {
-        if (w.starts_with('/')) watched.push_back(Resolve(w, files));
-    }
     // Whether the job's PATH has a program of that name that it can run: a
     // search of PATH then goes on to it (SANDBOX-001 rule 6). macOS doesn't
     // say what a process ran after a denial.
@@ -323,7 +333,7 @@ std::vector<Violation> Violations(const std::vector<Denial>& denials, const Spec
             // and no job's directory is below /dev (SANDBOX-001 rule 7).
             if (!under(d.target, "/dev")) report("write", d.target);
         } else if (op.starts_with("file-read") || op == "file-map-executable") {
-            if (!underAny(d.target, watched) || !files.exists(d.target)) continue;
+            if (!underAny(d.target, access.watched) || !files.exists(d.target)) continue;
             report(op == "file-read-data" && files.is_dir(d.target) ? "list" : "read", d.target);
         }
     }

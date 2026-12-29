@@ -109,7 +109,9 @@ command.
   that ran then and has no violation in the log fails, with an error that
   says to build it again (`LogGaps` in `darwin_plan.hpp`). One case stays
   unnoticed: until the first start of a minute has been seen, eight denials
-  of others within the 5 ms between two of the pump's.
+  of others within the 20 ms between two of the pump's bursts. What a job is
+  denied and Jolt never reports, such as a look at `/usr/local`, isn't logged
+  (`no-report`), and so doesn't count among the eight.
 - **Paths**: a missing path gives "No such file or directory", an undeclared
   one that exists a permission error. `file-test-existence` must be allowed
   for that, so `access(path, F_OK)` tells whether an undeclared path exists,

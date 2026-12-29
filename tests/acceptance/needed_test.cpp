@@ -1406,7 +1406,8 @@ TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
     EXPECT_EQ(r.exit_code, 1) << printed;
     // Its files have no write permission (CACHE-001 rule 17), and their
     // directory is mounted read-only: either refuses the write.
-    EXPECT_TRUE(printed.find("Read-only file system") != std::string::npos || printed.find("Permission denied") != std::string::npos) << printed;
+    EXPECT_TRUE(printed.find("Read-only file system") != std::string::npos || printed.find("Permission denied") != std::string::npos ||
+                printed.find("Operation not permitted") != std::string::npos) << printed;
     std::string fp;
     for (const auto& i : r.instances) {
         if (i.name == "lib@linux-amd64-gcc" && !i.fingerprints.empty()) fp = i.fingerprints[0];

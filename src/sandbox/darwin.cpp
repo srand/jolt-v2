@@ -189,15 +189,16 @@ int pumpMain(const std::string& id) {
     denied(2 * mac::LogGaps::Unlogged);
     while (!ended) {
         const std::int64_t wait = looks ? minute + mac::LogGaps::Minute - 5 * ms - steadyNow() : 60'000 * ms;
+        // Close together when a known minute ends, and eight at once while
+        // its end is to be found, so that nothing else gets between them.
+        const bool near = minute != 0 && made < 100;
         if (wait <= 0) {
-            // Close together when a known minute ends, so that nothing else
-            // gets between them.
-            denied(1);
+            denied(near ? 1 : mac::LogGaps::Unlogged);
             ++made;
         } else {
             made = 0;
         }
-        const auto pause = std::chrono::nanoseconds(wait > 0 ? wait : minute != 0 && made < 100 ? ms / 2 : 5 * ms);
+        const auto pause = std::chrono::nanoseconds(wait > 0 ? wait : near ? ms / 2 : 20 * ms);
         select(recv(lines,
                      [&](std::string line, bool ok) {
                          if (!ok) ended = true;

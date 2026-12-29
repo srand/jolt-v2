@@ -38,6 +38,7 @@ struct Access {
     std::vector<std::string> writable;
     std::vector<std::string> passed;    // the directories and links on the way to them
     std::string cwd;                    // the working directory
+    std::vector<std::string> watched;   // the directories below which a denied read is a violation
     bool Reads(std::string_view path) const;
 };
 // The access of spec: its mounts that exist, its temp and home directories

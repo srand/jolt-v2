@@ -108,12 +108,13 @@ TEST(DarwinPlan, SANDBOX001_TheProfileDeniesAllButTheJobsPaths) {
     auto s = spec();
     s.mounts.push_back(Mount{"/ws/we\"ird\\.txt"});
     const auto p = mac::Profile(s, accessOf(s, m), "jolt-1");
-    EXPECT_TRUE(p.starts_with("(version 1)\n(import \"system.sb\")\n(deny default (with message \"jolt-1\"))\n")) << p;
+    EXPECT_TRUE(p.starts_with("(version 1)\n(deny ")) << p;
+    EXPECT_TRUE(has(p, "(import \"system.sb\")\n(deny default (with message \"jolt-1\"))\n")) << p;
     EXPECT_TRUE(has(p, "(allow file-read* file-map-executable process-exec*\n  (subpath \"/ws/in.txt\")")) << p;
     EXPECT_TRUE(has(p, "(subpath \"/ws/we\\\"ird\\\\.txt\")")) << p;
     EXPECT_TRUE(has(p, "(allow file-write* file-ioctl network*\n  (subpath \"/out\")\n  (subpath \"/private/tmp/job\")\n  (subpath \"/home\"))")) << p;
     EXPECT_FALSE(has(p, "secret"));
-    EXPECT_FALSE(has(p, "(subpath \"/ws\")"));
+    EXPECT_FALSE(has(p.substr(p.find("(deny default")), "(subpath \"/ws\")"));
     // Its working directory itself, without which getcwd(3) fails.
     EXPECT_TRUE(has(p, "(allow file-read-data\n  (literal \"/ws\"))")) << p;
     EXPECT_FALSE(has(p, "/missing"));
@@ -138,7 +139,7 @@ TEST(DarwinPlan, SANDBOX011_WithoutAnAuditTheProfileIsTheSameAndLogsNothing) {
     auto a = accessOf(s, machine());
     std::string with = mac::Profile(s, a, "x"), without = mac::Profile(s, a, "");
     EXPECT_TRUE(has(without, "(deny default (with no-log))"));
-    with.replace(with.find("(with message \"x\")"), 18, "(with no-log)");
+    for (std::size_t at; (at = with.find("(with message \"x\")")) != std::string::npos;) with.replace(at, 18, "(with no-log)");
     EXPECT_EQ(with, without);
 }
 
@@ -260,6 +261,21 @@ struct FakeLog {
 };
 
 }  // namespace
+
+TEST(DarwinPlan, SANDBOX011_WhatIsntAViolationIsntLogged) {
+    const auto m = machine();
+    Spec s = spec();
+    s.watched = {"/ws", "relative"};
+    const auto a = accessOf(s, m);
+    const auto with = mac::Profile(s, a, "x");
+    const auto quiet = with.find("(with no-report)"), watched = with.find("(deny file-read* file-map-executable (with message \"x\")\n  (subpath \"/ws\"))"),
+               system = with.find("(import \"system.sb\")");
+    ASSERT_NE(quiet, std::string::npos) << with;
+    ASSERT_NE(watched, std::string::npos) << with;
+    // The last rule that matches counts.
+    EXPECT_LT(quiet, watched);
+    EXPECT_LT(watched, system);
+}
 
 TEST(DarwinPlan, APumpsPathSaysWhichItIs) {
     auto e = mac::ParsePumpPath(mac::PumpPath({"12x3f", 7, 123456789}));
