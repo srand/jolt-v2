@@ -404,10 +404,11 @@ TEST_F(NeededTest, ENGINE008_S02_TheSameSaltHitsTheArtifactsOfTheEarlierSaltedBu
 
 TEST_F(NeededTest, ENGINE008_S03_ABuildWithoutTheSaltDoesntUseSaltedArtifacts) {
     auto before = run({"app"});
+    ASSERT_EQ(before.exit_code, 0) << errors(before);
     ASSERT_EQ(run({"app"}, false, "2026-11").exit_code, 0);
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(jobsOf(r, "job").empty());
+    EXPECT_TRUE(jobsOf(r, "job").empty()) << printed;
     EXPECT_EQ(fingerprint(r, "app@linux-amd64-gcc"), fingerprint(before, "app@linux-amd64-gcc"));
     EXPECT_EQ(fingerprint(r, "lib@linux-amd64-gcc"), fingerprint(before, "lib@linux-amd64-gcc"));
 }

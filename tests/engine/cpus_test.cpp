@@ -597,6 +597,15 @@ TEST_F(CpusTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
 #endif
 }
 
+TEST_F(CpusTest, ENGINE005_ADirectoryThatCantHoldTheLimitIsNamed) {
+    EXPECT_FALSE(CpuSlots(sub("slots"), 2).Unusable());
+    const std::string file = sub("file");
+    jolt::testing::WriteFile(file, "");
+    CpuSlots slots(file + "/slots", 2);
+    ASSERT_TRUE(slots.Unusable());
+    EXPECT_NE(slots.Unusable()->find(file + "/slots"), std::string::npos) << *slots.Unusable();
+}
+
 TEST_F(CpusTest, ENGINE005_AJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
 #if defined(_WIN32)
     GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";

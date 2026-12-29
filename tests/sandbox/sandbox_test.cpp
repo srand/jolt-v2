@@ -799,12 +799,12 @@ TEST_F(SandboxTest, SANDBOX009_S01_ASandboxTheJobStartsDetectsItsOwnViolations) 
     };
     Result r = build(false);
     if (mac) {
-        // caps.sandbox changes nothing there (SANDBOX-009 rule 7), and a
-        // confined process can't confine another: the jolt in the job says
-        // so, and doesn't hang.
+        // caps.sandbox changes nothing there (SANDBOX-009 rule 7): the jolt
+        // in the job can't count its CPUs in /tmp (ENGINE-005 rule 6), nor
+        // confine a job of its own. It says so, and doesn't hang.
         EXPECT_FALSE(r.timed_out) << r.output;
         EXPECT_NE(r.exit_code, 0) << r.output;
-        EXPECT_NE(r.output.find("error: "), std::string::npos) << r.output;
+        EXPECT_NE(r.output.find("/tmp/jolt-cpu-slots"), std::string::npos) << r.output;
         return;
     }
     ASSERT_FALSE(r.error) << *r.error;

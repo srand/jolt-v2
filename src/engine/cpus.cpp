@@ -150,10 +150,16 @@ using Lock = gopp::ptr<os::File>;
 // dir/name, as the lock files are named.
 std::string under(const std::string& dir, std::string_view name) { return filepath::Join(dir, name).str(); }
 
-// The lock file p, created if it doesn't exist; null if it can't be opened.
-Lock openLock(const std::string& p) {
+// The lock file p, created if it doesn't exist; null if it can't be opened,
+// and then why in *why. Without O_CREATE first: Linux refuses that for
+// another user's file in a sticky directory (fs.protected_regular).
+Lock openLock(const std::string& p, std::string* why = nullptr) {
+    if (auto [f, err] = os::OpenFile(p, os::O_RDWR_, 0); !err) return f;
     auto [f, err] = os::OpenFile(p, os::O_RDWR_ | os::O_CREATE_, 0666);
-    if (err) return nullptr;
+    if (err) {
+        if (why) *why = util::ErrnoText(err);
+        return nullptr;
+    }
     f->Chmod(0666);
     return f;
 }
@@ -394,6 +400,14 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
     }
     // Kept open, for the process's waiting jobs (CpuSlotsState).
     state_->gate = gate;
+    if (!gate) {
+        std::string why;
+        if (Lock f = openLock(under(dir_, "cpu0"), &why)) {
+            f->Close();
+        } else {
+            unusable_ = std::format("the machine's CPU limit can't be kept in {}: {} (ENGINE-005)", dir_, why);
+        }
+    }
     if (recorded && *recorded != configured_) {
         warning_ = std::format(
             "warning: the machine's CPU limit is {}, which another Jolt process recorded in {}, not this process's {}; "
@@ -797,6 +811,7 @@ JobserverGrant Jobserver::Acquire(int n, const std::function<bool()>& abandoned)
     n = std::max(1, n);
     std::lock_guard one(acquiring_);
     JobserverGrant g(this);
+    bool alone = false;  // it looked for slots while no other job held any
     for (;;) {
         if (abandoned && abandoned()) return JobserverGrant();  // g gives back what it took
         {
@@ -820,9 +835,15 @@ JobserverGrant Jobserver::Acquire(int n, const std::function<bool()>& abandoned)
         }
         if (g.Count() >= n) break;
         {
-            // No other job of the build holds slots: it runs on those it has.
+            // No other job of the build holds slots: it runs on those it
+            // has, once it has looked again for those the last one gave
+            // back after it looked. None takes any meanwhile (acquiring_).
             std::lock_guard lock(mu_);
-            if (holders_ == 0 && g.Count() > 0) break;
+            if (holders_ == 0 && g.Count() > 0) {
+                if (alone) break;
+                alone = true;
+                continue;
+            }
         }
         if (idle) {
             pause();

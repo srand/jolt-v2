@@ -262,6 +262,10 @@ public:
     // A warning naming both limits, if this process's isn't the recorded
     // one, which it uses instead.
     const std::optional<std::string>& Warning() const { return warning_; }
+    // Why no CPU can be taken, if the lock files can't be opened: Acquire
+    // would wait forever. A job of a macOS sandbox, which hides /tmp, that
+    // starts jolt is one case.
+    const std::optional<std::string>& Unusable() const { return unusable_; }
 
     // Waits until n CPUs (at most the limit) are free and takes them. A job
     // that has waited longer than starvation holds back the others until it
@@ -281,7 +285,7 @@ public:
 private:
     std::string dir_;
     int configured_;
-    std::optional<std::string> warning_;
+    std::optional<std::string> warning_, unusable_;
     std::shared_ptr<detail::CpuSlotsState> state_;  // the open slots and the waiting jobs
 };
 

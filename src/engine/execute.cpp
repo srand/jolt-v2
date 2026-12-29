@@ -3321,6 +3321,10 @@ RunResult Executor::runReport(const RunRequest& req) {
 
     // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014),
     // taken before it is staged (ENGINE-005).
+    if (const auto& why = cpus_.Unusable()) {
+        res.error = std::format("{}: {}", req.name, *why);
+        return res;
+    }
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
@@ -3437,6 +3441,10 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
 
     // ---- the merge and the report, outside any sandbox, on the CPUs it
     // declares (rule 18, DSL-014), taken before it is staged (ENGINE-005).
+    if (const auto& why = cpus_.Unusable()) {
+        res.error = std::format("{}: {}", req.name, *why);
+        return res;
+    }
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
@@ -4510,6 +4518,10 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
     // ---- the packing, outside any sandbox and without a command, on the
     // CPUs it declares, 1 (FILES-002 rule 7), taken before it is staged
     // (ENGINE-005).
+    if (const auto& why = cpus_.Unusable()) {
+        res.error = std::format("{}: {}", req.name, *why);
+        return res;
+    }
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
@@ -5187,6 +5199,10 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     }
 
     // The CPUs it runs on, machine-wide (ENGINE-005).
+    if (const auto& why = cpus_.Unusable()) {
+        res.error = std::format("{}: {}", req.name, *why);
+        return res;
+    }
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
@@ -9408,6 +9424,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const std::string marker = " " + job.kind + " ";
         const auto at = req.name.find(marker);
         lockTest(testLocks, at == std::string::npos ? req.name : req.name.substr(0, at), cmake::testrun::ExclusionOf(job));
+    }
+    if (const auto& why = cpus_.Unusable(); why && !req.compdb) {
+        res.error = std::format("{}: {}", req.name, *why);
+        return res;
     }
     // Ready since it asked for its turn, if it has it still (rule 18).
     const std::optional<std::chrono::steady_clock::time_point> readySince = turn ? std::optional(turn.Asked()) : std::nullopt;
