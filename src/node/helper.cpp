@@ -280,7 +280,7 @@ int runOrTest(const Options& o) {
 }  // namespace
 
 std::optional<int> ProgramMain(int argc, char** argv) {
-    if (argc < 2 || filepath::Base(argv[0]) != "jolt-npm") return std::nullopt;
+    if (argc < 2 || !util::StartedAs(argv[0], "jolt-npm")) return std::nullopt;
     Options o;
     o.mode = argv[1];
     int k = 2;

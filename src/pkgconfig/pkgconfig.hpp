@@ -195,9 +195,10 @@ std::variant<Libraries, std::string> DecodeLibraries(std::string_view text);
 // pkg-config prints to out and err, and returns its exit status.
 int Main(const std::vector<std::string>& args, const std::vector<SearchDir>& dirs, std::string& out, std::string& err);
 
-// The directories a job's pkg-config searches: those JobDir/path lists,
-// then JobDir/syslib.
-std::vector<SearchDir> JobSearch();
+// The directories a job's pkg-config searches: those dir/path lists, dir
+// being JobDir or, off Linux, where the job has it (SANDBOX-001 rule 18),
+// then dir/syslib.
+std::vector<SearchDir> JobSearch(const std::string& dir);
 
 // Runs Main if the program was started under the name pkg-config, as a
 // job runs it; every main() of a program that may run jobs calls this

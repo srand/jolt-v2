@@ -1,5 +1,6 @@
 #include "engine/execute.hpp"
 #include "engine/job_attempt.hpp"
+#include "engine/job_paths.hpp"
 #include "files/paths.hpp"
 #include "files/sys.hpp"
 
@@ -290,7 +291,14 @@ std::optional<std::string> below(const std::string& p, const std::string& base) 
 // files (CACHE-001 S11).
 bool isExecutableFile(const std::string& p) {
     auto [fi, err] = os::Stat(p);
+#if defined(_WIN32)
+    // No file has an executable flag there: its name says what it is.
+    std::string name = p;
+    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return !err && fi->Mode().IsRegular() && (name.ends_with(".exe") || name.ends_with(".com") || name.ends_with(".bat") || name.ends_with(".cmd"));
+#else
     return !err && fi->Mode().IsRegular() && (fi->Mode().Perm() & 0111) != 0;
+#endif
 }
 
 // The type of p itself, a symbolic link not followed; none if it can't be
@@ -427,6 +435,18 @@ std::string parentPath(const std::string& p) {
 }
 
 // p's last element as std::filesystem's filename gives it.
+// The directory below a job's deps/ that holds an artifact staged by none
+// of its names: the fingerprint of the job that made it, or the beginning of
+// it on Windows, where gcc opens no file whose path is longer than 260
+// characters.
+std::string artifactDir(const ident::Digest& producer) {
+#if defined(_WIN32)
+    return ident::Hex(producer).substr(0, 16);
+#else
+    return ident::Hex(producer);
+#endif
+}
+
 std::string fileName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 
 std::string seconds(std::chrono::steady_clock::duration d) {
@@ -1967,6 +1987,33 @@ std::vector<std::string> Executor::sharedLibraries(const std::string& exe) {
     libs_[exe] = out;
     return out;
 }
+
+#if !defined(__linux__)
+std::variant<std::string, Executor::HelperError> Executor::helperProgram(const std::string& name) {
+#if defined(_WIN32)
+    const std::string ext = ".exe";
+#else
+    const std::string ext;
+#endif
+    std::lock_guard lock(helpersMu_);
+    if (!helpers_) {
+        auto [self, serr] = files::SelfExecutable();
+        if (serr) return HelperError{util::ErrnoText(serr)};
+        auto made = cache_.NewStage(slash(slash(cache_.Dir(), "jobs"), "helpers-" + util::RandomSuffix()), {});
+        if (auto* e = std::get_if<std::string>(&made)) return HelperError{*e};
+        auto stage = std::move(std::get<0>(made));
+        if (auto err = util::CopyFileTo(filepath::FromOS(self).str(), slash(stage->Path(), "jolt" + ext), true)) return HelperError{util::ErrnoText(err)};
+        helpers_ = std::move(stage);
+    }
+    const std::string jolt = slash(helpers_->Path(), "jolt" + ext), at = slash(helpers_->Path(), name + ext);
+    if (util::Exists(at)) return at;
+    if (os::Link(jolt, at)) {
+        // A file system without hard links.
+        if (auto err = util::CopyFileTo(jolt, at, true)) return HelperError{util::ErrnoText(err)};
+    }
+    return at;
+}
+#endif
 
 // The file the toolchain's linker uses for -l<name>: lib<name>.so, or
 // lib<name>.a if there is no shared library (DSL-018).
@@ -6701,7 +6748,7 @@ CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, cons
         } else if (const std::string* it = req.staged.Find(StagedKey(in.producer, in.text))) {
             src = paths.Map(normal(slash(slash(stage, "deps"), *it)));
         } else {
-            src = paths.Map(normal(slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(in.producer))), in.text)));
+            src = paths.Map(normal(slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(in.producer))), in.text)));
         }
         e.file = src;
     }
@@ -9475,7 +9522,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     });
     if (!candidatesRead) return res;
 
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), util::RandomSuffix()));
+#if defined(_WIN32)
+    constexpr std::size_t named = 8;  // of its fingerprint: paths there are to be short (artifactDir)
+#else
+    constexpr std::size_t named = 16;
+#endif
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, named), util::RandomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp", "home", "deps", "tools", "scratch"});
     if (auto* e = std::get_if<std::string>(&stageMade)) {
         res.error = std::format("{}: can't stage the job: {}", stage, *e);
@@ -9504,7 +9556,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     (void)belowJobDir;
     const bool atFixed = false;
 #endif
-    auto inJob = [&](std::string s) { return atFixed ? ReplacePrefixPaths(std::move(s), stage, JobDir) : s; };
+    std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
+    // Off Linux, where the files and directories are that a job on Linux
+    // sees at fixed paths: those of fixed, whose real paths take the fixed
+    // ones' place in its command, environment and files (AtRealPaths).
+    std::vector<PlacedPath> placed;
+    auto inJob = [&](std::string s) {
+#if defined(__linux__)
+        return atFixed ? ReplacePrefixPaths(std::move(s), stage, JobDir) : s;
+#else
+        std::vector<PlacedPath> at = placed;
+        for (const auto& m : fixed) at.push_back(PlacedPath{m.at, m.path});
+        return AtRealPaths(s, at);
+#endif
+    };
     auto fromJob = [&](const std::string& p) {
         if (atFixed && (p == JobDir || p.starts_with(std::string(JobDir) + "/"))) {
             const std::string rest = p.substr(std::strlen(JobDir));
@@ -9518,7 +9583,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // staging directory, to place below .jolt/compdb (IDE-002 rule 6).
     std::vector<CompdbPlacement> compdbStaged;
     std::set<std::string, PathLess> mounts;
-    std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     // A rule.ninja job's source files shown in its build directory, by
     // their paths in it (NINJA-001).
     std::vector<std::string> ninjaShown;
@@ -9539,8 +9603,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     wholeSets[1].files = std::move(candidateFiles);
     candidateFiles.clear();
+    // On Windows too, where a job can list a directory it was granted whole
+    // and none that it was granted files of (SANDBOX-001 rule 15).
+#if defined(_WIN32)
+    constexpr bool showsWhole = true;
+#else
+    const bool showsWhole = ViewsDependencies();
+#endif
     for (auto& ws : wholeSets) {
-        if (ViewsDependencies() && !ws.files.empty()) {
+        if (showsWhole && !ws.files.empty()) {
             ws.plan = wholeDirs_.Plan(root, ws.files);
             // A directory that changed since the build listed it, which a
             // file was added to, say: listed again, so that the job sees
@@ -9753,6 +9824,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 // with the sandbox's error naming its fixed path (CMAKE-003
                 // rule 7).
                 if (testJob) spec.watched_at.emplace_back(native::SourceDir, base);
+                placed.push_back(PlacedPath{native::SourceDir, base});
                 for (const auto& in : job.inputs) {
                     if (!in.producer.empty()) continue;
                     std::string rel = relativeTo(in.text, srcdir->text);
@@ -10333,7 +10405,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const std::string project = cmake::native::ProjectFileOf(job.kind);
         const std::string* st = req.staged.Find(StagedKey(src.producer, src.text));
         std::string dir = st ? slash(slash(stage, "deps"), *st)
-                                                 : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(src.producer))), src.text);
+                                                 : slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(src.producer))), src.text);
         if (!util::IsRegularFile(onHost(slash(dir, project)))) {
             // The producer's task instance: its job ids are <instance>/<rule>#<n>.
             std::string dep = src.producer.substr(0, src.producer.rfind('/'));
@@ -10349,7 +10421,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     cxx::MsvcFlavor msvcFlavor;
     if (req.task_toolchain) {
         const TaskToolchain& tt = *req.task_toolchain;
-        auto staged = [&](const dsl::Value& v) { return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text); };
+        auto staged = [&](const dsl::Value& v) { return slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text); };
         t.spec.cc = staged(tt.cc);
         t.spec.cxx = staged(tt.cxx);
         t.spec.ar = staged(tt.ar);
@@ -10439,7 +10511,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (std::size_t k = 0; k < files.size(); ++k) {
             const dsl::Value f = files[k];
             std::string src = f.producer.empty() ? slash(root, f.text)
-                                                 : onHost(slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(f.producer))), f.text));
+                                                 : onHost(slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(f.producer))), f.text));
             auto [it, added] = from.emplace(f.text, src);
             if (!added) {
                 if (it->second == src) continue;
@@ -10550,7 +10622,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         pythonExe = pt->exe;
         auto staged = [&](const dsl::Value& v) {
             if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
-            return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+            return slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
         };
         if (auto it = job.fields.find(python::EnvField); it != job.fields.end() && !it->second.producer.empty()) pythonExe = staged(it->second);
         else if (auto t = job.fields.find(python::TaskInterpreterField); t != job.fields.end() && !t->second.producer.empty()) pythonExe = staged(t->second);
@@ -10566,7 +10638,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (plt) {
         auto staged = [&](const dsl::Value& v) {
             if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
-            return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+            return slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
         };
         perlExe = plt->exe;
         if (!image && !perlTask && !plt->exe.empty()) {
@@ -10599,6 +10671,30 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& p : hostLinker->nix->store_paths) mounts.insert(p);
         }
     }
+    // Shows the job one of Jolt's helpers, this executable, which answers
+    // under the name of its fixed path at, and off Linux at a path of its
+    // own (helperProgram); false, with res saying why, if it can't. What it
+    // does in the job is for that error.
+    auto showHelper = [&](const char* at, const char* what) {
+#if defined(__linux__)
+        auto [self, serr] = files::SelfExecutable();
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, {}: {}", req.name, what, util::ErrnoText(serr));
+            return false;
+        }
+        const std::string exe = self.str();
+#else
+        auto made = helperProgram(filepath::Base(at).str());
+        if (auto* e = std::get_if<HelperError>(&made)) {
+            res.error = std::format("{}: can't copy the jolt executable, {}: {}", req.name, what, e->why);
+            return false;
+        }
+        const std::string exe = std::get<0>(made);
+#endif
+        fixed.push_back(sandbox::Mount{exe, false, at});
+        exes.push_back(exe);
+        return true;
+    };
     // A go job's toolchain is its GOROOT, or a Nix go's store paths
     // (SANDBOX-001 rule 3); Jolt's Go helper runs go in the job (GO-001).
     // Inside an image, the image's, which the job sees whole (SANDBOX-008).
@@ -10609,13 +10705,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             mounts.insert(gt->exe);
             exes.push_back(gt->exe);
         }
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which runs go in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, golang::HelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(golang::HelperPath, "which runs go in the job")) return res;
     }
     // A rust job's toolchain is its sysroot and cargo, or a Nix toolchain's
     // store paths (SANDBOX-001 rule 3); Jolt's Rust helper runs cargo in
@@ -10644,13 +10734,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             mounts.insert(canonical(rt->rustdoc));
             exes.push_back(rt->rustdoc);
         }
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which runs cargo in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, rust::HelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(rust::HelperPath, "which runs cargo in the job")) return res;
         // Its llvm-tools, for coverage (COVERAGE-001 rule 6): in the
         // sysroot, where they and the files their links lead to are
         // mounted with it.
@@ -10674,13 +10758,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             mounts.insert(zt->exe);
             exes.push_back(zt->exe);
         }
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which runs zig in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, zig::HelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(zig::HelperPath, "which runs zig in the job")) return res;
     }
     // A dotnet job's toolchain is its dotnet root, or a Nix SDK's store
     // paths, which the job may read (DOTNET-001 rule 3); Jolt's .NET
@@ -10696,7 +10774,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const dsl::Value& v = *dotnetTaskRoot;
         const std::string* st = req.staged.Find(StagedKey(v.producer, v.text));
         const std::string root = st ? slash(slash(stage, "deps"), *st)
-                                                        : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+                                                        : slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
         auto fieldText = [&](const char* name) {
             auto it = job.fields.find(name);
             return it == job.fields.end() ? std::string() : it->second.Plain();
@@ -10765,18 +10843,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back(dt->exe);
         }
         if (dotnet::IsPrimitive(job.kind)) {
-            auto [self, serr] = files::SelfExecutable();
-            if (serr) {
-                res.error = std::format("{}: can't find the jolt executable, which runs csc in the job: {}", req.name, util::ErrnoText(serr));
-                return res;
-            }
-            fixed.push_back(sandbox::Mount{self.str(), false, dotnet::HelperPath});
-            exes.push_back(self.str());
+            if (!showHelper(dotnet::HelperPath, "which runs csc in the job")) return res;
         }
         if (auto it = job.fields.find(dotnet::PackagesField); it != job.fields.end() && !it->second.producer.empty()) {
             const dsl::Value& v = it->second;
             if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) dotnetPackages = slash(slash(stage, "deps"), *st);
-            else dotnetPackages = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+            else dotnetPackages = slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
         }
     }
     // A Java job's JDK is its home, or a Nix JDK's store paths, or the
@@ -10788,7 +10860,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (javaJob || toolJava) {
         auto staged = [&](const dsl::Value& v) {
             if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
-            return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+            return slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
         };
         if (jdk && jdkTask) {
             javaHome = staged(job.fields.at(java::TaskHomeField));
@@ -10817,13 +10889,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back("/bin/sh");
         }
         if (javaJob) {
-            auto [self, serr] = files::SelfExecutable();
-            if (serr) {
-                res.error = std::format("{}: can't find the jolt executable, which runs the JDK in the job: {}", req.name, util::ErrnoText(serr));
-                return res;
-            }
-            fixed.push_back(sandbox::Mount{self.str(), false, java::HelperPath});
-            exes.push_back(self.str());
+            if (!showHelper(java::HelperPath, "which runs the JDK in the job")) return res;
         }
     }
     // A job that runs node reads node, npm's package directory and node's
@@ -10835,7 +10901,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (nodeTask) {
             auto staged = [&](const dsl::Value& v) {
                 if (const std::string* st = req.staged.Find(StagedKey(v.producer, v.text))) return slash(slash(stage, "deps"), *st);
-                return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+                return slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
             };
             nodeExe = staged(job.fields.at(node::TaskNodeField));
             npmDir = staged(job.fields.at(node::TaskNpmField));
@@ -10861,48 +10927,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back(nt->node);
         }
         nodePrefix = parentPath(parentPath(nodeExe));
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which runs npm in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, node::HelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(node::HelperPath, "which runs npm in the job")) return res;
     }
     // A link that splits its program's debug information: Jolt's helper
     // runs the toolchain's objcopy (CXX-015).
     if (job.kind == "cxx.link" && std::any_of(runArgs.begin(), runArgs.end(), [](const dsl::Value& a) {
             return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::placeholder && a.segments[0].text == cxx::SplitHelperPlaceholder;
         })) {
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which splits the debug information in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, cxx::SplitHelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(cxx::SplitHelperPath, "which splits the debug information in the job")) return res;
     }
     // A lint.run job: Jolt's lint helper runs its program (LINT-001).
     if (lintJob) {
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which runs the linter in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, lint::HelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(lint::HelperPath, "which runs the linter in the job")) return res;
     }
     // A test job of a coverage configuration: Jolt's coverage helper runs
     // its program, and the toolchain's coverage tools convert its data
     // (COVERAGE-001 rule 4).
     if (covJob) {
-        auto [self, serr] = files::SelfExecutable();
-        if (serr) {
-            res.error = std::format("{}: can't find the jolt executable, which collects the coverage data in the job: {}", req.name, util::ErrnoText(serr));
-            return res;
-        }
-        fixed.push_back(sandbox::Mount{self.str(), false, coverage::HelperPath});
-        exes.push_back(self.str());
+        if (!showHelper(coverage::HelperPath, "which collects the coverage data in the job")) return res;
         for (const auto& p : {covTools.gcov, covTools.llvm_profdata, covTools.llvm_cov}) {
             if (p.empty()) continue;
             mounts.insert(p);
@@ -10919,7 +10961,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (a.segments.size() != 2 || a.segments[1].kind != dsl::Segment::Kind::path || a.segments[1].producer.empty()) continue;
             if (head != "--gcov=" && head != "--profdata=" && head != "--cov=") continue;
             if (auto it = req.producers.find(a.segments[1].producer); it != req.producers.end()) {
-                exes.push_back(slash(slash(slash(stage, "deps"), ident::Hex(it->second)), a.segments[1].text));
+                exes.push_back(slash(slash(slash(stage, "deps"), artifactDir(it->second)), a.segments[1].text));
             }
         }
     }
@@ -10930,7 +10972,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (((job.kind == "cxx.compile" && t.spec.kind == "gcc") || job.kind == "googletest.list") && covField) {
         const std::string dir = slash(slash(stage, "tmp"), "coverage-data");
         os::MkdirAll(dir, 0777);
+#if defined(__linux__)
         fixed.push_back(sandbox::Mount{dir, true, coverage::DataDir});
+#else
+        // The objects name the fixed path all the same, which the coverage
+        // runtime replaces as the job's environment says (below).
+#endif
     }
     for (const auto& p : systemPrograms) {
         if (image) break;
@@ -10941,7 +10988,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // with its outputs, or this machine's.
     if (tidyJob && req.task_toolchain && req.task_toolchain->clang_tidy) {
         const dsl::Value& ct = *req.task_toolchain->clang_tidy;
-        tidyExe = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(ct.producer))), ct.text);
+        tidyExe = slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(ct.producer))), ct.text);
         exes.push_back(tidyExe);
     } else if (tidyJob && !image) {
         // With --remote, the client runs only the cxx.tidy jobs whose
@@ -10997,6 +11044,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         writeText(slash(pc, "path"), dirs);
         for (const auto& m : modules) writeText(slash(slash(pc, "syslib"), m->resolved.module + ".pc"), pkgconfig::Flattened(m->resolved));
+#if defined(__linux__)
         auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which is the job's pkg-config: {}", req.name, util::ErrnoText(serr));
@@ -11006,6 +11054,23 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{slash(pc, "path"), false, slash(at, "path")});
         fixed.push_back(sandbox::Mount{slash(pc, "syslib"), false, slash(at, "syslib")});
         exes.push_back(self.str());
+#else
+        // It finds path and syslib from its own path there, one directory up.
+        auto made = helperProgram("pkg-config");
+        gopp::error err;
+        if (std::holds_alternative<std::string>(made)) {
+            const std::string from = std::get<0>(made), exe = slash(slash(pc, "bin"), fileName(from));
+            os::MkdirAll(parentPath(exe), 0777);
+            err = os::Link(from, exe);
+            if (err) err = util::CopyFileTo(from, exe, true);
+            exes.push_back(exe);
+        }
+        if (auto* e = std::get_if<HelperError>(&made); e || err) {
+            res.error = std::format("{}: can't copy the jolt executable, which is the job's pkg-config: {}", req.name, e ? e->why : util::ErrnoText(err));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{pc, false, at});
+#endif
     }
     for (const auto* dirs : {&t.spec.include_dirs, &t.spec.c_include_dirs}) {
         for (const auto& d : *dirs) {
@@ -11090,7 +11155,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (pit == req.producers.end()) continue;
             const std::string* st = req.staged.Find(StagedKey(seg.producer, seg.text));
             const std::string at = st ? slash(slash(stage, "deps"), *st)
-                                                          : slash(slash(slash(stage, "deps"), ident::Hex(pit->second)), seg.text);
+                                                          : slash(slash(slash(stage, "deps"), artifactDir(pit->second)), seg.text);
             // Only an executable: an archive or a data file among the
             // arguments (a link's big.a) isn't run, and isn't read here.
             const std::string host = onHost(at);
@@ -11171,7 +11236,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     spec.mounts.push_back(sandbox::Mount{slash(stage, "out"), true});
+#if defined(__linux__)
     for (const auto& m : fixed) spec.mounts.push_back(m);
+#else
+    for (const auto& m : fixed) spec.mounts.push_back(sandbox::Mount{m.path, m.writable});  // at their real paths (inJob)
+#endif
     // The system libraries of a gcc or clang toolchain from a task, found in
     // its staged toolchain artifact only: in the library directories its
     // driver reports there, with --sysroot, and pkg-config modules in their
@@ -11179,7 +11248,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (DSL-040). The job reads them in the artifact, which it sees already.
     if (syslibsInToolchain && ((!req.syslibs.empty() && job.kind == "cxx.link") || !toolchainModules.empty())) {
         const TaskToolchain& tt = *req.task_toolchain;
-        auto stagedDir = [&](const dsl::Value& v) { return slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))); };
+        auto stagedDir = [&](const dsl::Value& v) { return slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))); };
         std::vector<std::string> artifact;  // where the toolchain artifact is staged
         for (const dsl::Value* v : {&tt.cc, &tt.cxx, &tt.ar, tt.sysroot ? &*tt.sysroot : nullptr}) {
             if (v && std::find(artifact.begin(), artifact.end(), stagedDir(*v)) == artifact.end()) artifact.push_back(stagedDir(*v));
@@ -11375,7 +11444,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (const std::string* it = req.staged.Find(StagedKey(s.producer, s.text))) {
                     arg += slash(depsAt, *it);
                 } else {
-                    arg += s.producer.empty() ? slash(root, s.text) : slash(slash(depsAt, ident::Hex(req.producers.at(s.producer))), s.text);
+                    arg += s.producer.empty() ? slash(root, s.text) : slash(slash(depsAt, artifactDir(req.producers.at(s.producer))), s.text);
                 }
                 break;
             }
@@ -11804,7 +11873,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A listing's instrumented clang program writes its data where nothing
     // keeps them (COVERAGE-001).
-    if (job.kind == "googletest.list" && covField) spec.env.emplace_back("LLVM_PROFILE_FILE", std::string(coverage::DataDir) + "/list-%p.profraw");
+    if (job.kind == "googletest.list" && covField) {
+#if defined(__linux__)
+        spec.env.emplace_back("LLVM_PROFILE_FILE", std::string(coverage::DataDir) + "/list-%p.profraw");
+#else
+        const std::string dir = slash(slash(stage, "tmp"), "coverage-data");
+        spec.env.emplace_back("LLVM_PROFILE_FILE", dir + "/list-%p.profraw");
+        spec.env.emplace_back("GCOV_PREFIX", dir);
+        spec.env.emplace_back("GCOV_PREFIX_STRIP", "2");
+#endif
+    }
     // A program built with sanitizers stops at their first report, which
     // fails its job (CXX-011 rule 5).
     for (const auto& kv : cxx::googletest::SanitizerEnvironment(cxx::googletest::SanitizersOf(job), req.config ? req.config->attrs.at("os").Plain() : std::string())) {
@@ -12095,7 +12173,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (!interp) continue;  // static, or not ELF (rule 9)
         std::set<std::string> artifact;  // where the toolchain artifact is staged
         auto stagedOf = [&](const dsl::Value& v) {
-            const std::string dir = slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer)));
+            const std::string dir = slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer)));
             artifact.insert(dir);
             return slash(dir, v.text);
         };
@@ -12515,7 +12593,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     auto headerUnit = [&]() -> std::optional<std::string> {
         if (!scan || !job.fields.contains("source")) return std::nullopt;
         const dsl::Value& src = job.fields.at("source");
-        std::string file = src.producer.empty() ? slash(root, src.text) : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(src.producer))), src.text);
+        std::string file = src.producer.empty() ? slash(root, src.text) : slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(src.producer))), src.text);
         auto text = util::ReadFile(onHost(file));
         return text ? cxx::modules::HeaderUnitImport(*text) : std::nullopt;
     };
@@ -12769,7 +12847,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto hostOf = [&](const dsl::Segment& s) {
             std::string at;
             if (const std::string* it = req.staged.Find(StagedKey(s.producer, s.text))) at = slash(slash(stage, "deps"), *it);
-            else at = s.producer.empty() ? slash(root, s.text) : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(s.producer))), s.text);
+            else at = s.producer.empty() ? slash(root, s.text) : slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(s.producer))), s.text);
             return normal(onHost(at));
         };
         for (const auto& [name, lines] : job.files) {
@@ -13043,7 +13121,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             } else if (v.producer.empty()) {
                 real = slash(root, v.text);
             } else {
-                real = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+                real = slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(v.producer))), v.text);
             }
             return normal(real);
         };

@@ -1720,6 +1720,20 @@ private:
     gopp::sync::Mutex hostsMu_;
     std::map<std::string, Host> hostsFound_;
     std::vector<std::string> sharedLibraries(const std::string& exe);
+#if !defined(__linux__)
+    // This executable under a helper's name (jolt-go, pkg-config), at a
+    // path of its own, as the sandbox can't show it at another off Linux
+    // (SANDBOX-001 rule 18): a link to a copy of it, which the first job
+    // that needs one makes in a staging directory held while this executor
+    // lives. A copy, not a link to the executable itself, whose ACL would
+    // be shared and which can't be removed on Windows while it runs.
+    struct HelperError {
+        std::string why;
+    };
+    std::variant<std::string, HelperError> helperProgram(const std::string& name);
+    gopp::sync::Mutex helpersMu_;
+    std::unique_ptr<cache::Stage> helpers_;
+#endif
     std::map<std::string, std::optional<std::string>> syslibFiles_;  // by driver and name
     std::optional<std::string> syslibFile(const Toolchain& t, const std::string& name);
     // A system library's pkg-config module, resolved on this machine by

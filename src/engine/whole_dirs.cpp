@@ -25,6 +25,15 @@ std::string parentOf(const std::string& p) {
 
 std::size_t depthOf(const std::string& dir) { return dir == "/" ? 0 : static_cast<std::size_t>(std::count(dir.begin(), dir.end(), '/')); }
 
+// Whether p is an absolute path in Jolt's form: from / or, on Windows, a
+// drive's root.
+bool absolute(const std::string& p) {
+#if defined(_WIN32)
+    if (p.size() >= 3 && p[1] == ':' && p[2] == '/') return true;
+#endif
+    return p.starts_with('/');
+}
+
 }  // namespace
 
 std::shared_ptr<const WholeDirs::Listing> WholeDirs::read(const std::string& dir) {
@@ -120,7 +129,7 @@ std::shared_ptr<const WholeDirPlan> WholeDirs::make(const std::string& below, co
     // A directory below `below`.
     std::string prefix = below;
     while (prefix.size() > 1 && prefix.ends_with('/')) prefix.pop_back();
-    if (prefix.empty() || prefix.front() != '/') return plan;
+    if (!absolute(prefix)) return plan;
     if (prefix != "/") prefix += "/";
     auto inside = [&](const std::string& dir) { return dir.size() > prefix.size() && dir.starts_with(prefix); };
     // Each directory with the files of the list in it, by name, at their
@@ -133,7 +142,7 @@ std::shared_ptr<const WholeDirPlan> WholeDirs::make(const std::string& below, co
     for (std::uint32_t i = 0; i < files.size(); ++i) {
         const std::string& p = files[i];
         const auto slash = p.rfind('/');
-        if (p.empty() || p.front() != '/' || slash + 1 == p.size()) continue;
+        if (!absolute(p) || slash + 1 == p.size()) continue;
         // Only a path that names its directories as they are.
         if (p.find("//") != std::string::npos || p.find("/./") != std::string::npos || p.find("/../") != std::string::npos || p.ends_with("/.") ||
             p.ends_with("/..")) {

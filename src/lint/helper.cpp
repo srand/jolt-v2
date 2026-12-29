@@ -245,7 +245,7 @@ int run(const Options& o) {
 }  // namespace
 
 std::optional<int> ProgramMain(int argc, char** argv) {
-    if (argc < 1 || filepath::Base(argv[0]) != "jolt-lint") return std::nullopt;
+    if (argc < 1 || !util::StartedAs(argv[0], "jolt-lint")) return std::nullopt;
     Options o;
     bool program = false;
     for (int k = 1; k < argc; ++k) {

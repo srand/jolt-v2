@@ -165,7 +165,7 @@ bool ObjcopySupportsZstd(std::string_view help) {
 }
 
 std::optional<int> SplitDebugMain(int argc, char** argv) {
-    if (argc < 1 || filepath::Base(argv[0]) != "jolt-split-debug") return std::nullopt;
+    if (argc < 1 || !util::StartedAs(argv[0], "jolt-split-debug")) return std::nullopt;
     Options o;
     std::vector<std::string> files;
     for (int k = 1; k < argc; ++k) {

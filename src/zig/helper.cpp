@@ -219,7 +219,7 @@ std::string JUnit(const std::string& suite, const std::vector<TestResult>& tests
 }
 
 std::optional<int> ProgramMain(int argc, char** argv) {
-    if (argc < 2 || filepath::Base(argv[0]) != "jolt-zig") return std::nullopt;
+    if (argc < 2 || !util::StartedAs(argv[0], "jolt-zig")) return std::nullopt;
     Options o;
     o.mode = argv[1];
     bool args = false;

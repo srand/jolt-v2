@@ -1,6 +1,8 @@
 #include "pkgconfig/pkgconfig.hpp"
 #include "files/paths.hpp"
+#include "files/sys.hpp"
 #include "util/files.hpp"
+#include "util/process.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -768,25 +770,32 @@ int Main(const std::vector<std::string>& args, const std::vector<SearchDir>& dir
     return 0;
 }
 
-std::vector<SearchDir> JobSearch() {
+std::vector<SearchDir> JobSearch(const std::string& dir) {
     std::vector<SearchDir> dirs;
     // One directory a line.
-    const std::string text = util::ReadFile(filepath::Join(JobDir, "path").str()).value_or("");
+    const std::string text = util::ReadFile(filepath::Join(dir, "path").str()).value_or("");
     for (std::size_t k = 0; k < text.size();) {
         std::size_t end = std::min(text.find('\n', k), text.size());
         std::string line = text.substr(k, end - k);
         if (!line.empty()) dirs.push_back(SearchDir{filepath::Clean(line).str(), true});
         k = end + 1;
     }
-    dirs.push_back(SearchDir{filepath::Join(JobDir, "syslib").str(), false});
+    dirs.push_back(SearchDir{filepath::Join(dir, "syslib").str(), false});
     return dirs;
 }
 
 std::optional<int> ProgramMain(int argc, char** argv) {
-    if (argc < 1 || filepath::Base(argv[0]) != "pkg-config") return std::nullopt;
+    if (argc < 1 || !util::StartedAs(argv[0], "pkg-config")) return std::nullopt;
     std::vector<std::string> args(argv + 1, argv + argc);
     std::string out, err;
-    int code = Main(args, JobSearch(), out, err);
+#if defined(__linux__)
+    const std::string dir = JobDir;
+#else
+    // The directory above bin, where it is itself (SANDBOX-001 rule 18).
+    auto [self, serr] = files::SelfExecutable();
+    const std::string dir = serr ? std::string(JobDir) : filepath::Dir(filepath::Dir(paths::FromOS(self)).str()).str();
+#endif
+    int code = Main(args, JobSearch(dir), out, err);
     // Errors first, then the output, in the order stdio's unbuffered stderr
     // and buffered stdout wrote them to one pipe or file.
     (void)gos::Stderr.WriteString(err);
