@@ -83,14 +83,44 @@ serves every OS but Linux. Small differences inside a portable file use
 - A path that doesn't exist gives "No such file or directory" and no denial
   where the profile allows reading metadata, as `system.sb`'s does.
 
+## How the sandbox works (experiments of 2026-12-29, macOS 15.8)
+
+`src/sandbox/darwin_plan.cpp` makes a job's Seatbelt profile and reads the
+denials, on every OS, so that Linux tests it too; `src/sandbox/darwin.cpp`
+starts jolt again, which applies the profile to itself and becomes the
+command.
+
+- **Tags**: `(deny default (with message "<tag>"))` ends each denial's log
+  message with the job's tag. macOS merges repeated denials of one process
+  only, never those of two.
+- **The end of a job's denials**: `log stream` keeps their order. After the
+  command, a process of Jolt's is denied a file of its own; when that shows,
+  so has all before it. `log stream` misses what happens in its first
+  seconds, so Jolt waits for a first denial before it starts an audited job.
+- **Paths**: a missing path gives "No such file or directory", an undeclared
+  one that exists a permission error. `file-test-existence` must be allowed
+  for that, so `access(path, F_OK)` tells whether an undeclared path exists,
+  and an audit doesn't notice.
+- **The working directory**: `getcwd(3)` opens the directory for reading, so
+  a job can list its working directory, declared or not.
+- **The network**: a rule on the remote address `localhost` allows every
+  address of the machine, not the loopback's alone. A filter on the local
+  address in a rule for outbound connections lets all of them through.
+- **DNS**: a lookup's denial is of `/private/var/run/mDNSResponder`, without
+  the host name, so it is reported by program.
+- **Nested sandboxes**: a process with a profile can't take another.
+- `mktemp -d` ignores `TMPDIR` and uses `/var/folders`, which is denied.
+
 ## Open questions for the requirements
 
-To be answered before milestone 2 implements them:
+To be answered before milestone 2 is merged:
 
-- What an audit reports for a blocked DNS lookup (SANDBOX-001 rules 8 and
-  14). A lookup goes through a system service, and what its denial names
-  hasn't been tried.
 - What happens to a job of a build that audits on a worker whose account
   isn't an administrator's (SANDBOX-011 rules 6 and 9), and whether such an
   account may start an audit whose jobs all run on workers
   (`jolt build --remote-only --audit`).
+- A program that only checks whether an undeclared path exists isn't
+  reported (SANDBOX-001 rules 6 and 14).
+- A job without `caps.network` reaches the machine's own addresses, not its
+  loopback alone (SANDBOX-001 rules 8 and 14).
+- A job can list its working directory (SANDBOX-001 rule 14).
