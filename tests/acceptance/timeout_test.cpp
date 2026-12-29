@@ -100,9 +100,15 @@ TEST_F(TimeoutTest, SANDBOX003_S05_OutputPrintedBeforeTheTimeoutIsShown) {
 }
 
 TEST_F(TimeoutTest, SANDBOX003_S06_TimeSpentWaitingDoesntCount) {
+#if defined(__APPLE__)
+    // The sandbox starts this program twice, which takes a while there.
+    task(R"("write", "--sleep", "2.5", "${out}/out", "a")", "4 s", "a");
+    task(R"("write", "--sleep", "2.5", "${out}/out", "b")", "4 s", "b");
+#else
     // One CPU: the second job waits about 1.5 s for it, and still has 2 s.
     task(R"("write", "--sleep", "1.5", "${out}/out", "a")", "2 s", "a");
     task(R"("write", "--sleep", "1.5", "${out}/out", "b")", "2 s", "b");
+#endif
     write("t/jolt.build", "task t {\n  requires = [a, b]\n}\n");
     auto start = std::chrono::steady_clock::now();
     auto r = run({"t"}, 1);

@@ -26,7 +26,13 @@ protected:
         // pkg/bin/jtprog, the test program, beside pkg/share/data-1; on PATH
         // through the link links/jtprog.
         MkdirAll(Join(base, "pkg/bin"));
-        if (gopp::os::Link(jolt::testing::HelperProgram(), Join(base, std::string("pkg/bin/jtprog") + jolt::testing::ExeSuffix))) CopyFile(jolt::testing::HelperProgram(), Join(base, std::string("pkg/bin/jtprog") + jolt::testing::ExeSuffix));
+        const std::string program = Join(base, std::string("pkg/bin/jtprog") + jolt::testing::ExeSuffix);
+#if defined(__APPLE__)
+        // macOS' sandbox may know a file by another of its hard links.
+        CopyFile(jolt::testing::HelperProgram(), program);
+#else
+        if (gopp::os::Link(jolt::testing::HelperProgram(), program)) CopyFile(jolt::testing::HelperProgram(), program);
+#endif
         MkdirAll(Join(base, "pkg/share/data-1"));
         WriteFile(Join(base, "pkg/share/data-1/marker.txt"), "found\n");
         MkdirAll(Join(base, "links"));

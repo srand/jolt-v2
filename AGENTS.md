@@ -243,7 +243,10 @@ The macOS port (docs/macos-port.md) builds with CMake (ADR-0026) and
 Homebrew's GCC 16 on GitHub's Apple silicon runners, which also run the
 tests: `.github/workflows/macos.yml`, on every push to master and to a
 branch named `macos-*` (a push cancels the branch's run in progress). It is
-not a gate. Jobs don't run there yet, as the sandbox is missing.
+not a gate. Jobs run there in a Seatbelt sandbox (`src/sandbox/darwin.cpp`;
+what it decides is in `darwin_plan.cpp`, which Linux tests too). Tests that
+are known to fail on macOS go on `scripts/macos_known_failures.txt`, which
+works as Windows' list does.
 
 Jolt and go++ also build with CMake (ADR-0026): `CMakeLists.txt`,
 and `third_party/go++/CMakeLists.txt` with `cmake/`, which Jolt's includes

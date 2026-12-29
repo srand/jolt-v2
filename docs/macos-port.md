@@ -44,10 +44,13 @@ serves every OS but Linux. Small differences inside a portable file use
 
 ## Tests
 
-- A test whose workspace builds for Linux with g++ skips
-  (`JOLT_SKIP_LINUX_WORKSPACE`), and so does one that runs a job, until
-  milestone 2 (`sandbox::Unavailable`). macOS' `/usr/bin/g++` is Apple's
-  clang, so the tests' `OnPath` finds neither `g++` nor `gcc` there.
+- The tests that are known to fail are on
+  `scripts/macos_known_failures.txt`, under their reasons, as Windows' are on
+  theirs. The job fails when another test fails, or when one of them passes.
+- The tests' gcc toolchain is Homebrew's: `macos.yml` puts links to it, and
+  to Apple's `as`, `ld` and `ar`, first on PATH, as macOS' `/usr/bin/g++` is
+  Apple's clang. A test of what only Linux has skips
+  (`JOLT_SKIP_LINUX_WORKSPACE`).
 - macOS' malloc overwrites what is freed: the tests there found uses of
   freed memory that pass on Linux.
 - A test server's handler that sleeps must not outlive its test: it enters
@@ -125,6 +128,13 @@ command.
   the host name, so it is reported by program.
 - **Nested sandboxes**: a process with a profile can't take another.
 - `mktemp -d` ignores `TMPDIR` and uses `/var/folders`, which is denied.
+- **What Apple's and Homebrew's programs need**: Apple's `as` is a zsh script
+  that runs the `clang` beside it, and finds it with `/usr/bin/dirname` and
+  `/bin/realpath`: they are programs of the toolchain. Homebrew's `python3`
+  only starts `Python.app/Contents/MacOS/Python` of its framework. GCC names
+  the SDK by a link (`MacOSX15.sdk`), which a job must be able to read.
+- **Hard links**: the sandbox knows a file by the name it was last found by,
+  which may be another of its hard links than the one a job opens.
 
 ## Open questions for the requirements
 
@@ -139,3 +149,7 @@ To be answered before milestone 2 is merged:
 - A job without `caps.network` reaches the machine's own addresses, not its
   loopback alone (SANDBOX-001 rules 8 and 14).
 - A job can list its working directory (SANDBOX-001 rule 14).
+- Programs that use Apple's frameworks read `~/.CFUserTextEncoding`, which is
+  below the user's home, and so a violation in an audit (SANDBOX-001 rule 6).
+- Homebrew's CMake has its data in `share/cmake`, which `../share/cmake-*`
+  doesn't match (CMAKE-001 rule 14, CMAKE-003).

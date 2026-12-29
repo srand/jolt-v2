@@ -1330,7 +1330,12 @@ TEST_F(CxxRulesTest, CXX002_S15_ADependentTasksCompilesDontSeeTheLibrarysCxxCand
     auto r = run({"app"}, true);
     EXPECT_NE(r.exit_code, 0) << printed;
     std::string e = errors(r) + printed;
+#if defined(__APPLE__)
+    // Denied, not hidden (SANDBOX-001 rule 14).
+    EXPECT_NE(e.find("../lib/src/detail.h: Operation not permitted"), std::string::npos) << e;
+#else
     EXPECT_NE(e.find("../lib/src/detail.h: No such file or directory"), std::string::npos) << e;
+#endif
 }
 
 TEST_F(CxxRulesTest, CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLibsInALinkGroupOnLinux) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Runs Jolt's test program on Windows, each suite in a process of its own.
+macos.yml runs it on macOS, with --known and --os.
 
     python scripts/windows_tests.py jolt.tests.exe --report build/test-report
 
@@ -122,11 +123,13 @@ def main():
     parser.add_argument("--report", type=pathlib.Path, help="the directory of each suite's XML report and log")
     parser.add_argument("--timeout", type=int, default=1500, help="seconds a suite may take")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="suites run at a time")
+    parser.add_argument("--known", type=pathlib.Path, default=KNOWN, help="the list of tests that are known to fail")
+    parser.add_argument("--os", default="Windows", help="the name of the OS in the summary")
     args = parser.parse_args()
     program = args.program.resolve()
     report = (args.report or pathlib.Path(tempfile.mkdtemp())).resolve()
     report.mkdir(parents=True, exist_ok=True)
-    known = parse_known(KNOWN.read_text()) if KNOWN.exists() else set()
+    known = parse_known(args.known.read_text()) if args.known.exists() else set()
 
     listed = subprocess.run([str(program), "--gtest_list_tests", "--gtest_filter=" + args.filter],
                             capture_output=True, text=True, errors="replace", timeout=300)
@@ -153,10 +156,10 @@ def main():
     for name in new:
         print("FAILED: " + name)
     for name in fixed:
-        print(f"PASSED, but listed as failing: remove {name} from scripts/{KNOWN.name}")
+        print(f"PASSED, but listed as failing: remove {name} from scripts/{args.known.name}")
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as out:
-            out.write(f"Windows: {summary}\n")
+            out.write(f"{args.os}: {summary}\n")
     return 1 if new or fixed else 0
 
 
