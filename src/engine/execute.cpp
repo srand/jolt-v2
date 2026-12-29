@@ -1914,6 +1914,19 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
         if (auto* err = std::get_if<std::string>(&e)) return *err;
         entries = std::get<std::vector<std::string>>(std::move(e));
     }
+#if defined(_WIN32)
+    // python and meson, which pip installs into python's Scripts, have
+    // python's library where Windows' python keeps it: in Lib beside
+    // python.exe, with its extension modules in DLLs.
+    const bool python = name == "python3" && def->evaluated_dirs, pip = builtin::RunsThroughInterpreter(name, def->file);
+    if (python || pip) {
+        entries.clear();
+        const std::string beside = parentPath(canonical(h.exe));
+        for (const char* d : {"Lib", "DLLs"}) {
+            if (const std::string dir = slash(python ? beside : parentPath(beside), d); util::IsDirectory(dir)) h.dirs.push_back(dir);
+        }
+    }
+#endif
     for (const auto& entry : entries) {
         std::string dir = entry;
         // Relative to the directory of the file the program resolves to;
@@ -1945,11 +1958,29 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
     if (builtin::RunsThroughInterpreter(name, def->file)) {
         auto [data, rerr] = os::ReadFile(canonical(h.exe));
         std::string_view text = rerr ? std::string_view() : gopp::asStringView(data);
+#if defined(_WIN32)
+        // pip's launcher, an executable that ends with the #! line and a zip
+        // of the script.
+        if (const auto zip = text.find("\nPK\x03\x04"); zip != std::string_view::npos) {
+            const auto line = text.substr(0, zip).rfind("#!");
+            text = line == std::string_view::npos ? std::string_view() : text.substr(line);
+        }
+#endif
         std::string line(text.substr(0, text.find('\n')));
+#if defined(_WIN32)
+        // The interpreter's own path, quoted if it has spaces, in Jolt's form.
+        while (!line.empty() && (line.back() == '\r' || line.back() == '"')) line.pop_back();
+        if (line.starts_with("#!\"")) line.erase(2, 1);
+        line = filepath::FromOS(line).str();
+#endif
         std::vector<std::string> words;
         if (line.starts_with("#!")) {
             std::istringstream in(line.substr(2));
+#if defined(_WIN32)
+            words.push_back(line.substr(2));
+#else
             for (std::string w; in >> w;) words.push_back(w);
+#endif
         }
         if (!words.empty()) {
             std::vector<std::string> exes = {words[0]};
@@ -10032,7 +10063,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (in.producer != d.producer || !in.text.starts_with(d.text)) continue;
                 const std::string hex = ident::Hex(req.producers.at(d.producer));
                 const std::string* st = req.staged.Find(StagedKey(d.producer, d.text));
-                std::string root = st ? slash(slash(stage, "deps"), *st) : slash(slash(slash(stage, "deps"), hex), d.text);
+                std::string root = st ? slash(slash(stage, "deps"), *st) : slash(slash(slash(stage, "deps"), artifactDir(req.producers.at(d.producer))), d.text);
                 std::string to = slash(root, in.text.substr(d.text.size()));
                 bool file = false;
                 if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
@@ -10135,7 +10166,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (!staged.insert(hex).second) continue;
         if (const auto* kept = afterFailure(id)) {
             // Copies of what it gets, an empty directory if nothing.
-            const std::string at = slash(slash(stage, "deps"), hex);
+            const std::string at = slash(slash(stage, "deps"), artifactDir(pfp));
             os::MkdirAll(at, 0777);
             if (*kept && util::IsDirectory(**kept)) {
                 if (auto e = autotools::CopyTree(**kept, at)) {
@@ -10161,7 +10192,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // files: the job only reads deps, and a copy of a large artifact for
         // each of many jobs takes them longer than running does. On
         // Windows, copies (depPlace).
-        if (auto e = cache_.Extract(hex, slash(slash(stage, "deps"), hex), depPlace)) {
+        if (auto e = cache_.Extract(hex, slash(slash(stage, "deps"), artifactDir(pfp)), depPlace)) {
             res.error = *e;
             return res;
         }
@@ -11994,6 +12025,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // directory itself, DSL-008.)
     for (const auto& o : job.outputs) {
         std::string p = slash(slash(stage, "out"), o.ends_with("/") ? o.substr(0, o.size() - 1) : o);
+#if defined(_WIN32)
+        if (ninjaJob && o.starts_with("build/")) p = slash(ninjaOnWindows(), o.substr(std::strlen("build/")));  // where it is meanwhile
+#endif
         os::MkdirAll(parentPath(p), 0777);
         // protoc writes into a directory that exists: rule.protobuf.rust's
         // rust/, where its plugins write a file per protobuf package
@@ -12156,6 +12190,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Reading what it can't of the workspace, the local cache or the
     // user's home is a violation (SANDBOX-001 rules 6 and 7).
     spec.watched = {root_, cache_.Dir()};
+    spec.listed = {normal(root), stage};
     if (auto [home, herr] = os::UserHomeDir(); !herr && !home.empty()) spec.watched.push_back(home.str());
     // jolt compdb: the compile's entry, its files named where they are
     // placed below .jolt/compdb, instead of running it (IDE-002). A gcc or

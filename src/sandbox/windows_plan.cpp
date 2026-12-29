@@ -43,7 +43,7 @@ std::string above(const std::string& p) {
     return end <= 2 ? std::string() : p.substr(0, end);
 }
 
-int rank(Access a) { return a == Access::write ? 2 : a == Access::read ? 1 : 0; }
+int rank(Access a) { return a == Access::write ? 3 : a == Access::read ? 2 : a == Access::list ? 1 : 0; }
 
 std::string valueOf(const std::vector<std::pair<std::string, std::string>>& env, std::string_view name) {
     for (const auto& [k, v] : env) {
@@ -128,7 +128,8 @@ std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec) {
         for (std::string d = above(path); !d.empty(); d = above(d)) {
             if (std::none_of(spec.watched.begin(), spec.watched.end(), [&](const std::string& w) { return !w.empty() && within(d, w); })) break;
             if (auto it = at.find(key(d)); it != at.end() && it->second >= granted) break;  // and so are those above it
-            add(d, Access::enter);
+            const bool listed = std::any_of(spec.listed.begin(), spec.listed.end(), [&](const std::string& l) { return !l.empty() && within(d, l); });
+            add(d, listed ? Access::list : Access::enter);
         }
     }
     return out;

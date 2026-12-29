@@ -160,6 +160,7 @@ protected:
 #endif
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         makeWorkspace("winrules-");
+        MkdirAll(Join(ws, "rules"));
         workspace("\"gcc\"");
     }
     void TearDown() override {
@@ -273,6 +274,7 @@ TEST_F(WindowsRules, GO001_AGoProgramIsBuiltAndTested) {
     workspace("[\"gcc\", \"go\"]");
     write("hello/jolt.build", "task hello {\n  use rule.go.executable\n}\n\ntask hello.test {\n  use rule.go.test\n}\n");
     write("hello/go.mod", "module example.com/hello\n\ngo 1.21\n");
+    write("hello/go.sum", "");
     write("hello/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/hello/words\"\n)\n\nfunc main() { fmt.Println(words.Hello()) }\n");
     write("hello/words/words.go", "package words\n\nfunc Hello() string { return \"hello\" }\n");
     write("hello/words/words_test.go", "package words\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tif Hello() != \"hello\" {\n\t\tt.Fatal(Hello())\n\t}\n}\n");
@@ -361,7 +363,7 @@ TEST_F(WindowsRules, NODE002_AnNpmScriptRuns) {
 // Inline Python of a rule (DSL-013).
 TEST_F(WindowsRules, DSL013_InlinePythonRuns) {
     JOLT_NEEDS("python3");
-    write("rules/gen.rules", "rule gen {\n  job {\n    outputs = [\"out.txt\"]\n    run     = python \"\"\"\nopen(outputs[0], \"w\").write(\"hello\\n\")\n\"\"\"\n"
+    write("rules/gen.rules", "rule gen {\n  job {\n    outputs = [\"out.txt\"]\n    run     = python { open(outputs[0], \"w\").write(\"hello\\n\") }\n"
                              "  }\n  export gen { files = outputs(\".txt\") }\n}\n");
     write("t/jolt.build", "task t {\n  use rule.gen\n}\n");
     auto r = run({"t"});

@@ -7,6 +7,7 @@
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 #include "util/errors.hpp"
+#include "util/files.hpp"
 #include "util/text.hpp"
 
 #include <gopp/os.hpp>
@@ -119,8 +120,13 @@ std::variant<PythonToolchain, std::string> DiscoverPython(const std::string& exe
     t.exe = real;
     auto q = cachedQueryPython(t.exe, env, cache_dir, probe, discovered);
     if (auto* e = std::get_if<std::string>(&q)) return *e;
-    const PythonInfo& info = std::get<PythonInfo>(q);
+    PythonInfo info = std::get<PythonInfo>(q);
     t.version = info.version;
+#if defined(_WIN32)
+    // Its extension modules, which Windows' python keeps beside its
+    // library, and the DLLs beside the interpreter.
+    if (const std::string dlls = filepath::Join(filepath::Dir(t.exe), "DLLs").str(); util::IsDirectory(dlls)) info.platstdlib = dlls;
+#endif
     if (InNixStore(t.exe)) {
         auto closure = StoreClosureOf(t.exe, "the python toolchain", cache_dir, nix_store_path);
         if (auto* e = std::get_if<std::string>(&closure)) return *e;
@@ -132,7 +138,12 @@ std::variant<PythonToolchain, std::string> DiscoverPython(const std::string& exe
     }
     // The libpython it loads, if it loads one.
     for (const auto& lib : SharedLibraries(t.exe)) {
+#if defined(_WIN32)
+        t.dirs.push_back(lib);
+        if (filepath::Base(lib).str().starts_with("python")) {
+#else
         if (filepath::Base(lib).str().starts_with("libpython")) {
+#endif
             auto [lreal, lerr] = CanonicalPath(lib);
             t.libpython = lerr ? lib : lreal;
         }

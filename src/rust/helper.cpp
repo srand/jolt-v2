@@ -234,7 +234,11 @@ private:
         args.insert(args.begin() + (args.empty() ? 0 : 1), global.begin(), global.end());
         args.insert(args.begin(), o_.cargo);
         ident::OutputOptions opts;
+#if defined(_WIN32)
+        opts.dir = o_.tmp;  // a job can't enter a drive's root
+#else
         opts.dir = "/";
+#endif
         opts.env = env();
         opts.stdout_file = stdout_file;
         opts.pass_stdout = show;

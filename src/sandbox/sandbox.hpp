@@ -127,6 +127,12 @@ struct Spec {
     // 6 and 7): the workspace root, the local cache's directory and the
     // user's home directory. Elsewhere only executing it is one.
     std::vector<std::string> watched = {};
+    // Windows only: below these directories, the workspace root and the
+    // job's staging directory, a job may list a directory that holds
+    // something it may read. Windows can't show it one that holds only
+    // that, as Linux does, and programs that find their files by listing
+    // directories (go, cargo, python) fail on one they can't list.
+    std::vector<std::string> listed = {};
     // Fixed paths (Mount's at) that stand for directories of the machine
     // when the job reads below them: a path below one that the job can't
     // read is a violation if the same path below its directory exists,

@@ -52,6 +52,22 @@ def parse_known(text):
     return {line for line in lines if line}
 
 
+def shard_of(suites, shard):
+    """The suites of shard "<k>/<n>", k from 1: every nth of them, so that
+    the shards together run each suite once."""
+    k, n = (int(x) for x in shard.split("/"))
+    if not 1 <= k <= n:
+        raise ValueError(f"no shard {shard}")
+    return {s: suites[s] for s in list(suites)[k - 1::n]}
+
+
+def usable_path(path):
+    """PATH without the directory of Git's Unix programs (sh, perl, ...):
+    they need the Cygwin runtime's shared objects, which an AppContainer
+    can't create, so that none of them starts in a job's sandbox."""
+    return ";".join(d for d in path.split(";") if not d.replace("\\", "/").rstrip("/").lower().endswith("/git/usr/bin"))
+
+
 def is_known(test, known):
     return test in known or test.split(".")[0] + ".*" in known
 
@@ -145,7 +161,9 @@ def main():
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="suites run at a time")
     parser.add_argument("--known", type=pathlib.Path, default=KNOWN, help="the list of tests that are known to fail")
     parser.add_argument("--os", default="Windows", help="the name of the OS in the summary")
+    parser.add_argument("--shard", default="1/1", help="<k>/<n>: every nth suite, from the kth")
     args = parser.parse_args()
+    os.environ["PATH"] = usable_path(os.environ["PATH"])
     program = args.program.resolve()
     report = (args.report or pathlib.Path(tempfile.mkdtemp())).resolve()
     report.mkdir(parents=True, exist_ok=True)
@@ -157,6 +175,7 @@ def main():
     if listed.returncode != 0 or not suites:
         sys.exit(f"{program} lists no tests (exit code {listed.returncode}):\n{listed.stdout}{listed.stderr}")
 
+    suites = shard_of(suites, args.shard)
     passed, skipped, failed = [], [], {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         runs = [pool.submit(run_suite, program, s, t, report, args.timeout) for s, t in suites.items()]

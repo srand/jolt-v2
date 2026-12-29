@@ -31,6 +31,7 @@ std::optional<long> ProfileProcess(std::string_view name);
 enum class Access {
     read,   // read and execute: its inputs, dependency artifacts, toolchain, host programs
     write,  // read, write, create and delete below it: its output, temp and home directories
+    list,   // enter, and see the names of what it holds: those above what it reads, below Spec::listed
     enter,  // only see that it is there and make it the current directory: its working directory, those above what it reads
 };
 
@@ -45,8 +46,9 @@ struct Grant {
 // working directory unless a grant covers it already, and enter for the
 // directories above these within the watched directories (Spec::watched:
 // the workspace, the cache, the user's home), which on Linux a job sees
-// too, holding only what it may read. A path is granted
-// once, write over read over enter. A mount the job would see elsewhere
+// too, holding only what it may read; list instead of enter for those
+// below Spec::listed. A path is granted
+// once, write over read over list over enter. A mount the job would see elsewhere
 // than at its path (Mount::at) can't be shown on Windows, where a job sees
 // every path at its real one (SANDBOX-001 rule 18): an error naming it.
 std::variant<std::vector<Grant>, std::string> Grants(const Spec& spec);

@@ -167,16 +167,18 @@ windows::ACCESS_MASK maskOf(win::Access a) {
     case win::Access::write:
         return windows::FILE_GENERIC_READ_ | windows::FILE_GENERIC_WRITE_ | windows::FILE_GENERIC_EXECUTE_ | windows::DELETE_ |
                windows::FILE_DELETE_CHILD_;
+    case win::Access::list:
+        return windows::FILE_TRAVERSE_ | windows::SYNCHRONIZE_ | windows::FILE_READ_ATTRIBUTES_ | windows::FILE_LIST_DIRECTORY_;
     case win::Access::enter: return windows::FILE_TRAVERSE_ | windows::SYNCHRONIZE_ | windows::FILE_READ_ATTRIBUTES_;
     }
     return 0;
 }
 
-// changeAcl for enter, whose entry nothing below the directory inherits:
-// through a handle, as a kernel object's, which changes this directory
-// alone. SetNamedSecurityInfo goes through the whole tree below, which
+// changeAcl for enter and list, whose entry nothing below the directory
+// inherits, and for a device (what says which rights): through a handle, as
+// a kernel object's, which changes this directory or device alone. SetNamedSecurityInfo goes through the whole tree below, which
 // takes a second and a half for 20,000 files.
-gopp::error changeEnter(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode) {
+gopp::error changeAlone(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode, windows::ACCESS_MASK rights) {
     AclLock lock;
     auto [h, oerr] = windows::CreateFile(path, windows::READ_CONTROL_ | windows::WRITE_DAC_,
                                          windows::FILE_SHARE_READ_ | windows::FILE_SHARE_WRITE_ | windows::FILE_SHARE_DELETE_, nullptr,
@@ -197,7 +199,7 @@ gopp::error changeEnter(const std::string& path, const ptr<windows::SID>& sid, w
     (void)revision;
     if (cerr) return cerr;
     windows::EXPLICIT_ACCESS_ ea;
-    ea.AccessPermissions = mode == windows::REVOKE_ACCESS_ ? 0 : maskOf(win::Access::enter);
+    ea.AccessPermissions = mode == windows::REVOKE_ACCESS_ ? 0 : rights;
     ea.AccessMode = mode;
     ea.Inheritance = windows::NO_INHERITANCE_;
     ea.Trustee.TrusteeForm = windows::TRUSTEE_IS_SID_;
@@ -212,9 +214,9 @@ gopp::error changeEnter(const std::string& path, const ptr<windows::SID>& sid, w
 }
 
 // Adds (mode GRANT_ACCESS_) or removes (REVOKE_ACCESS_) the entry of sid on
-// path; a directory's entry, but enter's, is inherited by all it holds.
+// path; a directory's entry, but enter's and list's, is inherited by all it holds.
 gopp::error changeAcl(const std::string& path, const ptr<windows::SID>& sid, windows::ACCESS_MODE mode, win::Access access, bool dir) {
-    if (access == win::Access::enter) return changeEnter(path, sid, mode);
+    if (access == win::Access::enter || access == win::Access::list) return changeAlone(path, sid, mode, maskOf(access));
     AclLock lock;
     auto [sd, err] = windows::GetNamedSecurityInfo(path, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
     if (err) return err;
@@ -239,9 +241,18 @@ public:
     explicit Granted(ptr<windows::SID> sid) : sid_(std::move(sid)) {}
     ~Granted() {
         for (const auto& [path, access, dir] : done_) (void)changeAcl(path, sid_, windows::REVOKE_ACCESS_, access, dir);
+        if (nul_) (void)changeAlone(nulDevice, sid_, windows::REVOKE_ACCESS_, 0);
     }
     Granted(const Granted&) = delete;
     Granted& operator=(const Granted&) = delete;
+
+    // Grants the NUL device (SANDBOX-002 rule 1), which Windows Server 2025
+    // lets no AppContainer open: most programs that start others open it for
+    // them (go, cargo, cmake, node). Its DACL is the administrators' to
+    // change: without their rights, a job runs without it.
+    void GrantNul() {
+        nul_ = !changeAlone(nulDevice, sid_, windows::GRANT_ACCESS_, windows::FILE_GENERIC_READ_ | windows::FILE_GENERIC_WRITE_);
+    }
 
     // Grants g; a path that doesn't exist is left out, as Linux mounts
     // only what exists, and a read of a path that every AppContainer may
@@ -257,7 +268,7 @@ public:
         if (auto err = changeAcl(g.path, sid_, windows::GRANT_ACCESS_, g.access, dir)) {
             // A directory above, whose DACL the user may not change: the
             // job may read what it was granted below it all the same.
-            if (g.access == win::Access::enter) return std::nullopt;
+            if (g.access == win::Access::enter || g.access == win::Access::list) return std::nullopt;
             return std::format("{}: can't grant the job access: {}", g.path, errText(err));
         }
         done_.push_back({g.path, g.access, dir});
@@ -270,8 +281,10 @@ private:
         win::Access access;
         bool dir;
     };
+    static constexpr const char* nulDevice = "\\\\.\\NUL";
     ptr<windows::SID> sid_;
     std::vector<Done> done_;
+    bool nul_ = false;
 };
 
 // The AppContainer profile of one command, deleted when it is destroyed.
@@ -401,6 +414,7 @@ Result Run(const Spec& spec) {
     }
     if (!spec.tmp.empty()) (void)os::MkdirAll(win::ContainerTemp(spec.tmp, profile.name), 0777);
     Granted granted(profile.sid);
+    granted.GrantNul();
     for (const auto& g : std::get<0>(grants)) {
         if (auto e = granted.Grant(g)) {
             res.error = *e;

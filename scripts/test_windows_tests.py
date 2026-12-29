@@ -39,6 +39,15 @@ class WindowsTests(unittest.TestCase):
         text = "Running main() from x.cc\nA.\n  One\n  Two\nP/B.\n  Three/0  # GetParam() = 1\n"
         self.assertEqual(wt.parse_list(text), {"A": ["One", "Two"], "P/B": ["Three/0"]})
 
+    def test_the_shards_run_each_suite_once(self):
+        suites = {s: [s] for s in "ABCDE"}
+        shards = [wt.shard_of(suites, f"{k}/2") for k in (1, 2)]
+        self.assertEqual([list(s) for s in shards], [["A", "C", "E"], ["B", "D"]])
+        self.assertRaises(ValueError, wt.shard_of, suites, "3/2")
+
+    def test_path_leaves_out_gits_unix_programs(self):
+        self.assertEqual(wt.usable_path("C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\cmd;C:\\x"), "C:\\Program Files\\Git\\cmd;C:\\x")
+
     def test_report(self):
         (self.dir / "r.xml").write_text(XML)
         self.assertEqual(wt.parse_report(self.dir / "r.xml"), (["A.Good"], ["A.Skips"], {"A.Bad": "1 != 2"}))

@@ -14,7 +14,13 @@ namespace jolt::util {
 // has none, and "" for no error.
 inline std::string ErrnoText(const gopp::error& err) {
     if (!err) return {};
-    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(e->Code);
+    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) {
+#if defined(_WIN32)
+        return std::string(e->Error().view());  // Windows' own code and text
+#else
+        return std::generic_category().message(e->Code);
+#endif
+    }
     return std::string(err.Error().view());
 }
 

@@ -166,6 +166,20 @@ TEST(DSL015, WindowsCmdIsStartedByAPathWithBackslashes) {
     EXPECT_EQ(win::NameOfItself("C:/mingw64/bin/g++.exe"), "C:/mingw64/bin/g++.exe");
 }
 
+// Below the workspace, a job may list the directories that hold what it
+// reads, not only enter them (SANDBOX-001 rule 15).
+TEST(SANDBOX001, WindowsADirectoryOfTheWorkspaceThatHoldsAnInputCanBeListed) {
+    Spec s;
+    s.mounts = {{"C:/u/ws/app/src/a.go", false}};
+    s.watched = {"C:/u"};
+    s.listed = {"C:/u/ws"};
+    EXPECT_EQ(grantsOf(s), (std::vector<win::Grant>{{"C:/u/ws/app/src/a.go", win::Access::read},
+                                                    {"C:/u/ws/app/src", win::Access::list},
+                                                    {"C:/u/ws/app", win::Access::list},
+                                                    {"C:/u/ws", win::Access::list},
+                                                    {"C:/u", win::Access::enter}}));
+}
+
 // The program of a Ninja edge's command, one line on Windows (NINJA-001 rule 7).
 TEST(NINJA001, WindowsACommandLinesFirstWordIsItsProgram) {
     EXPECT_EQ(win::ProgramOf("gcc -c a.c -o \"a b.o\""), "gcc");

@@ -1,6 +1,8 @@
 #include "ident/run.hpp"
 
+#include "files/paths.hpp"
 #include "ident/macho.hpp"
+#include "util/errors.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
@@ -170,7 +172,11 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     auto err = cmd->Run();
     if (stdoutFile) (void)stdoutFile->Close();
     (void)stdinFile->Close();
-    if (!cmd->ProcessState) return std::nullopt;  // not started
+    if (!cmd->ProcessState) {  // not started
+        // Where what it prints would have gone.
+        if (opts.pass_stderr) (void)os::Stderr.WriteString("can't start " + argv[0] + ": " + util::ErrnoText(err) + "\n");
+        return std::nullopt;
+    }
 #if defined(_WIN32)
     const int status = static_cast<int>(cmd->ProcessState->Sys().ExitCode);  // a wait status is its exit code
 #else
@@ -321,6 +327,25 @@ std::vector<std::string> SharedLibraries(const std::string& exe, const std::stri
         }
     }
     return out;
+#elif defined(_WIN32)
+    // The DLLs beside it that it and they import, where Windows looks
+    // first; the others are Windows' own, or found on PATH.
+    (void)loader_of;
+    std::vector<std::string> found;
+    const std::string dir = paths::Dir(exe).str();
+    std::vector<std::string> next = {exe};
+    while (!next.empty()) {
+        const std::string file = std::move(next.back());
+        next.pop_back();
+        for (const auto& name : ImportedDlls(file)) {
+            const std::string dll = paths::Join(dir, name).str();
+            auto [fi, err] = os::Stat(dll);
+            if (err || !fi->Mode().IsRegular() || std::find(found.begin(), found.end(), dll) != found.end()) continue;
+            found.push_back(dll);
+            next.push_back(dll);
+        }
+    }
+    return found;
 #else
     auto interp = interpreterOf(loader_of.empty() ? exe : loader_of);
     if (!interp) return {};  // static, or not ELF: it needs none
