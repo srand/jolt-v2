@@ -43,6 +43,32 @@ serves every OS but Linux. Small differences inside a portable file use
   own copy, cloned with `clonefile(2)` on APFS. `.jolt/out` is cloned too
   (ENGINE-004 rule 15).
 
+## Fixed paths (SANDBOX-001 rule 18)
+
+What a rule shows a job at a fixed path below `/jolt` is below the job's
+private directory, `/private/tmp/jolt-job-<id>`, on macOS
+(`src/sandbox/private_view.cpp`, which Linux tests too). The sandbox makes the
+directory when a command starts and removes it when it ends, so the rest of
+Jolt names the paths as on Linux:
+
+- In the command and its environment, `/jolt/src` becomes the private path,
+  if the job is shown something there.
+- What the job may only read is cloned into the directory, and what it may
+  write is moved there and back. A compile reads the source directory, and an
+  edge of rule.ninja its workspace's directories, through a symbolic link, as
+  a clone for each compile would take longer than the compile.
+- The ids have the same length. So the id of zeros, which stands for all of
+  them in what is stored, replaces a job's in place, in programs too. It
+  replaces it in the names of files and in links as well.
+- A Mach-O file that is changed gets the page hashes of its ad hoc signature
+  made again, without which macOS ends the program, and a UUID made from its
+  contents, as the linker's depends on the id.
+- Jolt reads what a job wrote through `sandbox::FixedPaths`, which gives
+  `/jolt` for the directory with zeros, and writes what a job reads with
+  `sandbox::SharedPaths`.
+- Each directory holds a lock while its job runs. Jolt removes those that a
+  process left behind when it ended early.
+
 ## Tests
 
 - The tests that are known to fail are on

@@ -24,6 +24,13 @@ inline constexpr const char* LlvmCovPlaceholder = "toolchain.llvm_cov";
 // job's program writes them below its own output directory instead
 // (GCOV_PREFIX), where the task and object tell them apart.
 inline constexpr const char* DataDir = "/jolt/coverage";
+// The number of its elements in the path a program's objects have: on macOS
+// /private/tmp/jolt-job-<zeros>/coverage (SANDBOX-001 rule 18).
+#if defined(__APPLE__)
+inline constexpr const char* DataDirElements = "4";
+#else
+inline constexpr const char* DataDirElements = "2";
+#endif
 
 // A task's name as one part of a path: characters other than letters,
 // digits, '.', '-' and '_' percent-encoded.

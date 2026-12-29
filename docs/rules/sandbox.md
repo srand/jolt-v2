@@ -247,6 +247,18 @@ same paths on every machine, whatever the local cache's path (the local
 cache is the cache on the machine that runs the job, where these
 directories really are) and your user name.
 
+macOS can't show a program a file elsewhere than where it is, so a job sees
+its own directories at their real paths there. Some rules need a fixed path
+all the same: CMake, for example, writes the names of the source and build
+directories into the files it generates, which later jobs read. On Linux those
+are `/jolt/src` and `/jolt/build`. On a Mac each job gets a private directory,
+such as `/private/tmp/jolt-job-3f9a1c07be52`, with `src` and `build` in it.
+When the job ends, Jolt replaces that name in everything the job wrote with
+`jolt-job-000000000000`, so that the result is the same whichever job made it.
+You may meet the name with the zeros in an installed file, for example when a
+program has its source directory compiled in. Jolt can't replace a name inside
+a compressed file, such as a zip archive that the project's build makes.
+
 The home and temp directories are empty when the command starts and
 removed when the job ends, so nothing passes from one job to the next
 through them. After the command ends, every process it started is killed:

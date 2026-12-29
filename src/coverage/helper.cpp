@@ -79,7 +79,7 @@ public:
         // with /jolt/coverage replaced, clang's one file per process.
         ident::OutputOptions opts;
         if (o_.mode == "gcc") {
-            opts.env = {{"GCOV_PREFIX", o_.raw}, {"GCOV_PREFIX_STRIP", "2"}};
+            opts.env = {{"GCOV_PREFIX", o_.raw}, {"GCOV_PREFIX_STRIP", DataDirElements}};
         } else if (o_.mode == "clang") {
             opts.env = {{"LLVM_PROFILE_FILE", filepath::Join(o_.raw, "%p-%m.profraw").str()}};
         } else {

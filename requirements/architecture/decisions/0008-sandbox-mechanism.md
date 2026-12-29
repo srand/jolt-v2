@@ -152,6 +152,13 @@ fails with an error naming the missing facility and how to enable it.
   descendants found through the process table are killed too. A process that
   has left the group with `setsid` can escape this.
 - The time limit sends SIGTERM to the process group, then SIGKILL 10 s later.
+- Fixed paths (amended 2026-12-29, SANDBOX-001 rule 18): macOS has no mounts
+  of one process's own, so what a rule shows a job below `/jolt` is placed in
+  a private directory, `/private/tmp/jolt-job-<id>`, and Jolt replaces the id
+  by one of zeros, of the same length, in what the job writes, and back in
+  what it is shown. Not chosen: the whole project as one job, which runs all
+  of it again for a change of one file; and one directory for all jobs of a
+  project, where jobs see each other's files and two builds take turns.
 
 ### Windows (partial)
 

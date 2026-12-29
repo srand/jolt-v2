@@ -12129,8 +12129,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A listing's instrumented clang program writes its data where nothing
     // keeps them (COVERAGE-001).
     if (job.kind == "googletest.list" && covField) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
         spec.env.emplace_back("LLVM_PROFILE_FILE", std::string(coverage::DataDir) + "/list-%p.profraw");
+#if defined(__APPLE__)
+        // gcc's names the directory as its objects were stored, not this job's.
+        spec.env.emplace_back("GCOV_PREFIX", coverage::DataDir);
+        spec.env.emplace_back("GCOV_PREFIX_STRIP", coverage::DataDirElements);
+#endif
 #else
         const std::string dir = slash(slash(stage, "tmp"), "coverage-data");
         spec.env.emplace_back("LLVM_PROFILE_FILE", dir + "/list-%p.profraw");
