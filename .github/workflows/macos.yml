@@ -149,7 +149,7 @@ jobs:
 
       # A client and a worker here with a scheduler, a shared cache and a
       # worker on Linux, in a virtual machine: the client that build.yml last
-      # built on master.
+      # built on this branch, or else on master.
       - name: Build with a Linux cluster
         if: ${{ !cancelled() }}
         timeout-minutes: 30
@@ -157,6 +157,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           brew list --versions qemu || brew install -q qemu > /dev/null
-          run="$(gh run list -R "$GITHUB_REPOSITORY" -w build.yml -b master -s success -L 1 --json databaseId --jq '.[0].databaseId')"
-          gh run download "$run" -R "$GITHUB_REPOSITORY" -n jolt-linux-amd64 -D "$RUNNER_TEMP/linux"
+          for branch in "$GITHUB_REF_NAME" master; do
+            built="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=jolt-linux-amd64&per_page=100" --jq \
+              "[.artifacts[] | select(.workflow_run.head_branch == \"$branch\" and (.expired | not))][0] // empty | \"\(.workflow_run.id) \(.workflow_run.head_sha)\"")"
+            [ -z "$built" ] || break
+          done
+          echo "the Linux client of $branch, run and commit: $built"
+          gh run download "${built% *}" -R "$GITHUB_REPOSITORY" -n jolt-linux-amd64 -D "$RUNNER_TEMP/linux"
           scripts/macos_cluster.sh build/cmake/jolt "$RUNNER_TEMP/linux/jolt" "$RUNNER_TEMP/cluster"
