@@ -278,6 +278,27 @@ TEST(CMAKE002, S09_AnEdgeNamingAnOutsidePathFailsTheImport) {
     EXPECT_NE(importError(std::string(rules) + "build x: c\n  COMMAND = /usr/bin/gcc-ar x\nbuild all: phony x\n").find("\"/usr/bin/gcc-ar\""), std::string::npos);
 }
 
+// What the import says of a compile edge x.o with these arguments: "", or
+// the error.
+std::string importArguments(const std::string& arguments) {
+    auto r = import("rule cc\n  command = /usr/bin/gcc " + arguments + " -c a.c -o x.o\nbuild x.o: cc\nbuild all: phony x.o\n");
+    return std::holds_alternative<std::string>(r) ? std::get<std::string>(r) : std::string();
+}
+
+// Rule 7 is about absolute paths: a relative one joined to its flag, as
+// Meson's -Isrc/libfoo.a.p, is none, whatever letters its first directory has.
+TEST(CMAKE002, S09_ARelativePathJoinedToItsFlagIsntAbsolute) {
+    for (const char* arguments : {"-Isrc/libfoo.a.p", "-Isrc/libfoo.a.p -Isrc -I../src/src", "-Llib/x", "-Iinclude/x", "-isysteminc/x", "-FIfoo/x.h", "\"-Ilib/x\""}) {
+        EXPECT_EQ(importArguments(arguments), "") << arguments;
+    }
+}
+
+TEST(CMAKE002, S09_AnAbsolutePathJoinedToItsFlagFailsTheImport) {
+    for (const char* flag : {"-I", "-L", "-B", "-F", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-isysroot", "-MF", "--sysroot=", "-Wl,-rpath,", "\"-I"}) {
+        EXPECT_NE(importArguments(std::string(flag) + "/opt/x").find("the edge \"x.o\" names \"/opt/x\""), std::string::npos) << flag;
+    }
+}
+
 TEST(CMAKE002, AnOutputOutsideTheBuildDirectoryFailsTheImport) {
     EXPECT_EQ(importError("rule c\n  command = true\nbuild /jolt/src/gen.h: c\nbuild all: phony /jolt/src/gen.h\n"),
               "the edge \"/jolt/src/gen.h\" has the output \"/jolt/src/gen.h\", which is outside the build directory");

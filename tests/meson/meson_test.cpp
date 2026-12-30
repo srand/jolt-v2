@@ -343,6 +343,17 @@ TEST(MESON002, S08_AnEdgeNamingAnOutsidePathFailsTheImportJob) {
     EXPECT_NE(std::get<std::string>(r).find("the edge \"x.o\" names \"/opt/vendor/include\""), std::string::npos) << std::get<std::string>(r);
 }
 
+// Meson names a target's private directory relative to the build directory,
+// joined to -I: src/libpix.a.p isn't the path /libpix.a.p after a flag -Isrc.
+TEST(MESON002, S08_ATargetsPrivateDirectoryInASubdirectoryIsNoOutsidePath) {
+    auto g = parse("rule c_COMPILER\n command = /usr/bin/gcc $ARGS -c $in -o $out\n"
+                   "build src/libpix.a.p/x.c.o: c_COMPILER ../src/src/x.c\n ARGS = -Isrc/libpix.a.p -Isrc -I../src/src -O3\n"
+                   "build all: phony src/libpix.a.p/x.c.o\ndefault all\n");
+    auto r = cmake::ninja::Import(g, options(g));
+    ASSERT_FALSE(std::holds_alternative<std::string>(r)) << std::get<std::string>(r);
+    EXPECT_EQ(std::get<std::vector<cmake::ninja::Imported>>(r).size(), 1u);
+}
+
 TEST(MESON002, S09_TheRegenerateEdgeIsntImported) {
     auto g = parse(pixNinja);
     auto r = cmake::ninja::Import(g, options(g));

@@ -7,6 +7,7 @@
 #include <format>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include <gopp/path/filepath.hpp>
 
@@ -433,6 +434,19 @@ bool pathChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || st
 // dependency's directory "zlib+pic=true" (ENGINE-004), while "=" before "/"
 // still ends one, as in "-ffile-prefix-map=/a=/b".
 bool continuesPath(const std::string& t, std::size_t k) { return pathChar(t[k]) || (t[k] == '=' && (k + 1 == t.size() || t[k + 1] != '/')); }
+
+// Whether an absolute path may follow these letters after a "-" with nothing
+// between, as in -I/abs or -isystem/abs. After others the letters begin a
+// relative path joined to its flag: Meson's -Isrc/libfoo.a.p names no
+// /libfoo.a.p (MESON-002).
+bool takesJoinedPath(std::string_view letters) {
+    static constexpr std::string_view flags[] = {
+        "isystem", "iquote", "idirafter", "include", "imacros", "isysroot", "iprefix", "iwithprefix", "iwithprefixbefore", "iframework",
+        "MF", "MT", "MQ",                                      // gcc and clang
+        "FI", "Fo", "Fd", "Fe", "Fp", "Fa", "Fi", "Tc", "Tp",  // clang-cl and cl, which take - for /
+    };
+    return letters.size() == 1 || std::find(std::begin(flags), std::end(flags), letters) != std::end(flags);
+}
 
 // The scheme of a URL whose "//" starts at t[i], as "https" in
 // "https://tukaani.org/xz/", or "" if none does.
@@ -909,7 +923,8 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     // After a flag such as -I or -L.
                     std::size_t j = i;
                     while (j > 0 && std::isalpha(static_cast<unsigned char>(t[j - 1]))) --j;
-                    start = (j > 0 && t[j - 1] == '-' && j < i && (j == 1 || !pathChar(t[j - 2]))) || i == afterOption;
+                    start = (j > 0 && t[j - 1] == '-' && (j == 1 || !pathChar(t[j - 2])) && takesJoinedPath(std::string_view(t).substr(j, i - j))) ||
+                            i == afterOption;
                 }
                 if (!start) continue;
                 std::size_t end = i;
