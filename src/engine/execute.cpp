@@ -10281,10 +10281,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // files: the job only reads deps, and a copy of a large artifact for
         // each of many jobs takes them longer than running does. On
         // Windows, copies (depPlace).
-        if (auto e = cache_.Extract(hex, slash(slash(stage, "deps"), artifactDir(pfp)), depPlace)) {
+        const std::string at = slash(slash(stage, "deps"), artifactDir(pfp));
+        if (auto e = cache_.Extract(hex, at, depPlace)) {
             res.error = *e;
             return res;
         }
+        if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::artifact, normal(at), hex, {}});
     }
     // Where an artifact's files are staged by name, the directory they are
     // all below (CXX-001): <config>/<task>/<artifact>. It is shown whole
