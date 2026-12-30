@@ -259,8 +259,17 @@ TEST_F(OutputTest, ENGINE006_S46_WithoutATerminalASilentJobGetsRunningLines) {
     const std::string job = "quiet@linux-amd64-gcc job x";
     auto lines = runningLines(printed);
     ASSERT_GE(lines.size(), 2u) << printed;
-    EXPECT_TRUE(lines[0].starts_with("running " + job + " (1.")) << lines[0];
-    EXPECT_TRUE(lines[1].starts_with("running " + job + " (2.")) << lines[1];
+    if (OnMacOS) {  // Whose timers run late: a second apart, whenever the first comes.
+        auto at = [&](std::size_t k) {
+            const std::string start = "running " + job + " (";
+            return lines[k].starts_with(start) ? std::strtod(lines[k].c_str() + start.size(), nullptr) : 0;
+        };
+        EXPECT_GE(at(0), 1) << lines[0];
+        EXPECT_GE(at(1), at(0) + 0.8) << lines[1];
+    } else {
+        EXPECT_TRUE(lines[0].starts_with("running " + job + " (1.")) << lines[0];
+        EXPECT_TRUE(lines[1].starts_with("running " + job + " (2.")) << lines[1];
+    }
     const auto done = printed.find("succeeded " + job + " (");
     ASSERT_NE(done, std::string::npos) << printed;
     // No running line after the job's line, and its output directly after it.

@@ -198,7 +198,7 @@ protected:
 
     // A file last modified an hour ago, so that the index trusts its time.
     void write(const std::string& rel, const std::string& text) {
-        WorkspaceTest::write(rel, text);
+        WorkspaceTest::write(rel, PollHeaders(text));
         SetModTime(Join(ws, rel), gopp::time::Now().UnixNano() - 3600LL * 1000000000LL);
     }
 
@@ -212,7 +212,10 @@ protected:
         o.evaluate = with.evaluate;
         o.verbosity = with.verbosity;
         o.print = [this](const std::string& s) { printed += s; };
-        return RunSession(o);
+        auto r = RunSession(o);
+        printed = PollHeaders(printed);
+        for (auto& e : r.errors) e = PollHeaders(e);
+        return r;
     }
     InspectResult inspect(const std::string& request) {
         SessionOptions o;
@@ -253,7 +256,7 @@ protected:
         std::vector<std::string> out;
         const std::string dir = Join(ws, ".jolt", "log");
         for (const auto& rel : WalkTree(dir)) {
-            if (rel.find("/cxx.check/") != std::string::npos && rel.ends_with(".log")) out.push_back(ReadFile(Join(dir, rel)));
+            if (rel.find("/cxx.check/") != std::string::npos && rel.ends_with(".log")) out.push_back(PollHeaders(ReadFile(Join(dir, rel))));
         }
         return out;
     }

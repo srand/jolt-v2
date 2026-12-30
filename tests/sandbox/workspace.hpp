@@ -55,6 +55,20 @@ inline std::string OfThisMachine(std::string text) {
     return text;
 }
 
+// text with <sys/epoll.h>, the header that the tests of checks look for, and
+// <sys/event.h>, the one they don't find, in each other's place on macOS,
+// which has the second. Twice gives text again: what a test writes, and what
+// it then reads of Jolt's output.
+inline std::string PollHeaders(std::string text) {
+    if (!OnMacOS) return text;
+    const std::string a = "sys/epoll.h", b = "sys/event.h";
+    for (std::size_t at = 0; (at = text.find("sys/e", at)) != std::string::npos; at += a.size()) {
+        if (text.compare(at, a.size(), a) == 0) text.replace(at, a.size(), b);
+        else if (text.compare(at, b.size(), b) == 0) text.replace(at, b.size(), a);
+    }
+    return text;
+}
+
 class WorkspaceTest : public ::testing::Test {
 protected:
     // base is the test's directory, with ws, the workspace, and cache below

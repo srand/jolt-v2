@@ -44,9 +44,9 @@ protected:
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         makeWorkspace("lsp-checks-");
-        WriteFile(Join(ws, "jolt.workspace"), "workspace {\n  default_config = linux-amd64-gcc\n}\n\n"
-                                              "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
-        WriteFile(Join(ws, "net/jolt.build"), netBuild);
+        WriteFile(Join(ws, "jolt.workspace"), OfThisMachine("workspace {\n  default_config = linux-amd64-gcc\n}\n\n"
+                                              "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n"));
+        WriteFile(Join(ws, "net/jolt.build"), PollHeaders(netBuild));
         WriteFile(Join(ws, "net/net.c"), "int net(void) { return 0; }\n");
         WriteFile(Join(ws, "net/epoll.c"), "int net_poll(void) { return 1; }\n");
         WriteFile(Join(ws, "net/poll.c"), "int net_poll(void) { return 2; }\n");
@@ -77,11 +77,11 @@ protected:
         Value::object doc{{"uri", gopp::string(uri())}, {"languageId", "jolt"}, {"version", 1}};
         Value::object params;
         if (std::string(method) == "textDocument/didOpen") {
-            doc["text"] = gopp::string(text);
+            doc["text"] = gopp::string(PollHeaders(text));
             params["textDocument"] = Value(doc);
         } else if (std::string(method) == "textDocument/didChange") {
             params["textDocument"] = Value(doc);
-            params["contentChanges"] = Value(Value::array{Value(Value::object{{"text", gopp::string(text)}})});
+            params["contentChanges"] = Value(Value::array{Value(Value::object{{"text", gopp::string(PollHeaders(text))}})});
         } else {
             params["textDocument"] = Value(doc);
         }
@@ -91,7 +91,7 @@ protected:
     static std::vector<std::string> messages(const Value& published, int severity) {
         std::vector<std::string> out;
         for (const auto& d : published["params"]["diagnostics"].AsArray()) {
-            if (static_cast<int>(d["severity"].AsNumber()) == severity) out.push_back(std::string(d["message"].AsString()));
+            if (static_cast<int>(d["severity"].AsNumber()) == severity) out.push_back(PollHeaders(std::string(d["message"].AsString())));
         }
         return out;
     }

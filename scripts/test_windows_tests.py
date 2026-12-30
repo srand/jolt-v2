@@ -52,6 +52,11 @@ class WindowsTests(unittest.TestCase):
         (self.dir / "r.xml").write_text(XML)
         self.assertEqual(wt.parse_report(self.dir / "r.xml"), (["A.Good"], ["A.Skips"], {"A.Bad": "1 != 2"}))
 
+    def test_skip_reasons(self):
+        text = XML.replace('<skipped message="no"/>', '<skipped message="/ws/a_test.cpp:52&#x0A;no gcc on PATH&#x0A;"/>')
+        (self.dir / "r.xml").write_text(text)
+        self.assertEqual(wt.skip_reasons(self.dir / "r.xml"), {"no gcc on PATH": 1})
+
     def test_verdict(self):
         known = wt.parse_known("# why\nA.Bad\nA.Good  # passes now\nB.*\n")
         self.assertEqual(wt.verdict(["A.Good", "B.One"], {"A.Bad": "", "A.New": "", "B.Two": ""}, known),

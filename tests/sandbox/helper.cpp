@@ -1671,8 +1671,10 @@ bool NixStoreReadOnly() {
 std::optional<std::string> OnPath(const std::string& name) {
 #if defined(__APPLE__)
     // macOS' /usr/bin/g++ and gcc are Apple's clang, which isn't a gcc
-    // toolchain (docs/macos-port.md).
-    if (name == "g++" || name == "gcc") return std::nullopt;
+    // toolchain (docs/macos-port.md): jolt finds no gcc on such a PATH.
+    const bool gcc = name == "g++" || name == "gcc";
+#else
+    const bool gcc = false;
 #endif
 #if defined(_WIN32)
     // With the extensions of PATHEXT: g++.exe, npm.cmd.
@@ -1686,7 +1688,7 @@ std::optional<std::string> OnPath(const std::string& name) {
             // As std::filesystem::path's /: not cleaned.
             std::string dir = p.substr(a, c - a);
             std::string cand = dir + (dir.ends_with('/') ? "" : "/") + name;
-            if (IsRegular(cand)) return cand;
+            if (IsRegular(cand)) return gcc && dir == "/usr/bin" ? std::nullopt : std::optional(cand);
         }
         a = c + 1;
     }

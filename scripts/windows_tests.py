@@ -17,6 +17,7 @@ a denial out of its log (SANDBOX-011, docs/macos-port.md). A test that fails
 with that message runs once more, on its own, and that run counts.
 """
 import argparse
+import collections
 import concurrent.futures
 import os
 import pathlib
@@ -86,6 +87,19 @@ def parse_report(path):
         elif case.get("status") == "run":
             passed.append(name)
     return passed, skipped, failed
+
+
+def skip_reasons(path):
+    """How many tests of a googletest XML report were skipped with each
+    message, its first line."""
+    reasons = collections.Counter()
+    for case in ET.parse(path).getroot().iter("testcase"):
+        skip = case.find("skipped")
+        if skip is not None:
+            lines = [l for l in (skip.get("message") or skip.text or "").strip().splitlines() if l.strip()]
+            # googletest puts the file and the line of the skip first.
+            reasons[lines[1] if len(lines) > 1 and re.search(r":\d+$", lines[0]) else lines[0] if lines else "no reason"] += 1
+    return reasons
 
 
 def verdict(passed, failed, known):
@@ -195,6 +209,15 @@ def main():
     new, fixed = verdict(passed, failed, known)
     summary = (f"{len(suites)} suites: {len(passed)} tests passed, {len(skipped)} skipped, "
                f"{len(failed) - len(new)} known failures, {len(new)} failed")
+    reasons = collections.Counter()
+    for path in report.glob("*.xml"):
+        try:
+            reasons += skip_reasons(path)
+        except ET.ParseError:
+            pass
+    print("\nSkipped:")
+    for reason, count in reasons.most_common(40):
+        print(f"{count:6} {reason[:160]}")
     print("\n" + summary)
     for name in new:
         print("FAILED: " + name)
