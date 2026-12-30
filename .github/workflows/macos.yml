@@ -132,9 +132,6 @@ jobs:
           mkdir -p "$gcc"
           for p in g++ gcc; do ln -sf "$(command -v $p-16)" "$gcc/$p"; done
           for p in ar nm ranlib; do ln -sf "$(command -v gcc-$p-16)" "$gcc/gcc-$p"; done
-          # GCC runs Apple's assembler, linker and archiver, not /usr/bin's
-          # stand-ins, which look for the developer directory first.
-          for p in as ld ar; do ln -sf "$(xcrun -f $p)" "$gcc/$p"; done
           # googletest where the tests' toolchain finds it: with GCC's own.
           prefix="$(brew --prefix gcc)"
           cp -R "$RUNNER_TEMP/deps/include/gtest" "$(echo "$prefix"/include/c++/*)/"

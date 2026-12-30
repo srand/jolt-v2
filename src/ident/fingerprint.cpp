@@ -564,6 +564,16 @@ std::variant<std::optional<AppleDrivers>, std::string> behindStandIns(const std:
     return std::optional<AppleDrivers>();
 }
 
+#if defined(__APPLE__)
+// The selected Xcode's tool of that name.
+std::optional<std::string> appleTool(const std::string& name) {
+    const std::string standIn = "/usr/bin/" + name;
+    auto tool = BehindStandIn(standIn);
+    if (tool.index() == 1 || std::get<0>(tool) == standIn) return std::nullopt;
+    return std::get<0>(tool);
+}
+#endif
+
 // The toolchain of drivers found through a stand-in: its SDK, whose
 // version they read from a file (IDENT-001 rule 9).
 std::variant<ToolchainSpec, std::string> withSdk(std::variant<ToolchainSpec, std::string> found, const std::string& sdk) {
@@ -698,10 +708,17 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // <prog> where the driver runs a program it doesn't find there from.
     std::vector<const char*> progs = {"as", "ld"};
     if (kind == "gcc") progs = {"cc1", "cc1plus", "lto1", "collect2", "as", "ld", "lto-wrapper", LtoPlugin};
+    [[maybe_unused]] std::string appleDir;  // of those Xcode has for it
     auto lookUp = [&](const std::string& prog) {
         std::optional<std::string> found = findIn(spec.program_dirs, prog);
         if (!found && !spec.target.empty()) found = byName(spec.target + "-" + prog);
         if (!found) found = byName(prog);
+#if defined(__APPLE__)
+        // Homebrew's GCC has none of these: Xcode's (IDENT-001 rule 9).
+        if (!found && !nixToolchain && (prog == "as" || prog == "ld" || prog == "ar")) {
+            if (found = appleTool(prog); found) appleDir = filepath::Dir(*found).str();
+        }
+#endif
         return found;
     };
     for (const char* prog : progs) {
@@ -875,6 +892,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             }
         }
 #if defined(__APPLE__)
+        if (!appleDir.empty()) path += ":" + appleDir;
         path += ":/bin:/usr/bin";  // for the script that is Apple's as
 #endif
         std::erase_if(linkEnv, [](const auto& kv) { return kv.first == "PATH"; });
@@ -1235,6 +1253,10 @@ std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::s
     };
     auto key = dir.empty() ? std::nullopt : ToolchainSpecKey(kind, cxx_driver, env, cc_driver);
     if (!key) return discover();
+#if defined(__APPLE__)
+    // Its as, ld and ar may be the selected Xcode's.
+    *key += "xcode\n" + appleTool("ar").value_or("-") + "\n";
+#endif
     return CachedToolchainSpec(dir, *key, discover, [&](const ToolchainSpec& s) { return ToolchainStamps(s, cxx_driver, cc_driver, env); }, probe);
 }
 

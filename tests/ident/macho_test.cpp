@@ -10,6 +10,7 @@
 
 #include <gopp/os.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -189,5 +190,20 @@ TEST(MachO, DSL015_S11_TheToolBehindAStandInIsUsed) {
     EXPECT_FALSE(t.cc.starts_with("/usr/bin/")) << t.cc;
     EXPECT_FALSE(t.sdkroot.empty());
     EXPECT_TRUE(jolt::ident::FindSystemLibrary(t, "z").value_or("").ends_with("/usr/lib/libz.tbd"));
+}
+
+TEST(MachO, IDENT001_S17_HomebrewsGccUsesXcodesAssemblerLinkerAndArchiver) {
+    auto gxx = jolt::testing::OnPath("g++");
+    if (!gxx) GTEST_SKIP() << "no g++ but Apple's on PATH";
+    // By Homebrew's own path, beside which there is none of them.
+    auto gcc = jolt::ident::DiscoverGnuToolchain("gcc", jolt::testing::Canonical(*gxx));
+    ASSERT_EQ(gcc.index(), 0u) << std::get<1>(gcc);
+    const auto& t = std::get<0>(gcc);
+    for (const char* name : {"as", "ld", "ar"}) {
+        const std::string tool = std::get<0>(jolt::ident::BehindStandIn(std::string("/usr/bin/") + name));
+        EXPECT_NE(std::find(t.programs.begin(), t.programs.end(), tool), t.programs.end()) << tool;
+    }
+    EXPECT_EQ(t.ar, std::get<0>(jolt::ident::BehindStandIn("/usr/bin/ar")));
+    EXPECT_EQ(t.sdkroot, "");
 }
 #endif

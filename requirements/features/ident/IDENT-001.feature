@@ -124,3 +124,11 @@ Feature: Compute a job's fingerprint identically on every machine
     Then it covers libc.a, and libm.a and the files it names, of its static link
     And libc++.so, libc++.so.1 and libc++abi.so of its libc++ link
     And the files of /usr/lib/llvm-21/include/c++/v1
+
+  @IDENT-001-S17
+  Scenario: Homebrew's GCC uses the assembler, linker and archiver of Xcode
+    Given a macOS machine whose g++-16 is Homebrew's, with no as, ld or ar in its program directories or beside it
+    And "xcrun -f ar" prints "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar"
+    When the user builds a C/C++ library with that toolchain
+    Then the build succeeds
+    And the toolchain's identity covers the content hash of that ar
