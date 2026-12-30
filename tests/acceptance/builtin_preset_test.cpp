@@ -51,6 +51,8 @@ config release {
 
 class BuiltinPresetTest : public WorkspaceTest {
 protected:
+    BuiltinPresetTest() { keepConfigs(); }
+
     void SetUp() override {
         makeWorkspace("builtin-preset-");
         write("jolt.workspace", workspace);

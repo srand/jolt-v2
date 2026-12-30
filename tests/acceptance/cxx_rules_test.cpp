@@ -748,6 +748,7 @@ task pkg {
 }
 
 TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
+    keepConfigs();
     sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
     // app links only libutil.so, and gets libnet.so and libzip.so through
     // util's runtime.
@@ -1422,6 +1423,7 @@ config macos-arm64-clang {
 // ("lib.lib z.lib", no group) is checked with an msvc toolchain from a task
 // (tests/acceptance/msvc_test.cpp).
 TEST_F(CxxRulesTest, CXX004_S08_GccAndClangLinkADependencysArchivesAndLibsInALinkGroupExceptOnMacos) {
+    keepConfigs();
     write("jolt.workspace", groupConfigs);
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n}\n");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n  cxx.libs    = [\"z\"]\n}\n");
@@ -1440,6 +1442,7 @@ TEST_F(CxxRulesTest, CXX004_S08_GccAndClangLinkADependencysArchivesAndLibsInALin
 }
 
 TEST_F(CxxRulesTest, CXX004_S09_TheLinkGroupIsPassedWhicheverLinkerTheDriverRuns) {
+    keepConfigs();
     write("jolt.workspace", groupConfigs);
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n  cxx.headers = glob(\"include/**/*.h\")\n"
                             "  export headers { incpaths = [\"include\"] }\n}\n");

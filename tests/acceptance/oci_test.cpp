@@ -191,6 +191,8 @@ struct Received {
 
 class OciTest : public WorkspaceTest {
 protected:
+    OciTest() { keepConfigs(); }
+
     std::string dockerConfig;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;

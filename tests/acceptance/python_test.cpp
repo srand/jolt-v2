@@ -199,6 +199,7 @@ TEST_F(PythonTest, DSL025_S07_AnUnclosedPythonBlockIsAnEvaluationError) {
 }
 
 TEST_F(PythonTest, DSL025_ValuesArePythonValues) {
+    keepConfigs();
     // string, bool, int, size, duration, path, list and map (rule 4), and
     // the job's inputs, outputs, out, cpus, config and task (rule 3).
     write("rules/gen.rules", R"(rule gen.version {

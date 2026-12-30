@@ -231,6 +231,7 @@ TEST_F(PresetTest, DSL020_AComponentAndAClassTaskBlockApplyPresets) {
 }
 
 TEST_F(PresetTest, DSL020_APresetInATasksSwitchAppliesWhereTheCaseDoes) {
+    keepConfigs();
     write("jolt.build", std::string(rootBuild) + "\ntask s {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  switch config.os {\n    case \"linux\" {\n"
                                                  "      use preset.jolt.cxx\n    }\n  }\n}\n");
     auto r = evaluate({"s"});

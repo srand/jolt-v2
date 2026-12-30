@@ -67,7 +67,21 @@ protected:
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), rel == "jolt.workspace" ? OfThisMachine(text) : text); }
+    void write(const std::string& rel, const std::string& text) {
+        if (rel == "jolt.workspace") {
+            workspace_ = text;
+            WriteFile(Join(ws, rel), keep_ ? text : OfThisMachine(text));
+            return;
+        }
+        WriteFile(Join(ws, rel), text);
+    }
+
+    // For a test of what Jolt does for Linux: its configurations stay as
+    // they are written, on macOS too, the one already written included.
+    void keepConfigs() {
+        keep_ = true;
+        if (!workspace_.empty()) write("jolt.workspace", std::string(workspace_));
+    }
 
     // Builds the requests; only evaluates them without jobs.
     engine::SessionResult run(std::vector<std::string> requests, bool jobs = true) {
@@ -96,6 +110,10 @@ protected:
         }
         return nullptr;
     }
+
+private:
+    bool keep_ = false;      // keepConfigs
+    std::string workspace_;  // jolt.workspace as the test wrote it
 };
 
 }  // namespace jolt::testing

@@ -212,6 +212,7 @@ TEST_F(BuildOptionsTest, CXX013_S02_AnLtoLibraryLinksIntoAnExecutableWithoutLto)
 }
 
 TEST_F(BuildOptionsTest, CXX013_S03_ClangUsesThinLtoAndLld) {
+    keepConfigs();
     if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "clang++ or clang isn't on PATH";
     auto r = evaluate({"app@linux-amd64-clang"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);

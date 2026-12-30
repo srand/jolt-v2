@@ -50,6 +50,8 @@ config linux-amd64 {
 
 class ConfigInheritTest : public WorkspaceTest {
 protected:
+    ConfigInheritTest() { keepConfigs(); }
+
     void SetUp() override {
         makeWorkspace("config-inherit-");
         write("jolt.workspace", workspace);

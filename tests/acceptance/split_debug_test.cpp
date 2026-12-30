@@ -350,6 +350,7 @@ toolchain cross : gcc { task = sdk }
 }  // namespace
 
 TEST_F(SplitDebugTest, CXX015_S11_AToolchainFromATaskWithoutObjcopyCantSplit) {
+    keepConfigs();
     write("jolt.workspace", std::string(workspaceText) + R"(
 config cross-config {
   os        = "linux"

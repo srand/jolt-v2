@@ -749,6 +749,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             if (util::IsRegularFile(p)) addProgram(p);
         }
     }
+    // Apple's ar runs the ranlib beside it, a link to libtool, to write an
+    // archive's index (IDENT-001 rule 9).
+    if (auto [real, err] = filepath::EvalSymlinks(spec.ar); !err) {
+        if (const std::string ranlib = under(filepath::Dir(real).str(), "ranlib"); util::IsRegularFile(ranlib)) addProgram(ranlib);
+    }
 #endif
 #if defined(_WIN32)
     // The DLLs those programs load that aren't Windows' own, such as MinGW's
