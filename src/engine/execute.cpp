@@ -2949,6 +2949,9 @@ RunResult Executor::runImport(const RunRequest& req) {
         for (const auto& v : t->second.items) targets.push_back({ident::ArgPart::Kind::text, v.Plain(), {}});
     }
     inf.run.push_back(std::move(targets));
+    // What its result holds: since 3, an edge that reads a thin archive
+    // reads the archive's members.
+    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, "3", {}}});
     for (const auto& name : job.hosts) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "host", {}}, {ident::ArgPart::Kind::text, name, {}}});
     for (const auto& [path, placeholder] : hostPaths) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});
@@ -3134,8 +3137,9 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     inf.run.push_back(std::move(targetsArg));
     inf.run.push_back(ident::Arg{text("opaque"), text(opaque ? "true" : "false")});
     inf.run.push_back(ident::Arg{text("build directory"), text(dir.text)});
-    // What its result holds (ninja::Encode), as it is read.
-    inf.run.push_back(ident::Arg{text("result"), text("4")});
+    // What its result holds (ninja::Encode), as it is read; since 5, an edge
+    // that reads a thin archive reads the archive's members.
+    inf.run.push_back(ident::Arg{text("result"), text("5")});
     // On a Windows execution platform, its paths and options are read as
     // Windows has them (rule 6).
     const bool windows = req.config && req.config->exec_os == "windows";

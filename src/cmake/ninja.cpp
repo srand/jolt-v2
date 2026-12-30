@@ -448,6 +448,36 @@ bool takesJoinedPath(std::string_view letters) {
     return letters.size() == 1 || std::find(std::begin(flags), std::end(flags), letters) != std::end(flags);
 }
 
+// Whether a command makes a thin archive, which names its members by their
+// paths and doesn't hold them: ar (gcc-ar, x86_64-linux-gnu-ar, llvm-ar-21)
+// with the modifier T, as Meson archives a library it doesn't install (ar
+// csrDT), or with --thin.
+bool makesThinArchive(const std::string& command) {
+    std::istringstream words(command);
+    bool ar = false;         // in the arguments of ar
+    bool operation = false;  // the next one that isn't a --option is its operation
+    for (std::string w; words >> w;) {
+        if (w == "&&" || w == "||" || w == ";" || w == "|") {
+            ar = operation = false;
+            continue;
+        }
+        if (ar) {
+            if (w == "--thin") return true;
+            if (operation && !w.starts_with("--")) {
+                if (w.find('T') != std::string::npos) return true;
+                operation = false;
+            }
+            continue;
+        }
+        while (!w.empty() && std::strchr("'\"", w.back())) w.pop_back();
+        std::string name = w.substr(w.find_last_of("/\\'\"") + 1);
+        if (name.ends_with(".exe")) name.resize(name.size() - 4);
+        if (auto version = name.find_last_not_of("0123456789."); version != std::string::npos && name[version] == '-') name.resize(version);
+        ar = operation = name == "ar" || name.ends_with("-ar");
+    }
+    return false;
+}
+
 // The scheme of a URL whose "//" starts at t[i], as "https" in
 // "https://tukaani.org/xz/", or "" if none does.
 std::string schemeBefore(const std::string& t, std::size_t i) {
@@ -701,6 +731,10 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
 
     std::map<std::size_t, std::size_t> position;  // edge -> index among the imported
     for (std::size_t k = 0; k < order.size(); ++k) position[order[k]] = k;
+    std::set<std::size_t> thin;  // the edges among them that make thin archives
+    for (std::size_t k : order) {
+        if (makesThinArchive(g.edges[k].command)) thin.insert(k);
+    }
     // The dependency whose staged artifact holds a path, and the path in it.
     // The innermost one, by p's directories, as rule.ninja's dependencies
     // are every file and directory their artifacts stage (NINJA-001).
@@ -792,6 +826,13 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     if (!x.inputs.empty() || !o.configured || !o.configured(inBuild(abs))) return std::nullopt;
                 } else if (!x.generator) {
                     im.inputs.push_back(FileRef{FileRef::Kind::edge, inBuild(abs), position.at(it->second)});
+                    // What reads a thin archive reads its members, whose
+                    // content the archive's doesn't tell.
+                    if (thin.contains(it->second)) {
+                        for (const auto& in : x.inputs) {
+                            if (auto err = input(in)) return err;
+                        }
+                    }
                     return std::nullopt;
                 }
             }
@@ -843,8 +884,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                 std::string abs = absolute(w);
                 auto it = producer.find(abs);
                 if (it == producer.end() || !position.contains(it->second) || position.at(it->second) >= position.at(k)) continue;
-                if (!seen.insert(abs).second) continue;
-                im.inputs.push_back(FileRef{FileRef::Kind::edge, inBuild(abs), position.at(it->second)});
+                if (auto err = input(w)) return *err;
             }
         }
         // Its command, with the programs it names by their paths as their

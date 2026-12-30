@@ -481,6 +481,39 @@ TEST_F(MesonNativeTest, MESON002_S12_ASharedLibrarysVersionedLinksAreMadeInTheJo
     EXPECT_TRUE(IsRegular(Join(installed, "libfoo.so")));
 }
 
+// Meson makes a static library that isn't installed a thin archive (ar
+// csrDT), which names its object files and doesn't hold them: the job that
+// links it needs them too, and links again when one of them changes, though
+// the archive's own content stays the same.
+TEST_F(MesonNativeTest, MESON002_S13_AJobThatReadsAThinArchiveReadsItsMembers) {
+    write("third_party/foo/jolt.build", "task foo {\n  use rule.meson {\n    use host.rm\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n}\n");
+    write("third_party/foo/src/meson.build", "project('foo', 'c')\n"
+                                             "common = static_library('common', 'common.c')\n"
+                                             "executable('app', 'app.c', link_with : common, install : true)\n");
+    write("third_party/foo/src/common.c", "int common(void) { return 3; }\n");
+    write("third_party/foo/src/app.c", "int common(void);\nint main(void) { return common(); }\n");
+    auto r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const InstanceInfo* i = instance(r, "foo@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    auto inputsOf = [&](const std::string& output) {
+        std::vector<std::string> texts;
+        for (const auto& j : i->jobs) {
+            if (j.kind != "meson.edge" || j.outputs.front() != output) continue;
+            for (const auto& in : j.inputs) texts.push_back(in.text);
+        }
+        return texts;
+    };
+    const auto inputs = inputsOf("build/app");
+    EXPECT_NE(std::find(inputs.begin(), inputs.end(), "build/libcommon.a"), inputs.end()) << printed;
+    EXPECT_NE(std::find(inputs.begin(), inputs.end(), "build/libcommon.a.p/common.c.o"), inputs.end()) << printed;
+    const std::string before = readFile(out("foo/meson/install/bin/app"));
+    write("third_party/foo/src/common.c", "int common(void) { return 4; }\n");
+    r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(readFile(out("foo/meson/install/bin/app")), before);
+}
+
 // ---- srcdir from a job of the same task (MESON-001 rule 21, DSL-008): one
 // task downloads pix's sources with rule.http.get and builds them with
 // rule.meson.

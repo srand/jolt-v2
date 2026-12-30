@@ -299,6 +299,35 @@ TEST(CMAKE002, S09_AnAbsolutePathJoinedToItsFlagFailsTheImport) {
     }
 }
 
+// The files the edge app reads, where liba.a is archived with these words
+// after "rm -f liba.a && ", and libb.a, made the same way, holds liba.a.
+std::vector<std::string> readByApp(const std::string& archive) {
+    auto v = imported("rule cc\n  command = /usr/bin/gcc -c $in -o $out\n"
+                      "rule ar\n  command = rm -f $out && " + archive + " $out $in\n"
+                      "rule link\n  command = /usr/bin/gcc -o $out $in\n"
+                      "build a.o: cc /jolt/src/a.c\nbuild b.o: cc /jolt/src/b.c\nbuild m.o: cc /jolt/src/m.c\n"
+                      "build liba.a: ar a.o\nbuild libb.a: ar b.o liba.a\n"
+                      "build app: link m.o libb.a\nbuild all: phony app\n");
+    std::vector<std::string> paths;
+    for (const auto& e : v) {
+        if (e.label != "app") continue;
+        for (const auto& in : e.inputs) paths.push_back(in.path);
+    }
+    return paths;
+}
+
+// A thin archive names its members and doesn't hold them: what reads one
+// reads them too, and those of a thin archive among them.
+TEST(CMAKE002, AnEdgeThatReadsAThinArchiveReadsItsMembers) {
+    const std::vector<std::string> members{"m.o", "libb.a", "b.o", "liba.a", "a.o"};
+    for (const char* archive : {"/usr/bin/ar csrDT", "/usr/bin/ar -csrDT", "/usr/bin/ar qcT", "/usr/bin/ar --thin csrD", "/usr/bin/ar csrD --thin"}) {
+        EXPECT_EQ(readByApp(archive), members) << archive;
+    }
+    for (const char* archive : {"/usr/bin/ar csrD", "/usr/bin/ar qc", "/usr/bin/ar crs"}) {
+        EXPECT_EQ(readByApp(archive), (std::vector<std::string>{"m.o", "libb.a"})) << archive;
+    }
+}
+
 TEST(CMAKE002, AnOutputOutsideTheBuildDirectoryFailsTheImport) {
     EXPECT_EQ(importError("rule c\n  command = true\nbuild /jolt/src/gen.h: c\nbuild all: phony /jolt/src/gen.h\n"),
               "the edge \"/jolt/src/gen.h\" has the output \"/jolt/src/gen.h\", which is outside the build directory");
