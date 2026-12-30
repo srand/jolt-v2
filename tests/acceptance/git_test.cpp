@@ -9,6 +9,7 @@
 #include "ident/run.hpp"
 #include "sandbox/handler_gate.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sec/testcert.hpp"
 
 #include <gopp/crypto/sha256.hpp>
@@ -233,7 +234,7 @@ protected:
 
     void write(const std::string& rel, const std::string& text) {
         std::string p = gopp::filepath::IsAbs(rel) ? rel : Join(ws, rel);
-        WriteFile(p, text);
+        WriteFile(p, rel.ends_with("jolt.workspace") ? jolt::testing::OfThisMachine(text) : text);
     }
     // A work repository with files.
     void repo(const std::string& name, const std::vector<std::pair<std::string, std::string>>& files) {

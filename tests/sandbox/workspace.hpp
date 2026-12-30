@@ -10,6 +10,7 @@
 #include <gopp/os.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <format>
 #include <regex>
 #include <string>
@@ -34,6 +35,10 @@ inline constexpr bool OnMacOS = true;
 #else
 inline constexpr bool OnMacOS = false;
 #endif
+
+// What opening a file that a job can't see fails with: it looks as if it
+// didn't exist; on macOS it isn't permitted (SANDBOX-001 rule 14).
+inline constexpr int HiddenErrno = OnMacOS ? EPERM : ENOENT;
 
 // A workspace's configurations for Linux as ones for the machine that runs
 // the tests, on macOS, whose toolchain builds nothing for Linux. Their names
@@ -88,8 +93,8 @@ protected:
     }
 
     void write(const std::string& rel, const std::string& text) {
-        if (rel == "jolt.workspace") {
-            workspace_ = text;
+        if (rel.ends_with("jolt.workspace")) {
+            if (rel == "jolt.workspace") workspace_ = text;
             WriteFile(Join(ws, rel), keep_ ? text : OfThisMachine(text));
             return;
         }

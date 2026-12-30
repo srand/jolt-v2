@@ -3,6 +3,7 @@
 #include "cli/complete.hpp"
 #include "cli/main.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -127,7 +128,7 @@ config linux-arm64-gcc {
     }
     void TearDown() override { RemoveAll(base); }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? jolt::testing::OfThisMachine(text) : text); }
 
     struct Result {
         std::vector<std::string> candidates;  // without descriptions

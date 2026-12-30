@@ -371,6 +371,9 @@ TEST_F(ExecuteTest, SANDBOX001_Rule2_AFileAddedToADirectoryAJobSeesWholeFailsThe
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths) {
+#if defined(__APPLE__)
+    GTEST_SKIP() << "they are at their real paths on macOS (SANDBOX-001 rule 18)";
+#endif
     // Inside a Jolt job (jolt.verify), whose own directories are at /jolt,
     // a job sees its directories at their real paths.
     if (ws.starts_with("/jolt/")) GTEST_SKIP() << "the workspace " << ws << " is below /jolt, inside another Jolt's job";
@@ -548,6 +551,7 @@ namespace {
 class LiveOutput {
 public:
     explicit LiveOutput(const std::string& ws, const std::string& base) : ws_(ws) {
+        jolt::testing::MkdirAll(Join(ws, "live"));  // the job's working directory
         jolt::testing::HelperOnPath();
         auto opened = jolt::cache::LocalCache::Open(Join(base, "live-cache"));
         cache_ = std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened));

@@ -102,7 +102,7 @@ protected:
         JOLT_SKIP_LINUX_WORKSPACE();
         HelperOnPath();  // host jolttest
         makeWorkspace("layout-");
-        WriteFile(Join(ws, "jolt.workspace"), workspaceText);
+        WriteFile(Join(ws, "jolt.workspace"), jolt::testing::OfThisMachine(workspaceText));
         rules("html {\n    files = \".\" / outputs(\"html/\", strip = 1)\n  }");
         WriteFile(Join(ws, "jolt.build"),
                   "task site {\n  use rule.mk.site\n}\ntask gen {\n  use rule.mk.gen\n}\ntask app {\n  use rule.mk.app\n}\n"

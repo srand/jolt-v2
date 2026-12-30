@@ -2,6 +2,7 @@
 // build session on real workspaces.
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -98,7 +99,7 @@ config linux-amd64-gcc {
     void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? jolt::testing::OfThisMachine(text) : text);
     }
     SessionResult run(std::vector<std::string> requests) {
         SessionOptions o;

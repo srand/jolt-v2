@@ -197,6 +197,7 @@ TEST_F(EmulationTest, SANDBOX010_S05_WithCapsEmulationAnEmulatorRegisteredWithou
 // interpreter at its path, which isn't one of its inputs; one without it
 // doesn't have it.
 TEST_F(EmulationTest, SANDBOX010_S05_WithCapsEmulationTheInterpreterIsInTheSandboxAndNoInput) {
+    if (OnMacOS) GTEST_SKIP() << "binfmt_misc is Linux's";
     audit = true;
     const std::string emu = fakeBinfmt("");
     write("t/jolt.build", "task t {\n  use rule.run.check { file = \"" + emu + "\" }\n}\n");
@@ -223,6 +224,7 @@ TEST_F(EmulationTest, SANDBOX010_S05_WithCapsEmulationTheInterpreterIsInTheSandb
 // The test's registration, without F, of programs that start with
 // JOLTFAKE: the job runs one without caps.emulation.
 TEST_F(EmulationTest, SANDBOX010_S06_WithoutCapsEmulationTheEmulatorIsNamedInTheError) {
+    if (OnMacOS) GTEST_SKIP() << "binfmt_misc is Linux's";
     audit = true;
     const std::string emu = fakeBinfmt("PO");
     write("bin/test-arm", "JOLTFAKE\n", 0755);

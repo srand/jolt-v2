@@ -100,7 +100,7 @@ protected:
     std::string secret() const { return Join(ws, "gen/secret.txt"); }
     // What the command saw of secret.txt: that it doesn't exist.
     static bool sawNoSecret(const std::string& text) {
-        return text.find(std::string("error: ")) != std::string::npos && text.find(std::strerror(ENOENT)) != std::string::npos;
+        return text.find(std::string("error: ")) != std::string::npos && text.find(std::strerror(HiddenErrno)) != std::string::npos;
     }
     static bool reported(const std::string& text) { return text.find("the sandbox forbids") != std::string::npos; }
 };
@@ -211,7 +211,8 @@ TEST_F(AuditTest, SANDBOX011_S06_WithoutAnAuditAJobIsConfinedAllTheSame) {
     const std::string e = errors(r);
     EXPECT_NE(e.find("read " + secret()), std::string::npos) << e;
     EXPECT_NE(e.find("write " + Join(ws, "gen/generated.h")), std::string::npos) << e;
-    EXPECT_NE(e.find("connect to 93.184.216.34:443"), std::string::npos) << e;
+    // macOS doesn't tell the address (SANDBOX-001 rule 14).
+    EXPECT_NE(e.find(OnMacOS ? "connect to port 443" : "connect to 93.184.216.34:443"), std::string::npos) << e;
     EXPECT_NE(e.find("execute " + *git), std::string::npos) << e;
 }
 

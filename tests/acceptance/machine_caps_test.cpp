@@ -179,7 +179,7 @@ TEST_F(MachineCapsTest, SANDBOX005_S01_AJobWithCapsKvmUsesDevKvm) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(read(out("img.test", "kvm.txt")), "opened\n");
     // A job without the capability has no /dev/kvm.
-    EXPECT_EQ(read(out("img.plain", "nokvm.txt")), "error: " + std::string(std::strerror(ENOENT)) + "\n");
+    EXPECT_EQ(read(out("img.plain", "nokvm.txt")), "error: " + std::string(std::strerror(HiddenErrno)) + "\n");
 #endif
 }
 
@@ -214,10 +214,12 @@ TEST_F(MachineCapsTest, SANDBOX006_S01_AJobWithCapsDeviceUsesTheDeviceAndNoOther
     auto r = run({"fw.test"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // It wrote to the device, and can read and write it...
-    EXPECT_NE(board1.Drain().find("firmware"), std::string::npos);
+    // (macOS drops what a pseudo-terminal holds when its last user closes it.)
+    if (OnMacOS) EXPECT_EQ(read(out("fw.test", "flash.txt")), "opened\n");
+    else EXPECT_NE(board1.Drain().find("firmware"), std::string::npos);
     EXPECT_EQ(read(out("fw.test", "dev.txt")), "opened\n");
     // ...and no other device: the other pseudo-terminal isn't there.
-    EXPECT_EQ(read(out("fw.test", "other.txt")), "error: " + std::string(std::strerror(ENOENT)) + "\n");
+    EXPECT_EQ(read(out("fw.test", "other.txt")), "error: " + std::string(std::strerror(HiddenErrno)) + "\n");
 #endif
 }
 
@@ -366,7 +368,7 @@ std::string signRules(const std::string& jobs) {
 TEST_F(MachineCapsTest, SANDBOX007_S01_AJobGetsItsSecretAsAnEnvironmentVariableAndAFile) {
     secret(secretValue);
     write("rules/sign.rules", signRules(job("env.txt", {"getenv", "JOLT_SECRET_SIGNING_KEY", "${out}/env.txt"}) +
-                                        job("file.txt", {"copy", "/tmp/secrets/signing_key", "${out}/file.txt"}) +
+                                        job("file.txt", {"copy", "${tmp}/secrets/signing_key", "${out}/file.txt"}) +
                                         job("other.txt", {"getenv", "JOLT_SECRET_OTHER", "${out}/other.txt"})));
     write("app/jolt.build", "task app.signed {\n  use rule.sign.binary\n}\n");
     env.emplace_back("JOLT_SECRET_OTHER", "not-granted");

@@ -130,6 +130,7 @@ TEST_F(CapsTest, SANDBOX004_S01_TheJobReadsTheFilesNameResolutionNeeds) {
 }
 
 TEST_F(CapsTest, SANDBOX004_S02_OtherJobsOfTheSameBuildStillHaveNoNetwork) {
+    if (OnMacOS) GTEST_SKIP() << "the machine's own addresses are loopback on macOS (SANDBOX-001 rule 14, S35)";
     write("rules/curl.rules", "rule curl {\n  use host.jolttest\n" + jobBlock("fetch", "example.txt") + "  export example { files = outputs(\".txt\") }\n}\n");
     write("web/jolt.build", "task web {\n  use rule.fetch.npm\n  use rule.curl\n}\n");
     SessionOptions o;
@@ -149,6 +150,7 @@ TEST_F(CapsTest, SANDBOX004_S02_OtherJobsOfTheSameBuildStillHaveNoNetwork) {
 }
 
 TEST_F(CapsTest, SANDBOX004_S03_ATaskPassesTheCapabilityToARuleInItsUseBlock) {
+    if (OnMacOS) GTEST_SKIP() << "the machine's own addresses are loopback on macOS (SANDBOX-001 rule 14, S35)";
     audit = true;
     // A workspace rule standing in for rule.oci.build, whose job reaches
     // the network only with the task's use caps.network; the other rule of
@@ -207,7 +209,7 @@ TEST_F(CapsTest, SANDBOX009_S02_WhatTheJobCantSeeStaysHiddenWithoutAViolation) {
     auto r = run({"peek"});
     EXPECT_NE(r.exit_code, 0) << printed;
     std::string all = errors(r) + printed;
-    EXPECT_NE(all.find(std::strerror(ENOENT)), std::string::npos) << all;
+    EXPECT_NE(all.find(std::strerror(HiddenErrno)), std::string::npos) << all;
     EXPECT_EQ(all.find("read " + Join(ws, "secret.txt")), std::string::npos) << all;
     rules("");
     r = run({"peek"});

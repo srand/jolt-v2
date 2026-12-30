@@ -108,7 +108,7 @@ protected:
     }
 
     static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
-        WriteFile(Join(root, rel), text);
+        WriteFile(Join(root, rel), rel.ends_with("jolt.workspace") ? OfThisMachine(text) : text);
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
 

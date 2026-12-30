@@ -4,6 +4,7 @@
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/os.hpp>
 
@@ -70,7 +71,7 @@ protected:
                                                     settings + "}\n" + config("linux-arm64-gcc", "arm64") + blocks);
     }
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? OfThisMachine(text) : text);
     }
     SessionResult session(std::vector<std::string> requests, bool jobs, const std::string& cwd = {}) {
         printed.clear();

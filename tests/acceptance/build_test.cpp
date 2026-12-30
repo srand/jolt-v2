@@ -3,6 +3,7 @@
 #include "cli/main.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -33,7 +34,7 @@ protected:
     void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? jolt::testing::OfThisMachine(text) : text);
     }
     int build(std::vector<std::string> args = {}, std::string cwd = {}) {
         out = gopp::bytes::Buffer();
@@ -417,7 +418,7 @@ protected:
     void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? jolt::testing::OfThisMachine(text) : text);
     }
     int run(std::vector<std::string> args, std::string cwd = {}) {
         out = gopp::bytes::Buffer();
