@@ -357,13 +357,6 @@ bool IsRegular(std::string_view path);
 // Whether this process may execute path (access(2) with X_OK); on Windows,
 // which has no execute permission, whether it is a regular file.
 bool IsExecutable(const std::string& path);
-// Skips a test of the jobs per edge of rule.cmake and rule.meson, or of the
-// rules that test such a build, which Windows doesn't have.
-#if defined(_WIN32)
-#define JOLT_SKIP_WITHOUT_EDGE_JOBS() GTEST_SKIP() << "on Windows rule.cmake and rule.meson build a project in one job (CMAKE-002, MESON-002)"
-#else
-#define JOLT_SKIP_WITHOUT_EDGE_JOBS() (void)0
-#endif
 // Skips a test whose workspace builds for Linux with g++, as the
 // configuration linux-amd64-gcc or the builtin configuration host there: on
 // Windows, which has no g++ (and under wine, which runs no Linux program),

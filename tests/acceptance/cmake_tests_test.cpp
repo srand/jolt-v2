@@ -122,7 +122,7 @@ class CMakeTestsTest : public WorkspaceTest {
 protected:
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        JOLT_SKIP_WITHOUT_EDGE_JOBS();
+        JOLT_SKIP_LINUX_WORKSPACE();
         for (const char* p : {"cmake", "ctest", "ninja"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }

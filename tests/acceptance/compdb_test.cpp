@@ -574,7 +574,7 @@ TEST_F(CompdbTest, IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImpor
 class CompdbNativeTest : public CompdbTest {
 protected:
     void SetUp() override {
-        JOLT_SKIP_WITHOUT_EDGE_JOBS();
+        JOLT_SKIP_LINUX_WORKSPACE();
         CompdbTest::SetUp();
     }
     // Each entry's directory, which is the same for all; the files it

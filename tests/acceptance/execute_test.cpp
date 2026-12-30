@@ -564,6 +564,7 @@ public:
                       },
                       [](const std::string&) {});
         exec.KeepIndexUnchanged();
+        jolt::testing::MkdirAll(jolt::testing::Join(ws_, "live"));  // the job's directory
         job_ = {};
         job_.id = "live#1";
         job_.kind = "job";

@@ -59,7 +59,7 @@ config linux-amd64-gcc {
     }
     std::string versionH() const {
         std::string p = Join(ws, ".jolt/out/linux-amd64-gcc/app/gen/gen/version.h");
-        return IsRegular(p) ? ReadFile(p) : std::string("(no ") + p + ")";
+        return IsRegular(p) ? UnixLines(ReadFile(p)) : std::string("(no ") + p + ")";
     }
     static std::vector<std::string> fingerprints(const SessionResult& r, const std::string& instance = "app@linux-amd64-gcc") {
         for (const auto& i : r.instances) {
@@ -73,7 +73,7 @@ config linux-amd64-gcc {
         for (const auto& rel : WalkTree(Join(ws, ".jolt/log"))) {
             if (IsRegular(Join(ws, ".jolt/log", rel))) s += ReadFile(Join(ws, ".jolt/log", rel));
         }
-        return s;
+        return UnixLines(s);
     }
 };
 

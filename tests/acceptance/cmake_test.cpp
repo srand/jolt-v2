@@ -267,7 +267,7 @@ TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrar
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "hi\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "hi\n");
 }
 
 TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSettings) {
@@ -376,7 +376,7 @@ TEST_F(CMakeTest, CMAKE001_S30_ACxxExecutableCompilesAndLinksAgainstACMakeLibrar
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "hi\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "hi\n");
 }
 
 TEST_F(CMakeTest, CMAKE001_S07_AFileOutsideSrcdirDoesntRebuildTheProject) {
@@ -460,7 +460,7 @@ TEST_F(CMakeTest, CMAKE001_S12_AnInstalledProgramIsUsedAsATool) {
     for (const auto& [path, text] : tree(out("check"))) {
         if (path.ends_with("greeting.txt")) greeting = text;
     }
-    EXPECT_EQ(greeting, "hi\n");
+    EXPECT_EQ(UnixLines(greeting), "hi\n");
 }
 
 TEST_F(CMakeTest, CMAKE001_S13_AMissingCmakeFailsTheJob) {
@@ -924,7 +924,7 @@ TEST_F(CMakePkgConfigTest, CMAKE001_S23_ATasksLibrariesAndTheirLinkOrderComeFrom
     // The list of libraries isn't on the command line itself.
     EXPECT_EQ(link.find(jolt::pkgconfig::LibsFile), std::string::npos) << link;
     // A static link that only links in this order.
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "3\n");
 }
 
 TEST_F(CMakePkgConfigTest, CMAKE001_S24_AModulesRequirementsAreFoundInADependencysInstall) {
@@ -943,7 +943,7 @@ TEST_F(CMakePkgConfigTest, CMAKE001_S24_AModulesRequirementsAreFoundInADependenc
     // Each absl library once: protobuf's list leaves them to abseil's artifact.
     auto first = link.find("libabsl_log.a");
     EXPECT_EQ(link.find("libabsl_log.a", first + 1), std::string::npos) << link;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "30\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "30\n");
 }
 
 TEST_F(CMakePkgConfigTest, CMAKE001_S25_AModuleTheProjectDoesntInstallFailsTheJob) {
@@ -963,7 +963,7 @@ TEST_F(CMakePkgConfigTest, CMAKE001_S23_AnOpaqueCmakeJobResolvesItsModulesToo) {
     app("abseil", "absl.h", "absl_log()");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "3\n");
     write("third_party/abseil/jolt.build", abseilBuild("[\"absl_nonesuch\"]", "    opaque    = true\n"));
     r = run({"abseil"});
     EXPECT_EQ(r.exit_code, 1);

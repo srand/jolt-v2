@@ -268,6 +268,53 @@ TEST_F(WindowsRules, MESON001_AMesonProjectIsBuiltAndLinked) {
     }
 }
 
+// The compiles of a CMake project's edges in compile_commands.json, with
+// paths that exist outside a job (IDE-002).
+TEST_F(WindowsRules, IDE002_ACMakeProjectsCompilesAreInTheDatabase) {
+    JOLT_NEEDS("cmake", "ninja", "gcc");
+    write("shapes/jolt.build", "task shapes {\n  use rule.cmake\n  cmake.libs = [\"shapes\"]\n}\n");
+    write("shapes/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(shapes C)\nadd_library(shapes shapes.c)\n"
+                                   "target_include_directories(shapes PUBLIC inc)\ninstall(TARGETS shapes)\n");
+    write("shapes/shapes.c", shapesC);
+    write("shapes/inc/shapes.h", shapesH);
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"shapes"};
+    o.cache_dir = cache;
+    o.print = [this](const std::string& s) { printed += s; };
+    o.compdb = "";
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = jolt::testing::ReadFile(Join(ws, "compile_commands.json"));
+    EXPECT_NE(db.find("ws/shapes/shapes.c"), std::string::npos) << db;
+    EXPECT_NE(db.find("ws/shapes/inc"), std::string::npos) << db;
+    EXPECT_EQ(db.find("J:"), std::string::npos) << db;
+    EXPECT_EQ(db.find("/jolt/src"), std::string::npos) << db;
+}
+
+// Programs that other tasks build, as the tools of a job: one of
+// rule.cxx.executable and one that a CMake project installs (DSL-008,
+// CMAKE-001 rule 9).
+TEST_F(WindowsRules, DSL008_AProgramOfATaskIsAJobsTool) {
+    JOLT_NEEDS("cmake", "ninja", "gcc");
+    const std::string program = "#include <stdio.h>\nint main(int argc, char** argv) {\n  FILE* f = fopen(argv[1], \"wb\");\n"
+                                "  if (!f) return 1;\n  fputs(NAME, f);\n  return fclose(f);\n}\n";
+    write("hello/jolt.build", "task hello {\n  use rule.cxx.executable\n  cxx.sources = [\"hello.c\"]\n}\n");
+    write("hello/hello.c", "#define NAME \"hello\"\n" + program);
+    write("bye/jolt.build", "task bye {\n  use rule.cmake\n  cmake.programs = [\"bye\"]\n}\n");
+    write("bye/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(bye C)\nadd_executable(bye bye.c)\ninstall(TARGETS bye)\n");
+    write("bye/bye.c", "#define NAME \"bye\"\n" + program);
+    write("rules/greet.rules", "rule greet {\n  tool hello = task hello@exec\n  tool bye = task bye@exec\n"
+                               "  job {\n    outputs = [\"hello.txt\"]\n    run     = [\"${hello}\", \"${out}/hello.txt\"]\n  }\n"
+                               "  job {\n    outputs = [\"bye.txt\"]\n    run     = [\"${bye}\", \"${out}/bye.txt\"]\n  }\n"
+                               "  export text {\n    files = outputs(\".txt\")\n  }\n}\n");
+    write("greet/jolt.build", "task greet {\n  use rule.greet\n}\n");
+    auto r = run({"greet"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::testing::ReadFile(Join(ws, ".jolt/out/w/greet/text/hello.txt")), "hello");
+    EXPECT_EQ(jolt::testing::ReadFile(Join(ws, ".jolt/out/w/greet/text/bye.txt")), "bye");
+}
+
 // The tests of a CMake project, a job each, and in one job; one that fails
 // is named (CMAKE-003).
 TEST_F(WindowsRules, CMAKE003_ACMakeProjectsTestsAreRun) {

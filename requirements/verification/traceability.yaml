@@ -707,6 +707,8 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL008
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.DSL008_AProgramOfATaskIsAJobsTool
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL008
       - kind: unit
@@ -3196,6 +3198,8 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S01_TheDatabaseMergesTheRequestedTasksCompilesWithItsDependencies
       - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.IDE002_ACMakeProjectsCompilesAreInTheDatabase
+      - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbProtoTest.IDE002_S02_ADependencysGeneratedHeadersArePlacedWhereTheEntriesNameThem
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbNativeTest.IDE002_S03_ANativeModeCMakeProjectsCompilesAreEntriesInItsAssembledBuildDirectory
@@ -4307,6 +4311,8 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/cmake_test.cpp#CMakeTest.CMAKE001
       - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.CMAKE001_ACMakeProjectIsBuiltAndLinked
+      - kind: acceptance
         ref: tests/acceptance/cmake_test.cpp#CMakePkgConfigTest.CMAKE001
       - kind: unit
         ref: tests/cmake/primitive_test.cpp#CMAKE001
@@ -4351,6 +4357,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.CMAKE001_ACMakeProjectIsBuiltAndLinked
       - kind: unit
         ref: tests/cmake/native_test.cpp#CMAKE002
       - kind: integration
@@ -4379,6 +4387,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/meson_test.cpp#MesonTest.MESON001
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.MESON001_AMesonProjectIsBuiltAndLinked
       - kind: acceptance
         ref: tests/acceptance/meson_test.cpp#MesonPkgConfigTest.MESON001
       - kind: unit
@@ -4450,6 +4460,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.MESON001_AMesonProjectIsBuiltAndLinked
       - kind: unit
         ref: tests/meson/meson_test.cpp#MESON002
       - kind: integration
@@ -4479,6 +4491,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cmake_tests_test.cpp#CMakeTestsTest.CMAKE003
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.CMAKE003_ACMakeProjectsTestsAreRun
       - kind: unit
         ref: tests/cmake/testrun_test.cpp#CMAKE003
   - id: CMAKE-004
@@ -4511,6 +4525,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/meson_tests_test.cpp#MesonTestsTest.MESON003
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.MESON003_AMesonProjectsTestsAreRun
       - kind: unit
         ref: tests/cmake/testrun_test.cpp#MESON003
   - id: NINJA-001
@@ -4533,6 +4549,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/ninja_test.cpp#NinjaTest.NINJA001
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsRules.NINJA001_ANinjaFilesEdgesAreJobs
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.NINJA001_ACompileOnAWorkerIncludesAHeaderNoEdgeNames
       - kind: unit

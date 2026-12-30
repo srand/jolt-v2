@@ -10718,8 +10718,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 }
                 serr = nullptr;
             } else {
-                if (!f.producer.empty() && depPlace == cache::LocalCache::Place::link) serr = os::Link(src, to);
-                if (f.producer.empty() || serr) serr = util::CopyFileTo(src, to, true);
+                const bool link = !f.producer.empty() && depPlace == cache::LocalCache::Place::link;
+                if (link) serr = os::Link(src, to);
+                if (!link || serr) serr = util::CopyFileTo(src, to, true);
             }
             // The files its job added beside it when it finished, such as
             // the file a shared library's soname names (AUTOTOOLS-001 rule 9).
@@ -12458,8 +12459,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     };
     if (req.compdb) {
         if (!reportTaskToolchain()) return res;
-        if (depfileEdge && srcdir && compdbArgv.size() == 3) {
-            res.compdb = compdbEdgeEntry(req, job, root, stage, compdbArgv[2], *srcdir, configured, compdbStaged, cache_, t.spec, root_,
+        // /bin/sh -c <command>, or on Windows the command itself.
+        if (depfileEdge && srcdir && (compdbArgv.size() == 3 || compdbArgv.size() == 1)) {
+            res.compdb = compdbEdgeEntry(req, job, root, stage, compdbArgv.back(), *srcdir, configured, compdbStaged, cache_, t.spec, root_,
                                          image ? image->fs.rootfs : std::string());
         } else {
             res.compdb = compdbEntry(req, job, root, stage, compdbArgv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_,

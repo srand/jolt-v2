@@ -471,11 +471,18 @@ programs, and on Linux their own directories at fixed paths (above). The
 C/C++ compiles and links write fixed paths into what they produce: the workspace
 root is `/jolt/ws`, the job's output directory `/jolt/out`, a staged
 dependency artifact `/jolt/deps/<config>/<task>/<artifact>`, the temp
-directory `/jolt/tmp` and the home directory `/jolt/home` (`J:\ws` and so
-on, on Windows). Debug information and `__FILE__` therefore name
+directory `/jolt/tmp` and the home directory `/jolt/home`. Debug information and `__FILE__` therefore name
 `/jolt/ws/lib/a.cpp`, whoever built the object, and two machines with
 different checkout paths build byte-identical objects. Paths in job output
 and logs are shown with your real workspace root.
+
+On Windows, the jobs of `rule.cmake` and `rule.meson` do see fixed paths:
+`J:/jolt/src`, `J:/jolt/build`, `J:/jolt/deps` and so on. A drive letter
+usually belongs to a whole logon session, so that two jobs couldn't both
+have a `J:`; but each job has a session of its own there, and with it a
+`J:` that no other program on the machine sees. CMake and Meson write
+absolute paths into the build directory that they configure, and these
+paths are right in every job that builds a part of it, on every machine.
 
 ## What the machine needs
 

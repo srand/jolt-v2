@@ -197,7 +197,7 @@ TEST_F(MesonTest, MESON001_S03_AProgramTheProjectInstallsIsUsedAsATool) {
     for (const auto& [path, text] : tree(out("gen"))) {
         if (path.ends_with("answer.txt")) answer = text;
     }
-    EXPECT_EQ(answer, "42 release\n");
+    EXPECT_EQ(UnixLines(answer), "42 release\n");
 }
 
 TEST_F(MesonTest, MESON001_S04_OptionsOverrideTheRulesOwnSettings) {
@@ -214,7 +214,7 @@ TEST_F(MesonTest, MESON001_S04_OptionsOverrideTheRulesOwnSettings) {
     // In place of the rule's setting, before the rule's others.
     EXPECT_LT(a.find("-Dbuildtype=debug"), a.find("-Dprefix=/install")) << a;
     // A debug build.
-    EXPECT_EQ(jolt::ident::Output({out("pix/bin/install/bin/pixtool")}).value_or(""), "42 debug\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("pix/bin/install/bin/pixtool")}).value_or("")), "42 debug\n");
 }
 
 TEST_F(MesonTest, MESON001_S05_ASubprojectMesonWouldDownloadFailsConfigureWithMesonsMessage) {
@@ -498,7 +498,7 @@ TEST_F(MesonPkgConfigTest, MESON001_S15_ATasksLibrariesAndTheirLinkOrderComeFrom
     for (auto p : positions(link, {"/install/lib/libabsl_log.a", "/install/lib/libabsl_strings.a", "/install/lib/libabsl_base.a", " -lpthread"})) {
         EXPECT_NE(p, std::string::npos) << link;
     }
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "3\n");
 }
 
 TEST_F(MesonPkgConfigTest, MESON001_S16_AModulesRequirementsAreFoundInADependencysInstall) {
@@ -514,7 +514,7 @@ TEST_F(MesonPkgConfigTest, MESON001_S16_AModulesRequirementsAreFoundInADependenc
     }
     auto first = link.find("libabsl_log.a");
     EXPECT_EQ(link.find("libabsl_log.a", first + 1), std::string::npos) << link;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "30\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "30\n");
 }
 
 TEST_F(MesonPkgConfigTest, MESON001_S17_AModuleTheProjectDoesntInstallFailsTheJob) {
@@ -533,7 +533,7 @@ TEST_F(MesonPkgConfigTest, MESON001_S15_AnOpaqueMesonJobResolvesItsModulesToo) {
     app("abseil", "absl.h", "absl_log()");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "3\n");
     write("third_party/abseil/jolt.build", abseilBuild("[\"absl_nonesuch\"]", "    opaque    = true\n"));
     r = run({"abseil"});
     EXPECT_EQ(r.exit_code, 1);

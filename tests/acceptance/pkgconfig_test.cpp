@@ -436,7 +436,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S02_AnUpdatedHeaderInTheModulesIncludeD
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded " + app + " cxx.compile"), std::string::npos) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "4242\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "4242\n");
 }
 
 TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S03_AMesonProjectFindsTheModuleThroughJoltsPkgConfig) {
@@ -493,7 +493,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_ItsCflagsPassThroughASharedLibraryAndIt
     std::string link = commandOf(app + " cxx.link app");
     ASSERT_FALSE(link.empty()) << printed;
     EXPECT_EQ(link.find(" -lglib-2.0"), std::string::npos) << link;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42 42\n");
+    EXPECT_EQ(UnixLines(jolt::ident::Output({out("app/bin/app")}).value_or("")), "42 42\n");
 }
 
 namespace {

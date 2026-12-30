@@ -139,7 +139,23 @@ the jobserver as a named semaphore, no devices) is another branch's.
   share the cache file's ACL. Block cloning on ReFS
   (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) isn't used yet.
 - [x] Real paths (SANDBOX-001 rule 18): no `/jolt/...` paths off Linux; a
-  mount with another `at` fails the job with an error.
+  mount with another `at` fails the job with an error. The exception: the
+  jobs of rule.cmake and rule.meson see their directories on the drive `J:`
+  of their logon session (`Spec::drive`, `Spec::drive_links`), a directory
+  of the stage that holds a junction for each: `J:/jolt/src`,
+  `J:/jolt/build`, `J:/jolt/deps`... So a configured build directory can be
+  shared by many jobs, and each edge and test is a job (CMAKE-002, CMAKE-003,
+  MESON-002, MESON-003).
+- [x] cmd.exe in an AppContainer starts no program that its command names
+  by an absolute path without quotes, as CMake writes them: it looks at the
+  root of the drive first. `sandbox::win::CmdLine` puts them in quotes, for
+  a job's own command and, through the launcher that `COMSPEC` names
+  (`engine/launcher.hpp`), for those that a job's programs start.
+- [x] Python in the jobs of rule.cmake and rule.meson: a `sitecustomize`
+  module of Jolt's on `PYTHONPATH` keeps `os.path.realpath` on `J:` and
+  makes temporary directories without the ACL for the user alone, which
+  shuts out an AppContainer. A Meson frozen with a Python of its own
+  doesn't read it.
 - [x] Environment (SANDBOX-001 rule 9, `sandbox::JobEnvironment`): `PATH`
   (`;`-separated), `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `TZ`,
   `PYTHONDONTWRITEBYTECODE`, `SystemRoot`, `NUMBER_OF_PROCESSORS`,
@@ -166,6 +182,12 @@ the jobserver as a named semaphore, no devices) is another branch's.
   to the AppContainer's own `LOCAL`.
 - [x] node's `lstat` of the drive's root, which a job can't see: jobs that
   run node set `NODE_PRESERVE_SYMLINKS` and `NODE_PRESERVE_SYMLINKS_MAIN`.
+- [ ] An objcopy that lists zstd in its `--help` but was built without it,
+  as that of some MinGW builds, fails `cxx.split_debug` (CXX-015 asks
+  `--help` alone); `cxx.compress_debug = false` avoids it.
+- [ ] Java's `Path.toRealPath` lists every directory above a file, which a
+  job can't: javac prints an `AccessDeniedException` when it closes a jar
+  of its class path, after it compiled, and succeeds.
 - [ ] zig on Windows Server asks the mount manager for its own path, which
   Windows denies there.
 - [x] rustc sets `LIB` for the linker to what it finds of Visual Studio
