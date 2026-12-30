@@ -469,6 +469,9 @@ Result Run(const Spec& spec) {
     for (const auto* d : {&spec.tmp, &spec.home}) {
         if (!d->empty()) (void)os::MkdirAll(*d, 0777);
     }
+    // So does its working directory: on a worker none of its inputs may be
+    // in its recipe's directory (DIST-001 rule 8).
+    if (!spec.cwd.empty()) (void)os::MkdirAll(win::OnMachine(spec, spec.cwd), 0777);
     if (!spec.tmp.empty()) (void)os::MkdirAll(win::ContainerTemp(spec.tmp, profile.name), 0777);
     if (!spec.drive.empty()) (void)os::MkdirAll(spec.drive, 0777);
     Granted granted(profile.sid);
