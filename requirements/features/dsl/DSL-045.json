@@ -3,7 +3,7 @@
   "title": "Name the Nix shell of a configuration in its config block, in place of the workspace's",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers whose configurations need different compilers and libraries, such as a native and a cross-compiling one, keep each configuration's in a Nix shell of its own, so that a build prepares only the shells it uses and a change to one shell rebuilds only the configurations that use it.",
   "preconditions": [
     "Nix is installed on the client's machine (DIST-005)."
@@ -56,12 +56,7 @@
       "integration",
       "contract"
     ],
-    "notes": "Requested 2026-12-30 as a Nix shell per toolchain. The user's answers of that day: the setting belongs in configurations rather than toolchains; the workspace's nix block stays, as the default; host programs and system libraries come only from the configuration's shell; the execution platform's builtin toolchain uses the workspace's shell. Amendments to approved requirements that go with this one, to be approved with it: DSL-005 rules 4 and 13, DSL-011 rule 8, DSL-035 rules 2 and 3, DIST-005 rules 1, 3, 7, 18 and 23, scheduler.proto (ClientEvent.nix_environment, NixDerivations.environment) and the glossary's Nix environment. integration: a build with two real Nix shells, local and on workers."
+    "notes": "Requested 2026-12-30 as a Nix shell per toolchain. The user's answers of that day: the setting belongs in configurations rather than toolchains; the workspace's nix block stays, as the default; host programs and system libraries come only from the configuration's shell; the execution platform's builtin toolchain uses the workspace's shell. Approved 2026-12-30 with the drafted answers to its open questions: a build prepares only the shells of the configurations it uses, so a broken workspace shell doesn't fail a build that doesn't use it (rules 8 and 9); with --remote, a configuration with a shell of its own can't use an installed toolchain from outside the Nix store (rule 11); a nix block together with root is an error (rule 12); a configuration has no way to opt out of the workspace's shell: a workspace that needs that names the shells in its configurations only. Amendments to approved requirements, approved with this one: DSL-005 rules 4 and 13, DSL-011 rule 8, DSL-035 rules 2 and 3, DIST-005 rules 1, 3, 7, 18 and 23, scheduler.proto (ClientEvent.nix_environment, NixDerivations.environment) and the glossary's Nix environment. integration: a build with two real Nix shells, local and on workers."
   },
-  "open_questions": [
-    "Rules 8 and 9: should a build evaluate only the shells of the configurations it uses? Drafted as yes. It changes today's behaviour for the workspace's shell: a broken or missing one no longer fails a build whose configurations all name their own. The alternative is to prepare every shell that jolt.workspace names before the build starts, which finds errors early but costs a nix-shell run for each unused shell.",
-    "Rule 11: with --remote, may a configuration that names its own shell use an installed toolchain from outside the Nix store? Drafted as no, with an error. Allowing it means asking the scheduler for an identity after the build is opened, since the client doesn't know what the shell provides before it is prepared.",
-    "Rule 12: may a config block name both a Nix shell and a root image (SANDBOX-008)? Drafted as an error, since a job in the image takes nothing from the shell. The alternative is that the image wins, silently, as it does over the workspace's shell today.",
-    "Does a configuration need a way to have no Nix shell in a workspace that names one, for example for a Windows or macOS client (DIST-005 rule 3)? Not drafted: today the way is to leave the workspace block's nix out and name the shell in each configuration that wants it."
-  ]
+  "open_questions": []
 }

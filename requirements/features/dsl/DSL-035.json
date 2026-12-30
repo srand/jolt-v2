@@ -44,7 +44,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amends DSL-005 rule 2 by reference (required attributes may come from the base). User's decisions 2026-12-17: the derived configuration inherits attributes, presets (base's first, final ones stay final) and exec block; its exec block amends the inherited one field by field; host and <name>.exec can't be bases; abstract configurations are out of scope for now. Approved 2026-12-17. Amendment drafted 2026-12-30, to be approved with DSL-045 (Nix shells of configurations): rules 2 and 3."
+    "notes": "Amends DSL-005 rule 2 by reference (required attributes may come from the base). User's decisions 2026-12-17: the derived configuration inherits attributes, presets (base's first, final ones stay final) and exec block; its exec block amends the inherited one field by field; host and <name>.exec can't be bases; abstract configurations are out of scope for now. Approved 2026-12-17. Amended 2026-12-30 (user-approved, DSL-045, Nix shells of configurations): rules 2 and 3."
   },
   "open_questions": []
 }

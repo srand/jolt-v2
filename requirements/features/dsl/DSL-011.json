@@ -49,7 +49,7 @@
       "unit",
       "security"
     ],
-    "notes": "Amended 2026-12-25 (user-approved, SANDBOX-011): rule 12, audit. Amendment drafted 2026-12-30, to be approved with DSL-045 (Nix shells of configurations): rule 8."
+    "notes": "Amended 2026-12-25 (user-approved, SANDBOX-011): rule 12, audit. Amended 2026-12-30 (user-approved, DSL-045, Nix shells of configurations): rule 8."
   },
   "open_questions": []
 }

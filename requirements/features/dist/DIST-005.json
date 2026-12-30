@@ -91,7 +91,7 @@
       "contract",
       "performance"
     ],
-    "notes": "performance: the preparation of an environment is measured per worker, and a build of many jobs with one environment prepares it at most once on each worker that runs them. integration: workers realise store paths from a real Nix binary cache. Amendment drafted 2026-12-30, to be approved with DSL-045 (Nix shells of configurations): rules 1, 3, 7, 18 and 23."
+    "notes": "performance: the preparation of an environment is measured per worker, and a build of many jobs with one environment prepares it at most once on each worker that runs them. integration: workers realise store paths from a real Nix binary cache. Amended 2026-12-30 (user-approved, DSL-045, Nix shells of configurations): rules 1, 3, 7, 18 and 23."
   },
   "open_questions": []
 }

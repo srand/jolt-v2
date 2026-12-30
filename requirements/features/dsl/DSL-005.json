@@ -49,7 +49,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amended 2026-12-15 (user-approved): rule 3: os = none (DSL-033). Amended 2026-12-17 (user-approved, JAVA-001 to JAVA-004): rule 3 allows one java toolchain per configuration. Amended 2026-12-17 (user-approved, DOTNET-001 to DOTNET-003): rule 3 allows one dotnet toolchain per configuration. Amendment drafted 2026-12-30, to be approved with DSL-045 (Nix shells of configurations): rules 4 and 13."
+    "notes": "Amended 2026-12-15 (user-approved): rule 3: os = none (DSL-033). Amended 2026-12-17 (user-approved, JAVA-001 to JAVA-004): rule 3 allows one java toolchain per configuration. Amended 2026-12-17 (user-approved, DOTNET-001 to DOTNET-003): rule 3 allows one dotnet toolchain per configuration. Amended 2026-12-30 (user-approved, DSL-045, Nix shells of configurations): rules 4 and 13."
   },
   "open_questions": []
 }
