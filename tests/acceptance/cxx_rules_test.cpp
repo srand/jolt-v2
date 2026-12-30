@@ -943,6 +943,16 @@ TEST_F(CxxRulesTest, DSL018_S02_OnlyTheLinkIsFingerprintedByTheSystemLibrary) {
     EXPECT_NE(printed.find("succeeded app@linux-amd64-gcc cxx.link"), std::string::npos) << printed;
 }
 
+// SANDBOX-001 rule 3: the names of the C library need no declaration.
+TEST_F(CxxRulesTest, SANDBOX001_S38_AProgramLinksTheNamesOfTheStandardCLibrary) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-lm\", \"-lpthread\", \"-lc\"]\n}\n");
+    write("app/main.cpp", "#include <cmath>\n#include <cstdio>\nint main(int argc, char**) { std::printf(\"%.0f\\n\", std::sqrt(argc * 9.0)); }\n");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "3\n");
+}
+
 TEST_F(CxxRulesTest, DSL018_S03_RequiringAnUndefinedSystemLibraryIsAnError) {
     zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
     write("net/jolt.build", "task net {\n  use rule.cxx.library\n  requires    = [syslib.libfoo]\n  cxx.sources = [\"net.cpp\"]\n}\n");

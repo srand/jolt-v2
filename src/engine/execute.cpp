@@ -12075,10 +12075,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& kv : t.nix->vars) spec.env.push_back(kv);
     }
     // The SDK of a driver found through one of Apple's stand-ins (DSL-015
-    // rule 9).
-    if (!t.spec.sdkroot.empty() && !image) {
+    // rule 9), and the one that rustc would ask xcrun for (RUST-001 rule 3).
+    std::string sdkroot = t.spec.sdkroot;
+#if defined(__APPLE__)
+    if (rustJob) sdkroot = ident::SdkOf(hostLinker ? hostLinker->spec : t.spec);
+#endif
+    if (!sdkroot.empty() && !image) {
         std::erase_if(spec.env, [](const auto& kv) { return kv.first == "SDKROOT"; });
-        spec.env.emplace_back("SDKROOT", t.spec.sdkroot);
+        spec.env.emplace_back("SDKROOT", sdkroot);
     }
     // A job that uses perl gets none of the machine's variables that change
     // what perl loads; with modules, the library directory is on @INC

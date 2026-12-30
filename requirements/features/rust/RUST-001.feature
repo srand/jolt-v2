@@ -120,3 +120,10 @@ Feature: Build a Rust binary with rule.rust.executable
     When the user runs "jolt build tool"
     Then the rust.build job runs cargo with --config and the path of "tool/.cargo/config.toml", which is one of its declared inputs
     And the program prints "hello from config"
+
+  @RUST-001-S16
+  Scenario: On macOS, rustc is told where Apple's SDK is
+    Given a macOS machine whose C/C++ toolchain finds its headers in "/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk"
+    When the user runs "jolt build --audit tool"
+    Then the rust.build job runs cargo with SDKROOT naming that SDK
+    And the job succeeds without trying to run xcrun

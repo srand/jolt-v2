@@ -493,6 +493,16 @@ std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std:
     return std::nullopt;
 }
 
+std::string SdkOf(const ToolchainSpec& spec) {
+    if (!spec.sdkroot.empty()) return spec.sdkroot;
+    for (const auto* list : {&spec.include_dirs, &spec.c_include_dirs}) {
+        for (const auto& d : *list) {
+            if (std::string sdk = SdkOf(d); !sdk.empty()) return sdk;
+        }
+    }
+    return {};
+}
+
 std::vector<const char*> LibraryEndings(const ToolchainSpec& spec) {
     if (spec.target.find("apple") != std::string::npos || spec.target.find("darwin") != std::string::npos) return {".tbd", ".dylib", ".a"};
     return {".so", ".a"};
@@ -507,14 +517,7 @@ std::optional<std::string> FindSystemLibrary(const ToolchainSpec& spec, const st
         return std::nullopt;
     }
     std::vector<std::string> dirs = spec.library_dirs;
-    for (const auto* list : {&spec.include_dirs, &spec.c_include_dirs}) {
-        for (const auto& d : *list) {
-            const std::string sdk = SdkOf(d);
-            if (sdk.empty()) continue;
-            const std::string lib = under(sdk, "usr/lib");
-            if (std::find(dirs.begin(), dirs.end(), lib) == dirs.end()) dirs.push_back(lib);
-        }
-    }
+    if (const std::string sdk = SdkOf(spec); !sdk.empty()) dirs.push_back(under(sdk, "usr/lib"));
     for (const auto& d : dirs) {
         for (const char* ending : endings) {
             const std::string p = under(d, "lib" + name + ending);
@@ -915,6 +918,13 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
                            // The static C++ and gcc runtimes, for -static-libstdc++ and -static-libgcc.
                            "libstdc++.a", "libsupc++.a", "libgcc_eh.a"}) {
         if (auto path = FindLibraryFile(spec, rt)) runtime.push_back(*path);
+    }
+    // On macOS, the names of the C library that a link gives without
+    // declaring them (SANDBOX-001 rule 3).
+    if (LibraryEndings(spec).size() > 2) {
+        for (const char* name : {"c", "m", "pthread", "dl", "util", "resolv"}) {
+            if (auto path = FindSystemLibrary(spec, name)) runtime.push_back(*path);
+        }
     }
     TrialLink trial = trialLink(cxx, spec.cc, linkEnv, kind == "clang");
     for (const auto& p : trial.programs) addProgram(p);

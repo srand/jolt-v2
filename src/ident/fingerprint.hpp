@@ -92,6 +92,10 @@ std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std:
 // in the first of them, or of its SDK's usr/lib, that has one.
 std::optional<std::string> FindSystemLibrary(const ToolchainSpec& spec, const std::string& name);
 
+// The macOS SDK whose headers are among its default include directories, or
+// which its driver runs with; empty if there is none.
+std::string SdkOf(const ToolchainSpec& spec);
+
 // The endings of the files that its linker takes for -l, in order.
 std::vector<const char*> LibraryEndings(const ToolchainSpec& spec);
 

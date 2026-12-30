@@ -311,3 +311,10 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     Then the job's working directory is "/private/tmp/jolt-job-<id>/build", where <id> is 12 characters
     And the output "where.txt" holds "/private/tmp/jolt-job-000000000000/build"
     And the build shows "/jolt/build"
+
+  @SANDBOX-001-S38
+  Scenario: On macOS, a program links the names of the standard C library
+    Given a macOS machine and a gcc toolchain
+    And the task "app" uses rule.cxx.executable with ldflags = ["-lm", "-lpthread", "-lc"] and requires no system library
+    When the user runs "jolt build app"
+    Then the link of "app" succeeds
