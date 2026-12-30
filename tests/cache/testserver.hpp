@@ -20,12 +20,21 @@
 #include <string>
 #include <vector>
 
-// Skips the test on Windows and macOS, where the shared cache doesn't run:
-// its server is Linux's (docs/windows-port.md, docs/macos-port.md).
-#if !defined(__linux__)
-#define JOLT_SKIP_WITHOUT_SHARED_CACHE() GTEST_SKIP() << "the shared cache runs only on Linux (docs/windows-port.md, docs/macos-port.md)"
+// Skips the test on Windows, where the shared cache doesn't run: its server
+// is Linux's (docs/windows-port.md). On macOS only the tests run it, for the
+// client and the worker (docs/macos-port.md).
+#if defined(_WIN32)
+#define JOLT_SKIP_WITHOUT_SHARED_CACHE() GTEST_SKIP() << "the shared cache runs only on Linux (docs/windows-port.md)"
 #else
 #define JOLT_SKIP_WITHOUT_SHARED_CACHE() (void)0
+#endif
+
+// Skips a test of the commands jolt scheduler and jolt cache serve on macOS,
+// where they refuse to run (DIST-004 rule 1).
+#if defined(__APPLE__)
+#define JOLT_SKIP_WHERE_SERVERS_REFUSE() GTEST_SKIP() << "the scheduler and the shared cache run only on Linux: their commands refuse"
+#else
+#define JOLT_SKIP_WHERE_SERVERS_REFUSE() (void)0
 #endif
 
 namespace jolt::testing {

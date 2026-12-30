@@ -203,6 +203,11 @@ file(GLOB jolt_sources CONFIGURE_DEPENDS src/*/*.cpp)
 if(WIN32 OR APPLE)
   list(FILTER jolt_sources EXCLUDE REGEX "(/(linux|seccomp|record)|_linux)\\.cpp$")
 endif()
+if(APPLE)
+  # The shared cache's store is portable to macOS. The tests of the client
+  # and the worker run it there; jolt cache serve refuses to.
+  list(APPEND jolt_sources "${CMAKE_CURRENT_SOURCE_DIR}/src/cache/shared_store_linux.cpp")
+endif()
 add_library(jolt_lib STATIC ${jolt_sources})
 set_target_properties(jolt_lib PROPERTIES OUTPUT_NAME jolt)
 jolt_compile_settings(jolt_lib)
@@ -240,10 +245,14 @@ if(JOLT_BUILD_TESTS)
   file(GLOB jolt_test_sources CONFIGURE_DEPENDS tests/*/*.cpp)
   if(WIN32 OR APPLE)
     # Without the tests of what is Linux's alone: the seccomp filter, the
-    # index's benchmark, the shared cache's server and store, the scheduler
-    # (which run only on Linux) and Nix (DIST-005).
+    # index's benchmark and Nix (DIST-005).
     list(FILTER jolt_test_sources EXCLUDE REGEX
-      "/(abi32_test|index_bench_test|shared_store_test|nix_test|nix_shell_test)\\.cpp$")
+      "/(abi32_test|index_bench_test|nix_test|nix_shell_test)\\.cpp$")
+  endif()
+  if(WIN32)
+    # Nor those of the shared cache's server and store and the scheduler,
+    # which run only on Linux, and in the tests on macOS.
+    list(FILTER jolt_test_sources EXCLUDE REGEX "/shared_store_test\\.cpp$")
     foreach(source IN LISTS jolt_test_sources)
       if(source MATCHES "/server_test\\.cpp$" AND NOT source MATCHES "/lsp/server_test\\.cpp$")
         list(REMOVE_ITEM jolt_test_sources "${source}")

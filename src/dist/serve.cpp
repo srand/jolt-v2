@@ -41,7 +41,7 @@ Authenticate TokenStoreAuthentication(std::shared_ptr<sec::Verifier> verifier) {
 }
 
 int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool> stop, const std::function<void(const std::string&)>& ready) {
-#ifndef __linux__
+#if defined(_WIN32)  // on macOS the tests run it; jolt scheduler refuses (DIST-004 rule 1)
     gopp::fmt::Println(logw, "jolt scheduler: the scheduler runs only on Linux");
     return 2;
 #endif

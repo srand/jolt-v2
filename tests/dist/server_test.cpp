@@ -4,6 +4,7 @@
 // client and workers, and a test token store behind the Authenticate
 // seam. The server's clock is simulated, so that retention and timeouts
 // are tested without waiting.
+#include "cache/testserver.hpp"
 #include "cli/main.hpp"
 #include "files/paths.hpp"
 #include "cli/scheduler.hpp"
@@ -1044,6 +1045,7 @@ TEST(ServerDIST004, AWorkerCallWhoseWorkerRegisteredAgainEndsAsFailedPreconditio
 }
 
 TEST(ServerDIST004, AWorkerCallWhoseWorkerWasLostEndsAsUnavailable) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     SchedulerConfig cfg;
     cfg.worker_timeout = 60s;
     Cluster c(cfg);
@@ -1214,7 +1216,18 @@ TEST(ServerDIST004, TheConfigurationFileHoldsEverySettingInDSLSyntax) {
     EXPECT_FALSE(ParseDuration("2 m"));
 }
 
+#if defined(__APPLE__)
+TEST(ServerDIST004, TheSchedulerRunsOnlyOnLinux) {
+    jolt::cli::SchedulerOptions o;
+    o.on_ready = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    gopp::bytes::Buffer err;
+    EXPECT_EQ(jolt::cli::Scheduler(o, err), 2);
+    EXPECT_TRUE(contains(err.String().view(), "the scheduler runs only on Linux")) << err.String();
+}
+#endif
+
 TEST(ServerDIST004, S02_AnUnknownSettingStopsTheScheduler) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     Files f;
     writeText(filepath::Join(f.dir, "scheduler.conf").str(),
               "scheduler {\n  listen_adress = \":9091\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n}\n");
@@ -1235,6 +1248,7 @@ TEST(ServerDIST004, S02_AnUnknownSettingStopsTheScheduler) {
 }
 
 TEST(ServerDIST004, S03_CommandLineOptionsOverrideTheFile) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     Files f;
     std::string addr = freeAddress();
     writeText(filepath::Join(f.dir, "scheduler.conf").str(), "scheduler {\n  listen = \":9091\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
@@ -1264,6 +1278,7 @@ TEST(ServerDIST004, S03_CommandLineOptionsOverrideTheFile) {
 }
 
 TEST(ServerSEC001, S05_ASchedulerConfigurationWithoutACertificateStopsIt) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     Files f;
     writeText(filepath::Join(f.dir, "scheduler.conf").str(), "scheduler {\n  listen = \"127.0.0.1:0\"\n}\n");
     jolt::cli::SchedulerOptions o;
@@ -1276,6 +1291,7 @@ TEST(ServerSEC001, S05_ASchedulerConfigurationWithoutACertificateStopsIt) {
 }
 
 TEST(ServerDIST004, S15_JoltSchedulerCheckUsesTheConfigurationFile) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     Files f;
     std::string addr = freeAddress();
     writeText(filepath::Join(f.dir, "scheduler.conf").str(), std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
@@ -1300,6 +1316,7 @@ TEST(ServerDIST004, S15_JoltSchedulerCheckUsesTheConfigurationFile) {
 }
 
 TEST(ServerSEC001, TheSchedulersCertificateIsReloadedWhenItsFilesChangeAndAFailedReloadKeepsTheLastGoodOne) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     Files f;
     writeText(f.cert, certs::Leaf1);
     writeText(f.key, certs::LeafKey1);
@@ -1333,6 +1350,7 @@ TEST(ServerSEC001, TheSchedulersCertificateIsReloadedWhenItsFilesChangeAndAFaile
 }
 
 TEST(ServerSEC001, S12_JoltTokenConfigWithSchedulerConfManagesTheSchedulersStore) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     Files f;
     std::string addr = freeAddress();
     writeText(filepath::Join(f.dir, "scheduler.conf").str(), std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"

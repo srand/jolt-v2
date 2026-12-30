@@ -136,6 +136,18 @@ Jolt names the paths as on Linux:
 4. The worker and the client against a Linux scheduler and cache.
 5. Releases for macOS.
 
+## The cluster (milestone 4)
+
+The client and the worker run on macOS, the scheduler and the shared cache on
+Linux only: `jolt scheduler`, `jolt cache serve` and `jolt cluster init` and
+`serve` refuse to run on macOS (DIST-004 rule 1, DIST-008 rule 1). The tests
+of the client and the worker need both, so macOS' builds have the shared
+cache's store too (`src/cache/shared_store_linux.cpp`, which needs nothing of
+Linux's), and the test program runs the servers within itself.
+
+`macos.yml` can run a part of the tests: `gh workflow run macos.yml --ref
+<branch> -f filter='ClusterTest.*'`.
+
 ## Reading Seatbelt's denials (ADR-0008's spike, 2026-12-28, macOS 15.8)
 
 - **An account in the group `admin`** reads them without `sudo` or a

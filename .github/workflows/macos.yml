@@ -7,6 +7,10 @@ on:
   push:
     branches: [master, 'macos-*']
   workflow_dispatch:
+    inputs:
+      filter:
+        description: Run only the suites with a test this googletest filter matches
+        default: '*'
 
 concurrency:
   group: macos-${{ github.ref }}
@@ -123,6 +127,8 @@ jobs:
       - name: Test
         if: ${{ !cancelled() }}
         timeout-minutes: 90
+        env:
+          FILTER: ${{ inputs.filter || '*' }}
         run: |
           ulimit -n 10240
           # g++ and gcc are Apple's clang here: the tests' gcc toolchain is
@@ -138,4 +144,4 @@ jobs:
           cp "$RUNNER_TEMP"/deps/lib/libgtest*.a "$prefix/lib/gcc/current/"
           # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
           export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
-          python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt
+          python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt --filter "$FILTER"

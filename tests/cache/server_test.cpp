@@ -3,6 +3,7 @@
 // TLS 1.3, called through a real gRPC client.
 #include "files/paths.hpp"
 #include "cache/server.hpp"
+#include "cache/testserver.hpp"
 #include "cli/cache.hpp"
 #include "cli/main.hpp"
 #include "cli/token.hpp"
@@ -328,6 +329,7 @@ TEST_F(ServerTest, CACHE003_S01_ServerStartsAndSaysWhenReady) {
 }
 
 TEST_F(ServerTest, CACHE003_S02_CommandLineOptionsOverrideTheFile) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     std::string conf = writeConfig(std::format("cache {{\n  listen = \":9090\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
                                                "  key = \"tls/cache.key\"\n}}\n",
                                                join(dir, "storage")));
@@ -352,6 +354,21 @@ TEST_F(ServerTest, CACHE003_S02_CommandLineOptionsOverrideTheFile) {
     EXPECT_TRUE(err.has({"ready on 127.0.0.1:0"})) << err.all();
     EXPECT_FALSE(err.has({":9090"})) << err.all();
 }
+
+#if defined(__APPLE__)
+TEST_F(ServerTest, CACHE003_TheSharedCacheRunsOnlyOnLinux) {
+    std::string conf = writeConfig(std::format("cache {{\n  listen = \"127.0.0.1:0\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
+                                               "  key = \"tls/cache.key\"\n}}\n",
+                                               join(dir, "storage")));
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.on_listening = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    EXPECT_NE(jolt::cli::CacheServe(o, w), 0);
+    EXPECT_TRUE(err.has({"runs only on Linux"})) << err.all();
+}
+#endif
 
 TEST_F(ServerTest, CACHE003_S03_UnknownSettingStopsTheServerBeforeItListens) {
     std::string conf = writeConfig("cache {\n  storage_dir = \"/tmp/x\"\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n}\n");
@@ -403,6 +420,7 @@ TEST_F(ServerTest, CACHE003_S05_PartialUploadLeftByACrashIsRemovedAtStartup) {
 }
 
 TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n  min_free = 0 B\n}\n");
     std::string t = token(jolt::sec::Role::ci);
     Lines err;
@@ -472,6 +490,7 @@ TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
 }
 
 TEST_F(ServerTest, CACHE003_S06_SecondRequestToStopExitsAtOnce) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n  min_free = 0 B\n}\n");
     std::string t = token(jolt::sec::Role::ci);
     Lines err;
@@ -692,6 +711,7 @@ TEST_F(ServerTest, CACHE003_TheMinimumFreeSpaceIsASettingOfTheFile) {
 }
 
 TEST_F(ServerTest, CACHE003_TheMinFreeOptionOverridesTheFile) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n"
                                    "  min_free = 50 GiB\n}\n");
     Lines err;
@@ -728,6 +748,7 @@ TEST_F(ServerTest, CACHE003_TheMinFreeOptionOverridesTheFile) {
 }
 
 TEST_F(ServerTest, CACHE003_SizeLimitIsMoreThanZeroAndMinFreeMayBeZero) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     auto load = [&](std::string_view setting) {
         return jolt::cache::LoadServerConfig(
             writeConfig(std::format("cache {{\n  certificate = \"a\"\n  key = \"b\"\n  {}\n}}\n", setting)));
@@ -792,6 +813,7 @@ TEST_F(ServerTest, CACHE003_SizeLimitIsMoreThanZeroAndMinFreeMayBeZero) {
 }
 
 TEST_F(ServerTest, CACHE003_S11_MinFreeAsLargeAsTheFileSystemIsRefusedAtStartup) {
+    JOLT_SKIP_WHERE_SERVERS_REFUSE();
     auto fs100 = [] { return std::optional<std::uint64_t>(100ull << 30); };
     std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n"
                                    "  min_free = 100 GiB\n}\n");

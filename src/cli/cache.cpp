@@ -82,6 +82,12 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
         return 1;
     }
 
+#if defined(__APPLE__)
+    // Only the tests run the server on macOS (docs/macos-port.md).
+    fmt::Println(err, "the shared cache's store runs only on Linux");
+    return 1;
+#endif
+
     auto sink = std::make_shared<LogSink>(err);
     cache::ServerLog log = [sink](const std::string& line) { (*sink)(line); };
     auto started = cache::CacheServer::Start(c, log);
