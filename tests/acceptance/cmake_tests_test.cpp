@@ -97,7 +97,7 @@ std::string testEval(int status = 0, bool needsDb = false) {
 int calc_add(int, int);
 int main(int argc, char** argv) {{
     if (argc > 1 && strcmp(argv[1], "init") == 0) {{
-        FILE* f = fopen("/jolt/build/db.txt", "w");
+        FILE* f = fopen("db.txt", "w");
         if (!f) return 7;
         fputs("db\n", f);
         fclose(f);
@@ -105,7 +105,7 @@ int main(int argc, char** argv) {{
         return 0;
     }}
     if ({}) {{
-        FILE* f = fopen("/jolt/build/db.txt", "r");
+        FILE* f = fopen("db.txt", "r");
         if (!f) return 8;
         fclose(f);
     }}
@@ -219,7 +219,7 @@ TEST_F(CMakeTestsTest, CMAKE003_S02_ATestJobStagesTheProgramAndTheSharedLibraryI
         return std::any_of(j->inputs.begin(), j->inputs.end(), [&](const jolt::dsl::Value& v) { return !v.producer.empty() && v.text == text; });
     };
     EXPECT_TRUE(has("build/test_eval"));
-    EXPECT_TRUE(has("build/libcalc.so"));
+    EXPECT_TRUE(has("build/" + SharedName("libcalc")));
     EXPECT_FALSE(has("build/test_parse"));
 }
 
@@ -357,14 +357,14 @@ TEST_F(CMakeTestsTest, CMAKE003_S12_ATestThatReadsASourceFileOutsideTestDataFail
 }
 )");
     std::string reads = testParse;
-    reads.replace(reads.find("        char dir[4096];"), 0, "        FILE* readme = fopen(\"/jolt/src/README\", \"r\");\n        if (readme) fclose(readme);\n");
+    reads.replace(reads.find("        char dir[4096];"), 0, "        FILE* readme = fopen(\"../src/README\", \"r\");\n        if (readme) fclose(readme);\n");
     write("calc/src/tests/test_parse.c", reads);
     auto r = run({inst});
     EXPECT_EQ(r.exit_code, 1) << printed;
     const JobInfo* e = job(r, test("parse_empty"));
     ASSERT_TRUE(e) << printed;
     EXPECT_EQ(e->state, State::failed);
-    EXPECT_NE(e->error.find("/jolt/src/README"), std::string::npos) << e->error;
+    EXPECT_NE(e->error.find(OnMacOS ? "calc/src/README" : "/jolt/src/README"), std::string::npos) << e->error;
     const JobInfo* l = job(r, test("parse_long"));
     ASSERT_TRUE(l) << printed;
     EXPECT_EQ(l->state, State::succeeded) << l->error;

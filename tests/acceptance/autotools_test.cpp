@@ -146,7 +146,9 @@ protected:
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text, unsigned perm = 0666) { WriteFile(Join(ws, rel), text, perm); }
+    void write(const std::string& rel, const std::string& text, unsigned perm = 0666) {
+        WriteFile(Join(ws, rel), rel == "jolt.workspace" ? OfThisMachine(text) : text, perm);
+    }
 
     // ffi with its hand-written configure.
     void handProject(const std::string& before = "") {
@@ -551,7 +553,8 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S12_AConfigureThatReachesTheNetworkFailsItsJo
     EXPECT_EQ(r.exit_code, 1);
     const std::string e = errors(r);
     EXPECT_NE(e.find(inst + " autotools.configure"), std::string::npos) << e;
-    EXPECT_NE(e.find("example.com"), std::string::npos) << e;
+    // macOS doesn't tell the name (SANDBOX-001 rule 14).
+    EXPECT_NE(e.find(OnMacOS ? "look up a host name (curl)" : "example.com"), std::string::npos) << e;
     EXPECT_FALSE(Exists(out("ffi"))) << printed;
 }
 
@@ -689,6 +692,7 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNot
 // files when it finishes, so that an executable that links libffi.so, and
 // so needs libffi.so.8, has it beside it and runs (AUTOTOOLS-001 rule 9).
 TEST_F(AutotoolsTest, AUTOTOOLS001_S20_TheFileTheSonameNamesIsCopiedBesideTheSharedLibrary) {
+    if (OnMacOS) GTEST_SKIP() << "macOS' linker has no sonames";
     write("third_party/ffi/configure", tabs(R"SH(#!/bin/sh
 prefix=/usr/local
 for a in "$@"; do

@@ -669,6 +669,9 @@ install(TARGETS minishared minictl LIBRARY DESTINATION lib RUNTIME DESTINATION b
 )");
     write("third_party/mini/src/shared.c", "int mini_shared(void) { return 7; }\n");
     write("third_party/mini/src/ctl.c", "int mini_shared(void);\nint main(void) { return mini_shared() == 7 ? 0 : 1; }\n");
+    // macOS puts the version before the ending.
+    const std::string full = OnMacOS ? "libminishared.1.2.3.dylib" : "libminishared.so.1.2.3", so = OnMacOS ? "libminishared.1.dylib" : "libminishared.so.1",
+                      plain = SharedName("libminishared"), lib = "mini/cmake/install/lib/";
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const InstanceInfo* i = instance(r, inst);
@@ -679,19 +682,19 @@ install(TARGETS minishared minictl LIBRARY DESTINATION lib RUNTIME DESTINATION b
     }
     ASSERT_TRUE(outputs.contains("build/minictl-2.0")) << printed;
     EXPECT_EQ(outputs["build/minictl-2.0"], (std::vector<std::string>{"build/minictl-2.0", "build/minictl"}));
-    ASSERT_TRUE(outputs.contains("build/libminishared.so.1.2.3")) << printed;
-    EXPECT_EQ(outputs["build/libminishared.so.1.2.3"],
-              (std::vector<std::string>{"build/libminishared.so.1.2.3", "build/libminishared.so.1", "build/libminishared.so"}));
-    for (const char* link : {"build/minictl", "build/libminishared.so.1", "build/libminishared.so"}) EXPECT_FALSE(outputs.contains(link)) << link;
+    ASSERT_TRUE(outputs.contains("build/" + full)) << printed;
+    EXPECT_EQ(outputs["build/" + full],
+              (std::vector<std::string>{"build/" + full, "build/" + so, "build/" + plain}));
+    for (const std::string& link : std::vector<std::string>{"build/minictl", "build/" + so, "build/" + plain}) EXPECT_FALSE(outputs.contains(link)) << link;
     EXPECT_TRUE(ran(r, edge("minictl-2.0"))) << printed;
-    EXPECT_TRUE(ran(r, edge("libminishared.so.1.2.3"))) << printed;
-    for (const char* link : {"minictl", "libminishared.so.1", "libminishared.so"}) EXPECT_FALSE(ran(r, edge(link))) << link;
+    EXPECT_TRUE(ran(r, edge(full))) << printed;
+    for (const std::string& link : std::vector<std::string>{"minictl", so, plain}) EXPECT_FALSE(ran(r, edge(link))) << link;
     // The installed links and their targets.
     EXPECT_EQ(Readlink(out("mini/cmake/install/bin/minictl")), "minictl-2.0");
     EXPECT_TRUE(IsRegular(out("mini/cmake/install/bin/minictl")));
-    EXPECT_EQ(Readlink(out("mini/cmake/install/lib/libminishared.so")), "libminishared.so.1");
-    EXPECT_EQ(Readlink(out("mini/cmake/install/lib/libminishared.so.1")), "libminishared.so.1.2.3");
-    EXPECT_TRUE(IsRegular(out("mini/cmake/install/lib/libminishared.so.1.2.3")));
+    EXPECT_EQ(Readlink(out(lib + plain)), so);
+    EXPECT_EQ(Readlink(out(lib + so)), full);
+    EXPECT_TRUE(IsRegular(out(lib + full)));
 }
 
 // ---- srcdir from a job of the same task (CMAKE-001 rule 23, DOWNLOAD-001

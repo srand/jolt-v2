@@ -270,12 +270,11 @@ TEST_F(SandboxTest, SANDBOX002_S01_TheStandardDevicesWork) {
 
 #if defined(__APPLE__)
 TEST_F(SandboxTest, SANDBOX002_S11_AJobReadsTheSettingsFileOfApplesOpenSsl) {
-    auto r = run({"cat", "/etc/ssl/openssl.cnf"});
-    EXPECT_EQ(r.exit_code, 0) << r.output;
-    EXPECT_FALSE(r.output.empty());
+    auto r = run({"try-read", "/etc/ssl/openssl.cnf"});
+    EXPECT_EQ(r.output, "read\n");
     EXPECT_TRUE(r.violations.empty());
     // Nothing else of its directory.
-    EXPECT_NE(run({"cat", "/etc/ssl/cert.pem"}).exit_code, 0);
+    EXPECT_TRUE(run({"try-read", "/etc/ssl/cert.pem"}).output.starts_with("error: "));
 }
 #endif
 

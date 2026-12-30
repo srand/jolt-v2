@@ -401,6 +401,7 @@ TEST_F(NamedToolchainTest, SANDBOX001_S21_ALibcxxProgramWithTheMachinesClangBuil
     auto r = run({"app@linux-amd64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(program(), "hello\n");
+    if (OnMacOS) return;  // whose only C++ library it is
     auto needed = jolt::ident::NeededLibraries(Join(ws, ".jolt/out/linux-amd64/app/bin/app"));
     EXPECT_NE(std::find(needed.begin(), needed.end(), "libc++.so.1"), needed.end());
 }

@@ -12793,7 +12793,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
 #if defined(__APPLE__)
         // CMake's checks of the machine (CMAKE-001 rule 24).
         if (job.kind == "cmake" || job.kind == "cmake.configure") {
-            std::vector<std::string> places = {canonical(spec.cwd), canonical(stage)};
+            std::vector<std::string> places = {canonical(spec.cwd), slash(canonical(stage), "tmp")};  // the opaque job's build directory is below tmp
             if (auto it = job.fields.find("srcdir"); it != job.fields.end() && it->second.producer.empty()) {
                 places.push_back(canonical(slash(root, it->second.text)));
             }
