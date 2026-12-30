@@ -3,6 +3,7 @@
 #include "files/paths.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 
 #include <gtest/gtest.h>
 
@@ -396,6 +397,7 @@ bool hasFile(const std::vector<std::string>& files, const std::string& name) {
 
 void clientsPathDoesntChooseAsLdAndAr(const std::string& kind, const std::string& driver) {
     JOLT_SKIP_LINUX_WORKSPACE();  // the Linux machine's /usr/bin/g++ and clang++, which wine shows
+    if (jolt::testing::OnMacOS) GTEST_SKIP() << "/usr/bin's are Apple's stand-ins";
     if (!jolt::testing::IsRegular(driver)) GTEST_SKIP() << "there is no " << driver;
     if (!jolt::testing::IsRegular("/usr/bin/ld")) GTEST_SKIP() << "there is no /usr/bin/ld";
     const std::string home(os::Getenv("HOME").view());
@@ -440,6 +442,7 @@ void clientsPathDoesntChooseAsLdAndAr(const std::string& kind, const std::string
 // its program directories (the job's PATH lists the programs' directories).
 void traceFilesAreRuntimeFiles(const std::string& kind, const std::string& driver) {
     JOLT_SKIP_LINUX_WORKSPACE();  // the Linux machine's /usr/bin/g++ and clang++, which wine shows
+    if (jolt::testing::OnMacOS) GTEST_SKIP() << "/usr/bin's are Apple's stand-ins";
     if (!jolt::testing::IsRegular(driver)) GTEST_SKIP() << "there is no " << driver;
     auto found = DiscoverGnuToolchain(kind, driver);
     ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(found)) << std::get<std::string>(found);
@@ -486,6 +489,7 @@ TEST(IDENT001, TheLinkersTraceFilesAreAClangToolchainsRuntimeFilesNotPrograms) {
 // its identity; skipped without libc.a or libc++.
 TEST(IDENT001, S16_AStaticLinksAndLibcxxsFilesArePartOfAClangToolchainsIdentity) {
     JOLT_SKIP_LINUX_WORKSPACE();  // the Linux machine's /usr/bin/g++ and clang++, which wine shows
+    if (jolt::testing::OnMacOS) GTEST_SKIP() << "/usr/bin's are Apple's stand-ins";
     if (!jolt::testing::IsRegular("/usr/bin/clang++")) GTEST_SKIP() << "there is no /usr/bin/clang++";
     auto found = DiscoverGnuToolchain("clang", "/usr/bin/clang++");
     ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(found)) << std::get<std::string>(found);

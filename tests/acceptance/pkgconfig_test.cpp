@@ -7,6 +7,7 @@
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
@@ -78,7 +79,7 @@ protected:
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
     static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
-        WriteFile(Join(root, rel), text);
+        WriteFile(Join(root, rel), rel.ends_with("jolt.workspace") ? jolt::testing::OfThisMachine(text) : text);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -489,7 +490,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_ItsCflagsPassThroughASharedLibraryAndIt
     verbosity = 2;
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_NE(commandOf("lib@linux-amd64-gcc cxx.link liblib.so").find(" -lglib-2.0"), std::string::npos) << printed;
+    EXPECT_NE(commandOf("lib@linux-amd64-gcc cxx.link " + jolt::testing::SharedName("liblib")).find(" -lglib-2.0"), std::string::npos) << printed;
     std::string link = commandOf(app + " cxx.link app");
     ASSERT_FALSE(link.empty()) << printed;
     EXPECT_EQ(link.find(" -lglib-2.0"), std::string::npos) << link;

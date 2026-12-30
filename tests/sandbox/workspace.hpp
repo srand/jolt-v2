@@ -40,6 +40,9 @@ inline constexpr bool OnMacOS = false;
 // didn't exist; on macOS it isn't permitted (SANDBOX-001 rule 14).
 inline constexpr int HiddenErrno = OnMacOS ? EPERM : ENOENT;
 
+// The file of a shared library that a test's configuration makes.
+inline std::string SharedName(const std::string& stem) { return stem + (OnMacOS ? ".dylib" : ".so"); }
+
 // A workspace's configurations for Linux as ones for the machine that runs
 // the tests, on macOS, whose toolchain builds nothing for Linux. Their names
 // stay.
@@ -51,7 +54,11 @@ inline std::string OfThisMachine(std::string text) {
         const std::size_t end = std::min(text.find("\n}", at), text.size());
         std::string block = text.substr(at, end - at);
         const std::regex os(R"re((\bos\s*=\s*)"linux")re"), arch(R"re((\barch\s*=\s*)"amd64")re");
-        if (std::regex_search(block, os)) block = std::regex_replace(std::regex_replace(block, os, "$1\"macos\""), arch, "$1\"arm64\"");
+        if (std::smatch m; std::regex_search(block, m, os)) {
+            // One for Windows may have its exec block for Linux.
+            const auto from = static_cast<std::size_t>(m.position());
+            block = block.substr(0, from) + std::regex_replace(std::regex_replace(block.substr(from), os, "$1\"macos\""), arch, "$1\"arm64\"");
+        }
         out += block + text.substr(end, 2);
         at = end + 2;
     }

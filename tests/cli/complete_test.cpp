@@ -142,6 +142,8 @@ config linux-arm64-gcc {
     Result complete(std::vector<std::string> args, const std::string& dir = {}) {
 #if defined(_WIN32)
         const char* cacheVar = "LOCALAPPDATA";
+#elif defined(__APPLE__)
+        const char* cacheVar = "HOME";  // its Library/Caches/jolt
 #else
         const char* cacheVar = "XDG_CACHE_HOME";
 #endif
@@ -367,7 +369,7 @@ TEST_F(CompleteTest, CLI001_S19_Descriptions) {
     EXPECT_EQ(r.descriptions["lib:opt="], "int = 0") << r.out;
     EXPECT_EQ(r.descriptions["lib:name="], "string") << r.out;
     r = complete({"build", "lib@"});
-    EXPECT_EQ(r.descriptions["lib@linux-amd64-gcc"], "linux amd64 gcc") << r.out;
+    EXPECT_EQ(r.descriptions["lib@linux-amd64-gcc"], jolt::testing::OnMacOS ? "macos arm64 gcc" : "linux amd64 gcc") << r.out;
     EXPECT_EQ(r.descriptions["lib@windows-amd64-gcc"], "windows amd64 gcc") << r.out;
     // __completeNoDesc, which --no-descriptions scripts run, has none.
     gopp::bytes::Buffer out, err;
@@ -416,7 +418,7 @@ TEST_F(CompleteTest, CLI001_S21_CompletingJobsRunsNothingAndChangesNothing) {
         }
         return out;
     };
-    const std::string cache = Join(cacheHome, "jolt");
+    const std::string cache = Join(cacheHome, jolt::testing::OnMacOS ? "Library/Caches/jolt" : "jolt");
     // The local cache as an earlier command leaves it, with no artifact of
     // the instance.
     complete({"build", "lib@linux-amd64-gcc:"});

@@ -144,7 +144,7 @@ rule gen.header {
     }
 
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? OfThisMachine(text) : text);
         SetModTime(Join(ws, rel), gopp::time::Now().UnixNano() - 3600LL * 1000000000LL);
     }
     SessionResult run(std::vector<std::string> requests) {

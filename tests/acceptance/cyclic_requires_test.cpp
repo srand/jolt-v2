@@ -151,9 +151,9 @@ TEST_F(CyclicRequiresTest, ENGINE019_S06_TwoSharedLibrariesThatRequireEachOtherA
     auto r = run({"a"}, true);
     EXPECT_EQ(r.exit_code, 1) << printed;
     const std::string e = errors(r);
-    EXPECT_TRUE(has(e, "a dependency cycle: the job \"a@linux-amd64-gcc cxx.link liba.so\" -> the artifact \"shared\" of \"b@linux-amd64-gcc\" -> the "
-                       "job \"b@linux-amd64-gcc cxx.link libb.so\" -> the artifact \"shared\" of \"a@linux-amd64-gcc\" -> the job "
-                       "\"a@linux-amd64-gcc cxx.link liba.so\""))
+    const std::string a = "\"a@linux-amd64-gcc cxx.link " + SharedName("liba") + "\"", b = "\"b@linux-amd64-gcc cxx.link " + SharedName("libb") + "\"";
+    EXPECT_TRUE(has(e, "a dependency cycle: the job " + a + " -> the artifact \"shared\" of \"b@linux-amd64-gcc\" -> the job " + b +
+                           " -> the artifact \"shared\" of \"a@linux-amd64-gcc\" -> the job " + a))
         << e;
     EXPECT_EQ(executed(r, "cxx.link"), 0u) << printed;
 }

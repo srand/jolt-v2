@@ -123,6 +123,7 @@ config linux-amd64-gcc {
     void SetUp() override {
         JOLT_SKIP_LINUX_WORKSPACE();
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ to build the image's program with";
         ASSERT_FALSE(fake.empty()) << "the image's program wasn't built";
         makeWorkspace("root-");

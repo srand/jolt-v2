@@ -252,9 +252,11 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
     if (!cc) cc = OnPath("gcc");
     if (!cc) GTEST_SKIP() << "no gcc on PATH";
     const std::string gcc = Canonical(*cc);
+    std::string gxx = Join(Dir(gcc), "g++");
+    if (!Exists(gxx)) gxx = Canonical(OnPath("g++").value_or(""));  // Homebrew's are gcc-16 and g++-16
     write("jolt.workspace", "workspace {\n  host_toolchain = \"gcc-gnu\"\n  rules          = \"build/rules\"\n}\n\nconfig linux-amd64-gnu {\n"
                             "  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc-gnu\"\n}\n");
-    write("build/rules/toolchains.rules", "toolchain gcc-gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + Join(Dir(gcc), "g++") + "\"\n}\n");
+    write("build/rules/toolchains.rules", "toolchain gcc-gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + gxx + "\"\n}\n");
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"lib.c\"]\n}\n");
     write("lib/lib.c", "int lib(void) { return 1; }\n");
     std::string printed;
@@ -284,7 +286,7 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
     auto r = jolt::engine::RunSession(o);
     std::string notes;
     for (const auto& n : r.notes) notes += n + "\n";
-    EXPECT_NE(notes.find("the builtin configuration host uses gcc-gnu for linux/amd64"), std::string::npos) << notes;
+    EXPECT_NE(notes.find("the builtin configuration host uses gcc-gnu for " + std::string(jolt::testing::OnMacOS ? "macos/arm64" : "linux/amd64")), std::string::npos) << notes;
 }
 
 namespace {

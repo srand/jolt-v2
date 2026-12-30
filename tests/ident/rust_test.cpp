@@ -384,6 +384,11 @@ TEST(IDENT003, S09_ARustupProxysToolchainIsDiscoveredOnEveryBuild) {
     ASSERT_TRUE(jolt::testing::Symlink("rustup", cargo));
     EXPECT_TRUE(IsRustupProxy(rustc));
     EXPECT_FALSE(IsRustupProxy(stable + "/bin/rustc"));
+    // Homebrew's: a script of its own for each, beside rustup.
+    const std::string brew = base + "/brew/bin";
+    ASSERT_FALSE(os::MkdirAll(brew, 0777));
+    for (const char* n : {"rustc", "rustup"}) ASSERT_FALSE(os::WriteFile(brew + "/" + n, "#!" + *sh + "\nexec " + base + "/cargo/bin/" + n + " \"$@\"\n", 0755));
+    EXPECT_TRUE(IsRustupProxy(brew + "/rustc"));
     const std::string cache = base + "/cache";
     WorkspaceIndex index(base + "/ws", base + "/index");
     const std::uint64_t before = ToolchainDiscoveries();

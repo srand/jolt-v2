@@ -128,6 +128,30 @@ TEST(CXX004, PicOnlyOnLinuxAndHiddenVisibility) {
     EXPECT_EQ(args(translate("cxx.compile", f, mac)).find("-fPIC"), std::string::npos);
 }
 
+// What Apple's assembler and linker add of the machine that the prefix maps
+// don't map (CXX-001 rules 3 and 5): the working directory, and the paths and
+// times of the objects with debug information.
+TEST(CXX001, OnMacosTheWorkingDirectoryAndTheObjectsPathsAreFixedToo) {
+    auto mac = context("gcc");
+    mac.target_os = "macos";
+    mac.task_dir = "lib/a, b";
+    const cxx::FieldValues compile{{"source", Value::Path("lib/a.cpp")}};
+    EXPECT_NE(args(translate("cxx.compile", compile, mac)).find(" -Xassembler -fdebug-compilation-dir=/jolt/ws/lib/a, b "), std::string::npos)
+        << args(translate("cxx.compile", compile, mac));
+    // clang has an assembler of its own.
+    mac.toolchain = "clang";
+    EXPECT_EQ(args(translate("cxx.compile", compile, mac)).find("-Xassembler"), std::string::npos);
+    EXPECT_EQ(args(translate("cxx.compile", compile)).find("-Xassembler"), std::string::npos);
+    cxx::FieldValues link{{"objects", Value::List({Value::Generated("app/c#0", "main.cpp.o")})}, {"output", Value::String("app")},
+                          {"runtime", Value::List({Value::Generated("lib/l#0", "liblib.dylib")})}};
+    const std::string l = args(translate("cxx.link", link, mac));
+    EXPECT_NE(l.find(" -Wl,-oso_prefix,${deps}/ -Wl,-reproducible "), std::string::npos) << l;
+    EXPECT_EQ(l.find("-rpath-link"), std::string::npos) << l;
+    const std::string onLinux = args(translate("cxx.link", link));
+    EXPECT_EQ(onLinux.find("-oso_prefix"), std::string::npos) << onLinux;
+    EXPECT_NE(onLinux.find("-rpath-link"), std::string::npos) << onLinux;
+}
+
 TEST(CXX004, CandidateHeadersAreInputs) {
     auto ctx = context();
     ctx.candidate_headers = {Value::Path("lib/include/a.h"), Value::Generated("gen/x#0", "x.h")};

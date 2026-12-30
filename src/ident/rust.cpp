@@ -227,14 +227,16 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
 
 namespace {
 
-bool rustupBase(const std::string& real) {
+// Whether real, a rustc or cargo with its links followed, is rustup's
+// proxy: rustup itself, or a script beside it that runs it, as Homebrew's.
+bool rustupProxy(const std::string& real) {
 #if defined(_WIN32)
     // Its proxies are files of their own there, copies of or hard links to
     // the rustup.exe beside them.
     return util::IsRegularFile(filepath::Join(filepath::Dir(real), "rustup.exe").str());
 #else
     const std::string base = filepath::Base(real).str();
-    return base == "rustup" || base == "rustup-init";
+    return base == "rustup" || base == "rustup-init" || util::IsRegularFile(filepath::Join(filepath::Dir(real), "rustup").str());
 #endif
 }
 
@@ -242,7 +244,7 @@ bool rustupBase(const std::string& real) {
 
 bool IsRustupProxy(const std::string& exe) {
     auto [real, err] = CanonicalPath(exe);
-    return !err && rustupBase(real);
+    return !err && rustupProxy(real);
 }
 
 namespace {
@@ -291,7 +293,7 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
         auto [real, err] = CanonicalPath(*found);
         if (err) return std::format("{} can't be resolved: {}", *found, util::ErrnoText(err));
         const std::string own = filepath::Join(t.sysroot, "bin", util::ProgramFile(name)).str();
-        if (rustupBase(real) && util::IsRegularFile(own)) {
+        if (rustupProxy(real) && util::IsRegularFile(own)) {
             auto [r, rerr] = CanonicalPath(own);
             if (rerr) return std::format("{} can't be resolved: {}", own, util::ErrnoText(rerr));
             real = r;

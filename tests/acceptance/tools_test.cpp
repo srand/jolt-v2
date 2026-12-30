@@ -103,10 +103,16 @@ config linux-amd64-gcc {
   toolchain = "gcc"
 }
 )");
-        write("build/rules/test.rules", rules);
+        std::string text = rules;
+#if defined(__APPLE__)
+        text = std::regex_replace(text, std::regex(R"(-shared -fPIC)"), "-shared -Wl,-install_name,@rpath/libgreet.so");
+        text = std::regex_replace(text, std::regex(R"(-rpath,'\$ORIGIN')"), "-rpath,@loader_path");
+#endif
+        write("build/rules/test.rules", text);
         write("greeter/jolt.build", "task greeter {\n  use rule.greeter\n  greeter.lib  = \"src/lib.cpp\"\n  greeter.main = \"src/main.cpp\"\n}\n");
         write("greeter/src/lib.cpp", "const char* greeting() { return \"hello\"; }\n");
         write("greeter/src/main.cpp", R"(#include <fstream>
+#include <regex>
 #include <string>
 const char* greeting();
 int main(int, char** argv) {

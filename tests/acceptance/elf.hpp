@@ -89,11 +89,53 @@ inline std::vector<std::string> DynamicStrings(std::string_view f, std::uint64_t
     return out;
 }
 
-// The contents of the .debug* sections of the ELF files in f, one after
+// The Mach-O files (arm64 and x86-64) an ar archive of Apple's holds, whose
+// members' long names come before their contents, or the file itself.
+inline std::vector<std::string_view> MachOFiles(std::string_view f) {
+    std::vector<std::string_view> out;
+    auto add = [&](std::string_view m) {
+        if (m.starts_with("\xcf\xfa\xed\xfe")) out.push_back(m);
+    };
+    if (!f.starts_with("!<arch>\n")) add(f);
+    else for (std::size_t at = 8; at + 60 <= f.size();) {
+        const std::size_t size = std::stoull(std::string(f.substr(at + 48, 10)));
+        const std::size_t name = f.substr(at, 3) == "#1/" ? std::stoull(std::string(f.substr(at + 3, 13))) : 0;
+        if (name <= size) add(f.substr(std::min(at + 60 + name, f.size()), size - name));
+        at += 60 + size + (size % 2);
+    }
+    return out;
+}
+
+// The strings of a Mach-O file's load commands of a kind, as LC_ID_DYLIB
+// (0xd), its install name, or LC_RPATH (0x8000001c).
+inline std::vector<std::string> MachOStrings(std::string_view f, std::uint64_t kind) {
+    std::vector<std::string> out;
+    if (MachOFiles(f).empty()) return out;
+    for (std::uint64_t at = 32, n = elfdetail::le(f, 16, 4); n && at + 12 <= f.size(); --n) {
+        const std::uint64_t p = at + elfdetail::le(f, at + 8, 4);
+        if (elfdetail::le(f, at, 4) == kind && p < f.size()) out.emplace_back(f.data() + p, strnlen(f.data() + p, f.size() - p));
+        at += elfdetail::le(f, at + 4, 4);
+    }
+    return out;
+}
+
+// The contents of the .debug* sections of the ELF files in f, or of the
+// __debug* ones of the Mach-O files, one after
 // another, decompressed where the toolchain compressed them with zlib (as
 // Nix's GCC does).
 inline std::string DebugSections(std::string_view f) {
     std::string out;
+    for (auto file : MachOFiles(f)) {
+        for (std::uint64_t at = 32, n = elfdetail::le(file, 16, 4); n && at + 72 <= file.size(); --n) {
+            if (elfdetail::le(file, at, 4) == 0x19) {  // LC_SEGMENT_64
+                for (std::uint64_t k = 0, s = at + 72; k < elfdetail::le(file, at + 64, 4) && s + 80 <= file.size(); ++k, s += 80) {
+                    const std::uint64_t size = elfdetail::le(file, s + 40, 8), offset = elfdetail::le(file, s + 48, 4);
+                    if (file.substr(s, 7) == "__debug" && offset + size <= file.size()) out += file.substr(offset, size);
+                }
+            }
+            at += elfdetail::le(file, at + 4, 4);
+        }
+    }
     for (auto file : ElfFiles(f)) {
         for (const auto& s : elfdetail::sections(file)) {
             if (!s.name.starts_with(".debug") || s.offset + s.size > file.size()) continue;

@@ -2672,6 +2672,7 @@ TEST_F(OciRunTest, DOCKER004_S11_AStepForAForeignPlatformRunsUnderARegisteredEmu
 
 TEST_F(OciRunTest, DOCKER004_S12_AStepForAForeignPlatformWithoutAnEmulatorFailsNamingThePlatform) {
     JOLT_SKIP_LINUX_WORKSPACE();
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     fakeRunSupport();
     extra.binfmt_dir = Join(base, "machine", "binfmt_misc");
     MkdirAll(*extra.binfmt_dir);

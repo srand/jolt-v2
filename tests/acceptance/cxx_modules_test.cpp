@@ -861,14 +861,15 @@ TEST_F(CreatedJobRequestTest, ENGINE014_APatternNoCreatedJobMatchesFailsAfterThe
 // accepts it (CLI-001 rule 9, ENGINE-010 rule 2): not before the scans have
 // run, once they have.
 TEST_F(CreatedJobRequestTest, CLI001_ACreatedJobsOutputIsOfferedOnceItsCreatingJobIsCached) {
-    const std::string defaultCache = Join(base, "jolt");  // $XDG_CACHE_HOME/jolt
+    const std::string defaultCache = Join(base, OnMacOS ? "Library/Caches/jolt" : "jolt");  // below $HOME, or $XDG_CACHE_HOME
+    const char* cacheVar = OnMacOS ? "HOME" : "XDG_CACHE_HOME";
     auto complete = [&](const std::string& word) {
-        auto [saved, had] = gopp::os::LookupEnv("XDG_CACHE_HOME");
-        gopp::os::Setenv("XDG_CACHE_HOME", base);
+        auto [saved, had] = gopp::os::LookupEnv(cacheVar);
+        gopp::os::Setenv(cacheVar, base);
         gopp::bytes::Buffer out, err;
         jolt::cli::Main({"__complete", "build", word}, ws, out, err);
-        if (had) gopp::os::Setenv("XDG_CACHE_HOME", saved);
-        else gopp::os::Unsetenv("XDG_CACHE_HOME");
+        if (had) gopp::os::Setenv(cacheVar, saved);
+        else gopp::os::Unsetenv(cacheVar);
         std::vector<std::string> candidates;
         std::istringstream in(out.String().str());
         for (std::string line; std::getline(in, line);) {

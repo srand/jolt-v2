@@ -567,6 +567,12 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     c.run.push_back(text("-MF"));
     c.run.push_back(withPlaceholder("", "tmp", "/deps.d"));
     prefixMaps(c);
+    // Apple's assembler records its working directory, the task's, beside
+    // what gcc maps; as an argument of its own, as -Wa, splits at commas.
+    if (!clang && ctx.target_os == "macos") {
+        c.run.push_back(text("-Xassembler"));
+        c.run.push_back(text("-fdebug-compilation-dir=/jolt/ws" + (ctx.task_dir.empty() ? "" : "/" + ctx.task_dir)));
+    }
     // Instrumented for coverage (COVERAGE-001 rules 2 and 3): with gcc,
     // its notes file beside the object, and the data file the object names
     // at a fixed path that tells the task and the object apart, which the
@@ -1014,6 +1020,13 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // relative to the working directory on macOS (CXX-015 rules 4 and 6).
     if (splits(f) && (ctx.target_os == "linux" || ctx.target_os == "none")) c.run.push_back(text("-Wl,--build-id=sha1"));
     if (splits(f) && ctx.target_os == "macos") c.run.push_back(text("-Wl,-oso_prefix,."));
+    // A program that isn't split records the paths and times of its objects
+    // that have debug information: without the job's directory and the times,
+    // so that it is the same on every machine (CXX-001 rule 5).
+    if (!splits(f) && ctx.target_os == "macos") {
+        c.run.push_back(withPlaceholder("-Wl,-oso_prefix,", "deps", "/"));
+        c.run.push_back(text("-Wl,-reproducible"));
+    }
     // The coverage runtime, for its own instrumented objects or those of an
     // archive or shared library it links (COVERAGE-001 rule 2).
     if (getBool(f, "coverage")) c.run.push_back(text(ctx.toolchain == "clang" ? "-fprofile-instr-generate" : "--coverage"));
@@ -1022,9 +1035,9 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     c.run.push_back(text("-o"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
     // The linker checks the libraries the shared libraries need, where they
-    // are staged.
+    // are staged; Apple's doesn't, and has no such option.
     std::vector<std::string> dirs;
-    for (const auto& p : getList(f, "runtime")) {
+    for (const auto& p : ctx.target_os == "macos" ? std::vector<Value>() : getList(f, "runtime")) {
         std::string dir = filepath::Dir(p.text).str();
         Value d = p.producer.empty() ? Value::Path(dir) : Value::Generated(p.producer, dir);
         std::string key = d.producer + "|" + d.text;

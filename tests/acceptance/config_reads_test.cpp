@@ -99,6 +99,7 @@ TEST_F(ConfigReadsTest, DSL006_S02_AReadAttributeChangesTheFingerprint) {
 }
 
 TEST_F(ConfigReadsTest, DSL006_S03_OsArchitectureAndToolchainAlwaysCount) {
+    keepConfigs();  // two architectures
     auto before = fingerprints("lib");
     configure("arm64", "stm32f4");
     auto after = fingerprints("lib");

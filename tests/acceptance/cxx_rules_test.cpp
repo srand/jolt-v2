@@ -153,9 +153,14 @@ TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
     auto r = run({"lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto* lib = instance(r, "lib@linux-amd64-gcc");
-    for (const auto* c : jobs(lib, "cxx.compile")) EXPECT_NE(args(*c).find(" -fPIC "), std::string::npos) << args(*c);
-    std::string so = Join(ws, ".jolt/out/linux-amd64-gcc/lib/shared/liblib.so");
+    // On macOS all code is position-independent.
+    for (const auto* c : jobs(lib, "cxx.compile")) EXPECT_EQ(args(*c).find(" -fPIC ") == std::string::npos, OnMacOS) << args(*c);
+    std::string so = Join(ws, ".jolt/out/linux-amd64-gcc/lib/shared/" + SharedName("liblib"));
     ASSERT_TRUE(IsRegular(so));
+    if (OnMacOS) {
+        EXPECT_EQ(joined(jolt::testing::MachOStrings(readFile(so), 0xd)), "@rpath/liblib.dylib");  // LC_ID_DYLIB
+        return;
+    }
     std::string soname = joined(jolt::testing::DynamicStrings(readFile(so), 14));  // DT_SONAME
     EXPECT_EQ(soname, "liblib.so");
 }
@@ -594,7 +599,16 @@ TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedInTheLibArtifact) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin"), lib = Join(ws, ".jolt/out/linux-amd64-gcc/app/lib");
     EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app"}));
-    EXPECT_EQ(filesIn(lib), (std::vector<std::string>{"libnet.so", "libutil.so", "libzip.so"}));
+    EXPECT_EQ(filesIn(lib), (std::vector<std::string>{SharedName("libnet"), SharedName("libutil"), SharedName("libzip")}));
+    if (OnMacOS) {
+        auto has = [](const std::string& f, const std::string& path) {
+            const auto all = jolt::testing::MachOStrings(readFile(f), 0x8000001c);  // LC_RPATH
+            return std::find(all.begin(), all.end(), path) != all.end();
+        };
+        EXPECT_TRUE(has(Join(bin, "app"), "@loader_path/../lib"));
+        EXPECT_TRUE(has(Join(lib, "libutil.dylib"), "@loader_path"));
+        return;
+    }
     auto runpathOf = [](const std::string& elf) {
         return joined(jolt::testing::DynamicStrings(elf, 29)) + joined(jolt::testing::DynamicStrings(elf, 15));  // DT_RUNPATH, DT_RPATH
     };
@@ -623,7 +637,7 @@ TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin"), lib = Join(ws, ".jolt/out/linux-amd64-gcc/app/lib");
-    EXPECT_TRUE(Exists(Join(lib, "libutility.so"))) << joined(filesIn(lib));
+    EXPECT_TRUE(Exists(Join(lib, SharedName("libutility")))) << joined(filesIn(lib));
     EXPECT_EQ(runProgram(Join(bin, "app")), "42\n");
 }
 
@@ -657,7 +671,7 @@ TEST_F(CxxRulesTest, DSL037_S16_ACxxProgramsSharedLibrariesAreALibArtifactThatCa
     copyContents(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin"), Join(root, "usr/bin"));
     copyContents(Join(ws, ".jolt/out/linux-amd64-gcc/app/lib"), Join(root, "usr/lib"));
     EXPECT_EQ(ReadDirNames(Join(root, "usr/bin")), (std::vector<std::string>{"app"}));
-    EXPECT_EQ(ReadDirNames(Join(root, "usr/lib")), (std::vector<std::string>{"libcore.so"}));
+    EXPECT_EQ(ReadDirNames(Join(root, "usr/lib")), (std::vector<std::string>{SharedName("libcore")}));
     EXPECT_EQ(runProgram(Join(root, "usr/bin/app")), "42\n");
 }
 
@@ -741,7 +755,7 @@ task pkg {
     const std::string tree = Join(ws, ".jolt/out/linux-amd64-gcc/pkg/tree");
     EXPECT_EQ(filesIn(tree), (std::vector<std::string>{"bin", "lib"}));
     EXPECT_EQ(filesIn(Join(tree, "bin")), (std::vector<std::string>{"tool"}));
-    EXPECT_EQ(filesIn(Join(tree, "lib")), (std::vector<std::string>{"libcore.so"}));
+    EXPECT_EQ(filesIn(Join(tree, "lib")), (std::vector<std::string>{SharedName("libcore")}));
     // The tree runs as laid out: bin/tool finds lib/libcore.so through its
     // rpath $ORIGIN/../lib (DSL-037 rule 11).
     EXPECT_EQ(runProgram(Join(tree, "bin/tool")), "42\n");
@@ -780,7 +794,7 @@ TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
     ASSERT_EQ(links.size(), 1u);
-    EXPECT_NE(args(*links[0]).find("libutility.so"), std::string::npos) << args(*links[0]);
+    EXPECT_NE(args(*links[0]).find(SharedName("libutility")), std::string::npos) << args(*links[0]);
     EXPECT_EQ(args(*links[0]).find("libbase.a"), std::string::npos) << args(*links[0]);
     EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
 }
@@ -860,11 +874,15 @@ TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return twice(a()) - 2; }\n");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // On macOS a program's debug information stays in its objects.
     std::string info = jolt::testing::DebugSections(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")));
-    EXPECT_NE(info.find("/jolt/deps/linux-amd64-gcc/lib/headers/include"), std::string::npos) << "in the debug information";
+    if (!OnMacOS) {
+        EXPECT_NE(info.find("/jolt/deps/linux-amd64-gcc/lib/headers/include"), std::string::npos) << "in the debug information";
+    }
     std::string bytes = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
     EXPECT_EQ(bytes.find(ws), std::string::npos) << "the real workspace path is embedded";
-    EXPECT_EQ(bytes.find(cache), std::string::npos) << "the real job directories are embedded";
+    const auto at = bytes.find(cache);
+    EXPECT_EQ(at, std::string::npos) << "the real job directories are embedded: " << bytes.substr(std::min(at, bytes.size()), 300).c_str();
 }
 
 namespace {
@@ -1340,6 +1358,7 @@ TEST_F(CxxRulesTest, CXX002_S15_ADependentTasksCompilesDontSeeTheLibrarysCxxCand
 }
 
 TEST_F(CxxRulesTest, CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLibsInALinkGroupOnLinux) {
+    if (OnMacOS) GTEST_SKIP() << "Apple's linker has no link groups (CXX-004 rule 14)";
     JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
@@ -1361,6 +1380,7 @@ TEST_F(CxxRulesTest, CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLib
 }
 
 TEST_F(CxxRulesTest, CXX003_S07_OnLinuxTheDependenciesArchivesAndLibsAreLinkedInALinkGroup) {
+    if (OnMacOS) GTEST_SKIP() << "Apple's linker has no link groups (CXX-004 rule 14)";
     JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-Wl,--gc-sections\"]\n}\n");
     auto r = run({"app"}, true);

@@ -62,7 +62,7 @@ config linux-amd64-gcc {
     // A file last modified an hour ago, so that the index trusts its time
     // (DIST-001's 2 s rule).
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WriteFile(Join(ws, rel), rel.ends_with("jolt.workspace") ? OfThisMachine(text) : text);
         SetModTime(Join(ws, rel), gopp::time::Now().UnixNano() - 3600LL * 1000000000LL);
     }
     SessionResult run(std::vector<std::string> requests, bool jobs, bool evaluate = false) {
@@ -486,6 +486,7 @@ TEST_F(KeptEvaluationTest, ENGINE020_AnotherDefaultOfAParameterIsEvaluated) {
 // no program's content, so the kept evaluation is used, and the job that
 // runs the program gets another fingerprint and runs again.
 TEST_F(KeptEvaluationTest, ENGINE020_AProgramReplacedWhereItIsRunsItsJobsAgainFromTheKeptEvaluation) {
+    if (OnMacOS) GTEST_SKIP() << "macOS' /bin/sh, copied, runs /bin/bash, which the job doesn't name";
     JOLT_SKIP_LINUX_WORKSPACE();
     auto [sh, lerr] = gopp::os::exec::LookPath("sh");
     if (lerr) GTEST_SKIP() << "no sh on PATH";
