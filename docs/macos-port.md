@@ -98,6 +98,12 @@ Jolt names the paths as on Linux:
   knows its SDK by itself.
 - **Homebrew's GCC** comes without `as`, `ld` and `ar`: it uses those of the
   selected Xcode (IDENT-001 rule 9).
+- **Rust with Homebrew's GCC**: a panic ends the program, "failed to
+  initiate panic, error 5". GCC passes `-no_compact_unwind` to Apple's
+  linker, and the Rust standard library for arm64 has no other unwind
+  tables. Apple's clang doesn't pass it, so link Rust programs with clang
+  (tried on 2026-12-30 with GCC 16 and Xcode 16.4: without the option, GCC's
+  program catches its panic too).
 - **System libraries** are `.tbd` files in the SDK, which describe what is in
   the dyld shared cache only (DSL-018 rule 6). `libc.tbd`, `libm.tbd` and
   their like are the one system library by other names, and need no

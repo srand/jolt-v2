@@ -73,6 +73,13 @@ The first block defines two toolchains based on the builtin `rust`:
 target. The configuration `linux-amd64` names the builtin `rust` itself,
 after the C/C++ toolchain `gcc`.
 
+On macOS, name `clang` there, Apple's compiler, and not `gcc`. The C/C++
+toolchain links the Rust program, and GCC tells Apple's linker to leave out
+the tables that Rust needs to unwind the stack. A program that GCC linked
+runs, but its first panic ends it with `failed to initiate panic`, even
+where the program would catch the panic. In `cargo test`, a test that fails
+then ends the whole run, and the report doesn't name it.
+
 Jolt finds the toolchain on the machine:
 
 - It is the `rustc` and `cargo` on `PATH`. In a workspace with a
