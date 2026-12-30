@@ -1,10 +1,11 @@
 // End-to-end tests of rule.ninja (NINJA-001): a handwritten build.ninja,
 // hello, built as one job per edge or as one opaque ninja job. They need
-// ninja and the gcc toolchain's cc on the machine.
+// ninja and the gcc toolchain's gcc on the machine.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
@@ -34,9 +35,9 @@ config linux-amd64-gcc {
 // hello/build.ninja of the Background: main.c and util.c compiled with cc
 // and linked into hello.
 std::string helloNinja(const std::string& extra = "", const std::string& compileExtra = "") {
-    return "rule cc\n  command = cc -c $in -o $out" + std::string(compileExtra.empty() ? "" : " " + compileExtra) +
+    return "rule cc\n  command = gcc -c $in -o $out" + std::string(compileExtra.empty() ? "" : " " + compileExtra) +
            "\n  description = CC $out\n" + (compileExtra.empty() ? std::string() : "  deps = gcc\n  depfile = $out.d\n") +
-           "rule link\n  command = cc $in -o $out\n  description = LINK $out\n"
+           "rule link\n  command = gcc $in -o $out\n  description = LINK $out\n"
            "build main.o: cc main.c\nbuild util.o: cc util.c\nbuild hello: link main.o util.o\n" +
            extra;
 }
@@ -50,7 +51,7 @@ protected:
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        for (const char* p : {"ninja", "cc"}) {
+        for (const char* p : {"ninja", "gcc"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
         if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
@@ -73,7 +74,7 @@ protected:
         if (!base.empty()) RemoveAll(base);
     }
 
-    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), rel == "jolt.workspace" ? OfThisMachine(text) : text); }
     std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
 
     SessionResult run(std::vector<std::string> requests) {
@@ -156,7 +157,7 @@ TEST_F(NinjaTest, NINJA001_S04_ABuildFileAnotherJobGenerates) {
   use host.jolttest
   job {
     outputs = ["out/build.ninja"]
-    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -c $in -o $out\nrule link\n  command = cc $in -o $out\nbuild main.o: cc ${srcdir}/main.c\nbuild util.o: cc ${srcdir}/util.c\nbuild gen: link main.o util.o\n"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = gcc -c $in -o $out\nrule link\n  command = gcc $in -o $out\nbuild main.o: cc ${srcdir}/main.c\nbuild util.o: cc ${srcdir}/util.c\nbuild gen: link main.o util.o\n"]
   }
   provide file = outputs("build.ninja")[0]
 }
@@ -284,7 +285,7 @@ TEST_F(NinjaTest, NINJA001_APhonyTargetStandsForItsOutputsAndEnvReachesTheJobs) 
 TEST_F(NinjaTest, NINJA001_AnInputOutsideTheBuildDirectoryIsReadFromTheWorkspace) {
     write("common/util.c", "int util(void) { return 0; }\n");
     write("hello/build.ninja",
-          "rule cc\n  command = cc -c $in -o $out\nrule link\n  command = cc $in -o $out\n"
+          "rule cc\n  command = gcc -c $in -o $out\nrule link\n  command = gcc $in -o $out\n"
           "build main.o: cc main.c\nbuild util.o: cc ../common/util.c\nbuild hello: link main.o util.o\n");
     auto r = run({"hello"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -295,8 +296,8 @@ TEST_F(NinjaTest, NINJA001_AnInputOutsideTheBuildDirectoryIsReadFromTheWorkspace
 // content (rule 9): changing it runs the compile again. An edge that reads
 // ../common/util.c makes the workspace the tree the build file reaches.
 TEST_F(NinjaTest, NINJA001_AHeaderReachedThroughDotDotRerunsTheCompile) {
-    write("hello/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
-                               "rule link\n  command = cc $in -o $out\n"
+    write("hello/build.ninja", "rule cc\n  command = gcc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                               "rule link\n  command = gcc $in -o $out\n"
                                "build main.o: cc main.c\nbuild util.o: cc ../common/util.c\nbuild hello: link main.o util.o\n");
     write("common/util.c", "int util(void) { return 0; }\n");
     write("common/c.h", "#define ANSWER 0\n");
@@ -344,8 +345,8 @@ TEST_F(NinjaTest, NINJA001_AHeaderOutsideTheReachedTreeIsntReadableOrCounted) {
 // to it reruns the compile.
 TEST_F(NinjaTest, NINJA001_AbsoluteWorkspacePathsExtendTheTree) {
     write("proj/jolt.build", "task abs {\n  use rule.ninja\n}\n");
-    write("proj/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -I" + Join(ws, "lib/include") + " -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
-                              "rule link\n  command = cc $in -o $out\nbuild a.o: cc " + Join(ws, "lib/a.c") + "\nbuild abs: link a.o\n");
+    write("proj/build.ninja", "rule cc\n  command = gcc -MD -MF $out.d -I" + Join(ws, "lib/include") + " -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                              "rule link\n  command = gcc $in -o $out\nbuild a.o: cc " + Join(ws, "lib/a.c") + "\nbuild abs: link a.o\n");
     write("lib/a.c", "#include \"x.h\"\nint main(void) { return ANSWER; }\n");
     write("lib/include/x.h", "#define ANSWER 0\n");
     const std::string abs = "abs@linux-amd64-gcc";
@@ -366,8 +367,8 @@ TEST_F(NinjaTest, NINJA001_AbsoluteWorkspacePathsExtendTheTree) {
 // a.h beside it (rule 6), and a change to a.h reruns the compile (rule 9).
 TEST_F(NinjaTest, NINJA001_ABuildDirectoryBesideItsSources) {
     write("build/jolt.build", "task app {\n  use rule.ninja\n}\n");
-    write("build/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
-                               "rule link\n  command = cc $in -o $out\nbuild a.o: cc ../src/a.c\nbuild app: link a.o\n");
+    write("build/build.ninja", "rule cc\n  command = gcc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                               "rule link\n  command = gcc $in -o $out\nbuild a.o: cc ../src/a.c\nbuild app: link a.o\n");
     write("src/a.c", "#include \"a.h\"\nint main(void) { return ANSWER; }\n");
     write("src/a.h", "#define ANSWER 0\n");
     const std::string app = "app@linux-amd64-gcc";
@@ -388,8 +389,8 @@ TEST_F(NinjaTest, NINJA001_ABuildDirectoryBesideItsSources) {
 // header its depfile lists.
 TEST_F(NinjaTest, NINJA001_TwoLevelsUpFromTheBuildDirectory) {
     write("x/y/jolt.build", "task two {\n  use rule.ninja\n}\n");
-    write("x/y/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
-                             "rule link\n  command = cc $in -o $out\nbuild main.o: cc main.c\nbuild l.o: cc ../../lib/l.c\nbuild two: link main.o l.o\n");
+    write("x/y/build.ninja", "rule cc\n  command = gcc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                             "rule link\n  command = gcc $in -o $out\nbuild main.o: cc main.c\nbuild l.o: cc ../../lib/l.c\nbuild two: link main.o l.o\n");
     write("x/y/main.c", "#include \"../../lib/l.h\"\nint main(void) { return l() + EXTRA; }\n");
     write("lib/l.h", "#define EXTRA 0\nint l(void);\n");
     write("lib/l.c", "int l(void) { return 0; }\n");
@@ -439,7 +440,7 @@ TEST_F(NinjaTest, NINJA001_AFileOfADependencysStagedArtifact) {
   use host.jolttest
   job {
     outputs = ["out/build.ninja"]
-    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -include ${hdr} -c $in -o $out\nrule link\n  command = cc $in -o $out\nbuild main.o: cc ${srcdir}/main.c | ${hdr}\nbuild gen: link main.o\n"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = gcc -include ${hdr} -c $in -o $out\nrule link\n  command = gcc $in -o $out\nbuild main.o: cc ${srcdir}/main.c | ${hdr}\nbuild gen: link main.o\n"]
   }
   provide file = outputs("build.ninja")[0]
 }
@@ -472,7 +473,7 @@ TEST_F(NinjaTest, DSL037_AnEdgeReadsTheRootOfADependencysLaidOutArtifact) {
   use host.jolttest
   job {
     outputs = ["out/build.ninja"]
-    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -I ${d}/include -c $in -o $out\nrule link\n  command = cc $in -o $out\nbuild main.o: cc ${srcdir}/main.c | ${d}\nbuild gen: link main.o\n"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = gcc -I ${d}/include -c $in -o $out\nrule link\n  command = gcc $in -o $out\nbuild main.o: cc ${srcdir}/main.c | ${d}\nbuild gen: link main.o\n"]
   }
   provide file = outputs("build.ninja")[0]
 }
@@ -502,7 +503,7 @@ TEST_F(NinjaTest, NINJA001_TheOpaqueImportJobIsShownAndFailsForAnUnknownTargetOf
   use host.jolttest
   job {
     outputs = ["out/build.ninja"]
-    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -c $in -o $out\nbuild main.o: cc main.c\n"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = gcc -c $in -o $out\nbuild main.o: cc main.c\n"]
   }
   provide file = outputs("build.ninja")[0]
 }

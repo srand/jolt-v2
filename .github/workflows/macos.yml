@@ -131,6 +131,10 @@ jobs:
           # GCC runs Apple's assembler, linker and archiver, not /usr/bin's
           # stand-ins, which look for the developer directory first.
           for p in as ld ar; do ln -sf "$(xcrun -f $p)" "$gcc/$p"; done
+          # googletest where the tests' toolchain finds it: with GCC's own.
+          prefix="$(brew --prefix gcc)"
+          cp -R "$RUNNER_TEMP/deps/include/gtest" "$(echo "$prefix"/include/c++/*)/"
+          cp "$RUNNER_TEMP"/deps/lib/libgtest*.a "$prefix/lib/gcc/current/"
           # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
           export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
           python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt

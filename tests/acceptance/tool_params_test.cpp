@@ -119,7 +119,13 @@ TEST_F(ToolParamsTest, DSL008_S52_AToolParamDefaultsToAHostProgram) {
     // The identity of the host program idlc is part of the job's
     // fingerprint: another idlc runs the job again (DSL-015).
     EXPECT_TRUE(ran(run({"api"}), "api@").empty()) << printed;
-    ASSERT_TRUE(AppendFile(Join(base, std::string("bin/idlc") + jolt::testing::ExeSuffix), "another build"));
+    // A new file in its place, as an installation makes: macOS kills a
+    // program changed in place after it ran, by its signature.
+    const std::string idlc = Join(base, std::string("bin/idlc") + jolt::testing::ExeSuffix);
+    CopyFile(idlc, idlc + ".new");
+    Chmod(idlc + ".new", 0755);
+    ASSERT_TRUE(AppendFile(idlc + ".new", "another build"));
+    ASSERT_FALSE(gopp::os::Rename(idlc + ".new", idlc));
     auto again = run({"api"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
     EXPECT_EQ(ran(again, "api@").size(), 1u) << printed;

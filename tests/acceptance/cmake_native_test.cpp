@@ -5,6 +5,7 @@
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/archive/tar.hpp>
@@ -108,7 +109,7 @@ protected:
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
     static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
-        WriteFile(Join(root, rel), text);
+        WriteFile(Join(root, rel), rel == "jolt.workspace" ? OfThisMachine(text) : text);
     }
     static void miniProject(const std::string& root) {
         writeIn(root, "jolt.workspace", workspaceText);

@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
             if (d) fclose(d);
         } else if (argv[i][0] != '-' && (ends(argv[i], ".c") || ends(argv[i], ".cpp"))) src = argv[i];
     }
-    if (!out && argc > 2 && !strcmp(argv[1], "rcsD")) out = argv[2];
+    if (!out && argc > 2 && !strncmp(argv[1], "rcs", 3)) out = argv[2];
     if (src && sysroot && ends(src, "/check.c") && has(sysroot, "KILL")) raise(SIGKILL);
     if (src && sysroot) {
         FILE* in = fopen(src, "r");
@@ -198,7 +198,7 @@ protected:
 
     // A file last modified an hour ago, so that the index trusts its time.
     void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+        WorkspaceTest::write(rel, text);
         SetModTime(Join(ws, rel), gopp::time::Now().UnixNano() - 3600LL * 1000000000LL);
     }
 

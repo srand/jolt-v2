@@ -1076,7 +1076,7 @@ int main(int argc, char** argv) {
             if (d) fclose(d);
         }
     }
-    if (!out && argc > 2 && !strcmp(argv[1], "rcsD")) out = argv[2];
+    if (!out && argc > 2 && !strncmp(argv[1], "rcs", 3)) out = argv[2];
     if (!out) return 0;
     FILE* f = fopen(out, "w");
     if (!f) return 1;

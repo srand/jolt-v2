@@ -330,7 +330,7 @@ config linux-amd64-gcc {
     write("pkg/a.cpp", "int a() { return 1; }\n");
     const std::string inst = "pkg@linux-amd64-gcc";
     for (const auto& [shared, kind, file] : std::vector<std::tuple<std::string, std::string, std::string>>{
-             {"false", "cxx.archive", "libpkg.a"}, {"true", "cxx.link", "libpkg.so"}}) {
+             {"false", "cxx.archive", "libpkg.a"}, {"true", "cxx.link", OnMacOS ? "libpkg.dylib" : "libpkg.so"}}) {
         SCOPED_TRACE(shared);
         write("pkg/jolt.build", "task pkg {\n  out = use rule.cxx.library {\n    sources = [\"a.cpp\"]\n    shared  = " + shared +
                                     "\n  }\n  use rule.test.copy { file = out.library[0] }\n}\n");

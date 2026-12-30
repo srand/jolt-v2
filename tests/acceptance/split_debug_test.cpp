@@ -75,7 +75,7 @@ protected:
     }
 
     static void workspace(const std::string& dir) {
-        WriteFile(Join(dir, "jolt.workspace"), workspaceText);
+        WriteFile(Join(dir, "jolt.workspace"), OfThisMachine(workspaceText));
         WriteFile(Join(dir, "build/rules/system.rules"), "syslib googletest { libs = [\"gtest\"] }\n");
         WriteFile(Join(dir, "jolt.build"), buildText);
         WriteFile(Join(dir, "core/core.h"), "#pragma once\nint core();\n");

@@ -29,6 +29,12 @@ inline std::string FreshDir(const std::string& prefix) {
     return dir;
 }
 
+#if defined(__APPLE__)
+inline constexpr bool OnMacOS = true;
+#else
+inline constexpr bool OnMacOS = false;
+#endif
+
 // A workspace's configurations for Linux as ones for the machine that runs
 // the tests, on macOS, whose toolchain builds nothing for Linux. Their names
 // stay.
