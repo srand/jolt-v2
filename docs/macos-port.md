@@ -74,14 +74,47 @@ Jolt names the paths as on Linux:
 - The tests that are known to fail are on
   `scripts/macos_known_failures.txt`, under their reasons, as Windows' are on
   theirs. The job fails when another test fails, or when one of them passes.
-- The tests' gcc toolchain is Homebrew's: `macos.yml` puts links to it, and
-  to Apple's `as`, `ld` and `ar`, first on PATH, as macOS' `/usr/bin/g++` is
-  Apple's clang. A test of what only Linux has skips
-  (`JOLT_SKIP_LINUX_WORKSPACE`).
+- The tests' gcc toolchain is Homebrew's: `macos.yml` puts links to it first
+  on PATH, as macOS' `/usr/bin/g++` is Apple's clang. Where no other g++ is on
+  PATH, the tests that need one skip (`JOLT_SKIP_LINUX_WORKSPACE`).
+- The tests' workspaces are written for Linux. On macOS, a workspace that a
+  test writes becomes one for macOS on arm64, with the names of its
+  configurations kept (`OfThisMachine` in `tests/sandbox/workspace.hpp`). A
+  test of what Jolt does for Linux calls `keepConfigs()`.
 - macOS' malloc overwrites what is freed: the tests there found uses of
   freed memory that pass on Linux.
 - A test server's handler that sleeps must not outlive its test: it enters
   the fixture's `HandlerGate` (`tests/sandbox/handler_gate.hpp`).
+
+## Toolchains
+
+- **Apple's stand-ins**: `/usr/bin/make`, `git`, `clang` and others only look
+  for the tool of their name in Xcode, which they can't do in a job. They are
+  known by the library `libxcselect` that they load. Jolt asks `xcrun -f` for
+  the tool and uses that one (DSL-015 rule 9).
+- **The SDK**: Xcode's `clang` finds no headers unless `SDKROOT` names the
+  SDK, which the stand-in sets, and so does Jolt. `rustc` would run `xcrun`
+  for it, so Rust jobs get `SDKROOT` too (RUST-001 rule 3). Homebrew's GCC
+  knows its SDK by itself.
+- **Homebrew's GCC** comes without `as`, `ld` and `ar`: it uses those of the
+  selected Xcode (IDENT-001 rule 9).
+- **System libraries** are `.tbd` files in the SDK, which describe what is in
+  the dyld shared cache only (DSL-018 rule 6). `libc.tbd`, `libm.tbd` and
+  their like are the one system library by other names, and need no
+  declaration (SANDBOX-001 rule 3).
+- **Archives**: Apple's `ar` has no `D`, so it writes times and owners into
+  an archive. Jolt sets them to fixed values when the job ends
+  (`src/cxx/archive.cpp`, CXX-004 rule 13).
+- **Debug information** stays in the object files, which a program names by
+  their paths. Those are fixed in what is stored (CXX-001 rule 5) and the
+  files aren't kept beside the program, so to debug one, build it with
+  `cxx.split_debug` and Apple's clang, which makes a dSYM (CXX-015).
+- **What CMake looks for** on a Mac (`sw_vers`, `xcrun`, `xcode-select`,
+  `brew` and the directories above the project) is blocked, and an audit
+  doesn't report it (CMAKE-001 rule 24).
+- **Apple's LibreSSL**, which `cargo` loads, ends the program when it can't
+  open `/etc/ssl/openssl.cnf`, so jobs may read it (SANDBOX-002 rule 13).
+  Homebrew's OpenSSL, which its node loads, goes by `OPENSSL_CONF`.
 
 ## Milestones
 

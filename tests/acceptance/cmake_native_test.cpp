@@ -434,6 +434,36 @@ TEST_F(CMakeNativeTest, CMAKE002_S10_TwoWorkspacesGiveTheSameJobsAndOutputs) {
     }
 }
 
+#if defined(__APPLE__)
+// The jobs' private directories have other names in each workspace, which
+// nothing that they write tells.
+TEST_F(CMakeNativeTest, CMAKE002_S17_TheJobsOfAProjectSeeItInPrivateDirectories) {
+    auto project = [&] {
+        miniProject(ws);
+        write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir   = \"src\"\n  cmake.programs = [\"app\"]\n}\n");
+        write("third_party/mini/src/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(mini C)\nadd_executable(app app.c)\n"
+                                                     "target_compile_definitions(app PRIVATE DATA_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/data\")\n"
+                                                     "install(TARGETS app)\n");
+        write("third_party/mini/src/app.c", "#include <stdio.h>\nint main(void) { puts(DATA_DIR); return 0; }\n");
+    };
+    project();
+    auto first = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    const auto firstTree = tree(out("mini"));
+    const auto firstFps = edgeFingerprints(first);
+    useWorkspace(Join(base, "elsewhere/other-ws"), Join(base, "other-cache"));
+    project();
+    auto second = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_FALSE(firstFps.empty());
+    EXPECT_EQ(edgeFingerprints(second), firstFps);
+    EXPECT_TRUE(tree(out("mini")) == firstTree);
+    auto said = jolt::ident::Output({out("mini/cmake/install/bin/app")});
+    ASSERT_TRUE(said);
+    EXPECT_EQ(*said, "/private/tmp/jolt-job-000000000000/src/data\n");
+}
+#endif
+
 TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
     auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(Join(ws, "third_party/mini/src"), "mini-1.0"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +

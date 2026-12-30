@@ -826,6 +826,10 @@ requirements:
       - src/dsl/classes.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
+      - src/ident/macho.hpp
+      - src/ident/macho.cpp
+      - src/ident/run.cpp
+      - src/ident/fingerprint.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/host_grant_test.cpp#DSL015
@@ -857,6 +861,12 @@ requirements:
       # PATH (Executor::host).
       - kind: unit
         ref: tests/engine/lookup_test.cpp#LookupTest.DSL015
+      # Rule 9, S11: the stand-ins, on every OS, and the tool behind one,
+      # on macOS (macos.yml).
+      - kind: unit
+        ref: tests/ident/macho_test.cpp#MachOTest.DSL015
+      - kind: unit
+        ref: tests/ident/macho_test.cpp#MachO.DSL015
   - id: IDENT-001
     # Rule 13, per machine: besides the identity's digest
     # (CachedToolchainIdentity, by size and modification time), what
@@ -878,6 +888,8 @@ requirements:
       - src/ident/go.cpp
       - src/ident/run.cpp
       - src/engine/execute.cpp
+      - src/ident/macho.hpp
+      - src/ident/macho.cpp
     evidence:
       - kind: unit
         ref: tests/ident/go_test.cpp#IDENT001
@@ -917,6 +929,9 @@ requirements:
         ref: tests/ident/ident_test.cpp#IDENT001.TheLinkersTraceFilesAreAClangToolchainsRuntimeFilesNotPrograms
       - kind: integration
         ref: tests/ident/ident_test.cpp#IDENT001.S16_AStaticLinksAndLibcxxsFilesArePartOfAClangToolchainsIdentity
+      # Rule 9, S17: on macOS (macos.yml).
+      - kind: unit
+        ref: tests/ident/macho_test.cpp#MachO.IDENT001
   - id: CACHE-001
     implementation:
       - src/cache/local.hpp
@@ -1385,6 +1400,7 @@ requirements:
       - src/ident/macho.hpp
       - src/ident/macho.cpp
       - src/sandbox/sandbox.cpp
+      - src/ident/fingerprint.cpp
     evidence:
       # Rule 14, macOS: S13, S31 and S34 as macOS logs them, on every OS; S32
       # to S36 also in the sandbox itself (SandboxTest, macos.yml).
@@ -1527,6 +1543,9 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S30_AJobRunsAProgramBuiltAgainstANixLibstdcxxItsRunpathNames
       - kind: unit
         ref: tests/ident/ident_test.cpp#SANDBOX001.SharedLibrariesFollowTheRunpathAndLeaveOutWhatIsntFound
+      # S38, on Linux too.
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.SANDBOX001_S38
   - id: ENGINE-004
     # Rule 15: LocalCache::ExtractFile with Place::out tries FICLONE (go++'s
     # unix::IoctlFileClone), then a hard link to the cache's read-only file,
@@ -1897,6 +1916,8 @@ requirements:
       - src/sandbox/windows.cpp
       - src/sandbox/windows_plan.cpp
       - src/sandbox/windows_session.cpp
+      - src/sandbox/darwin.cpp
+      - src/sandbox/darwin_plan.cpp
     evidence:
       - kind: unit
         ref: tests/sandbox/windows_plan_test.cpp#SANDBOX002
@@ -1906,6 +1927,10 @@ requirements:
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
       - kind: integration
         ref: tests/sandbox/windows_session_test.cpp#WindowsSessionTest
+      # S10 as macOS logs it, on every OS; S13 in SandboxTest on macOS
+      # (macos.yml).
+      - kind: unit
+        ref: tests/sandbox/darwin_plan_test.cpp#DarwinPlan.SANDBOX002
   - id: SANDBOX-003
     implementation:
       - src/sandbox/sandbox.hpp
@@ -2339,11 +2364,17 @@ requirements:
       - src/dsl/rules.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
+      - src/ident/fingerprint.cpp
+      - src/ident/macho.hpp
+      - src/ident/macho.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL018
       - kind: unit
         ref: tests/dsl/syslib_test.cpp#DSL018
+      # Rule 6, macOS.
+      - kind: unit
+        ref: tests/ident/macho_test.cpp#MachO.DSL018
   - id: IDENT-002
     implementation:
       - src/ident/fingerprint.cpp
@@ -4335,6 +4366,10 @@ requirements:
       # S32: share/cmake beside the program, and no share/cmake-<version>.
       - kind: acceptance
         ref: tests/acceptance/hosts_test.cpp#HostDirsTest.CMAKE001_S32_HomebrewsCMakeIsFoundWithItsDataDirectory
+      # Rule 24, S33 and S34: which checks, on every OS; CMakeTest on macOS
+      # (macos.yml).
+      - kind: unit
+        ref: tests/cmake/native_test.cpp#CMAKE001
   - id: CMAKE-002
     implementation:
       - src/cmake/native.hpp
@@ -4354,6 +4389,7 @@ requirements:
       - src/sandbox/linux.cpp
     # Rule 7: a URL in a command, "<scheme>://...", names no path; the path
     # after "file://" is checked (ninja::Import, CMAKE002.S09).
+      - src/sandbox/darwin.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002

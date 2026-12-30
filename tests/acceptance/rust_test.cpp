@@ -336,6 +336,18 @@ TEST_F(RustTest, RUST001_S01_ARustBinaryIsBuiltAndPublishedAsTheTasksProgram) {
     EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello\n");
 }
 
+#if defined(__APPLE__)
+// Rule 3: without SDKROOT, rustc runs xcrun, which an audit reports.
+TEST_F(RustTest, RUST001_S16_RustcIsToldWhereApplesSdkIs) {
+    write("tool/build.rs", "fn main() {\n    println!(\"cargo:rustc-env=SDK={}\", std::env::var(\"SDKROOT\").unwrap_or_default());\n}\n");
+    write("tool/src/main.rs", "fn main() {\n    println!(\"{}\", env!(\"SDK\"));\n}\n");
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string sdk = runProgram(out("tool/bin/tool"));
+    EXPECT_TRUE(sdk.starts_with("/") && sdk.ends_with(".sdk\n")) << sdk;
+}
+#endif
+
 // IDENT-003 rule 1 and S08, ENGINE-006 rule 23: the rust toolchain's
 // discovery is reported as toolchain.discover <configuration> rust, at the
 // default level when rustc ran; the next build keeps it, and says so at the
