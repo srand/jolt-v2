@@ -3,113 +3,69 @@
 # (scripts/windows_tests.py). They run, and the job fails when one that is
 # listed by its full name passes: remove its line. Add a line only for a
 # failure that is understood, under its reason.
-#
-# Most are milestone 3's (docs/macos-port.md): the toolchains.
 
-# The builtin rule or toolchain shows a job something at a fixed path below /jolt
-# (CMake, npm, coverage, ninja, autotools, .NET), which macOS can't (SANDBOX-001
-# rule 18).
-AutotoolsTest.AUTOTOOLS001_AChangeOfCpusDoesntBuildTheProjectAgain
+# The runner has no autoreconf.
 AutotoolsTest.AUTOTOOLS001_S03_TheSourcesComeFromADownloadOfTheSameTask
-AutotoolsTest.AUTOTOOLS001_S05_ArgsComeAfterTheRulesOwnArguments
-AutotoolsTest.AUTOTOOLS001_S06_TheTasksLibrariesComeFromItsInstalledPkgConfigModule
-AutotoolsTest.AUTOTOOLS001_S10_TheCpusTheBuildJobIsGivenDontChangeTheFingerprints
-AutotoolsTest.AUTOTOOLS001_S12_AConfigureThatReachesTheNetworkFailsItsJob
-AutotoolsTest.AUTOTOOLS001_S13_ALibraryInLibsThatIsntInstalledFailsTheBuildJob
+
+# Running a program through a symbolic link: macOS logs that the link was
+# read, not that a program was to be run, so an audit doesn't name it. The
+# program doesn't run all the same.
+AuditTest.SANDBOX011_S06_WithoutAnAuditAJobIsConfinedAllTheSame
 AutotoolsTest.AUTOTOOLS001_S17_TheFallbackUtilitiesNeedNoGrantAndOtherProgramsDo
-AutotoolsTest.AUTOTOOLS001_S18_AWorkspaceDefinitionOfAUtilityIsUsedInsteadOfTheFallback
-AutotoolsTest.AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNotSandboxViolations
-AutotoolsTest.AUTOTOOLS001_S20_TheFileTheSonameNamesIsCopiedBesideTheSharedLibrary
-AutotoolsTest.AUTOTOOLS001_TheWorkDirectoryIsntPartOfTheBuildJobsArtifact
-CMakeIntegrationTest.CMAKE001_ASharedLibraryHasAnUnversionedSoname
-CMakeIntegrationTest.CMAKE001_TheUnixMakefilesGeneratorUsesMake
-CMakeNativeTest.CMAKE002_S16_ATargetsVersionedLinksAreMadeInTheJobThatBuildsTheTarget
-CMakeNativeTest.SANDBOX001_S17_ADownloadedSourceTreeIsShownToEachJobWithoutACopy
-CMakePkgConfigTest.CMAKE001_S23_ATasksLibrariesAndTheirLinkOrderComeFromItsInstalledModules
-CMakePkgConfigTest.CMAKE001_S23_AnOpaqueCmakeJobResolvesItsModulesToo
-CMakePkgConfigTest.CMAKE001_S24_AModulesRequirementsAreFoundInADependencysInstall
-CMakePkgConfigTest.CMAKE001_S25_AModuleTheProjectDoesntInstallFailsTheJob
-CMakePkgConfigTest.CMAKE001_S28_WithPkgconfigTheArchiveArtifactNamesTheFileThatListsTheLibraries
-CMakeSameTaskTest.CMAKE001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
-CMakeTest.CMAKE001_S01_TheInstalledTreeIsTheTasksArtifact
-CMakeTest.CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrary
-CMakeTest.CMAKE001_S06_ACMakeDependencyIsFoundWithFindPackage
-CMakeTest.CMAKE001_S07_AFileOutsideSrcdirDoesntRebuildTheProject
-CMakeTest.CMAKE001_S08_ADeclaredLibraryThatIsntInstalledFailsTheJob
-CMakeTest.CMAKE001_S11_TwoWorkspacesInstallByteIdenticalTrees
-CMakeTest.CMAKE001_S12_AnInstalledProgramIsUsedAsATool
-CMakeTest.CMAKE001_S15_AChangedSourceBelowSrcdirRebuildsTheProject
-CMakeTest.CMAKE001_S16_ADownloadedSourceTreeIsBuilt
-CMakeTest.CMAKE001_S18_WithoutCmakeOpaqueRuleCmakeBuildsOneJobPerEdge
-CMakeTest.CMAKE001_S19_CmakeOpaqueTrueSelectsTheSingleCmakeJob
-CMakeTest.CMAKE001_S21_ACustomCommandRunsADeclaredHostProgramInTheCmakeJob
-CMakeTest.CMAKE001_S29_ACMakeDependencysDependencyIsFoundWithFindPackage
-CMakeTest.CMAKE001_S30_ACxxExecutableCompilesAndLinksAgainstACMakeLibraryThroughADependency
-CMakeTest.DSL002_S05_APathDefaultOfABuiltinRuleIsRelativeToTheTasksRecipeDirectory
-CMakeTest.DSL002_S06_ASubdirectoryOfADependencysArtifactIsNamedWithSlash
-CMakeTest.DSL008_S51_CMakeInstallFeedsALaterRuleOfTheSameTask
-CMakeTestsTest.CMAKE003_S02_ATestJobStagesTheProgramAndTheSharedLibraryItLinks
+
+# In the job's private directory a file that wasn't declared doesn't exist,
+# which no audit reports.
 CMakeTestsTest.CMAKE003_S12_ATestThatReadsASourceFileOutsideTestDataFailsWithTheSandboxsError
-CMakeTestsTest.CMAKE003_S13_AFixturesSetupTestRunsInTheJobOfATestThatRequiresIt
+
+# Not examined yet, and perhaps faults of Jolt's: the program doesn't run with
+# the shared library of a CMake project that sets SOVERSION, and include
+# directories of a placed toolchain task are missing.
+CMakeIntegrationTest.CMAKE001_ASharedLibraryHasAnUnversionedSoname
 CompdbSdkTest.IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeDirectoriesAreNamed
-NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
-PatchTest.PATCH001_S09_OneTaskDownloadsPatchesAndBuilds
-
-# Apple's ar has no D, which cxx.archive passes.
-BuildOptionsTest.CXX013_S01_PresetCxxLtoOptimizesAtLinkTimeWithGcc
-ChecksTest.DSL044_S09_JoltInspectShowsTheChecksATaskInstanceRead
-CompdbTest.IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget
-
-# GCC's link needs the SDK's libraries, and Apple's ld has other options than
-# GNU's.
-ChecksTest.CXX019_S11_AFlagTheCompilerAcceptsAndOneItDoesntKnow
-SplitDebugTest.CXX015_PresetReleaseDebugInfoAloneDoesntSplit
-SplitDebugTest.CXX015_S10_TurningOnSplitDebugRelinksWithoutRecompiling
-
-# The runner has no googletest built with GCC.
-GoogletestTest.CXX007_S10_AProgramRunsAHostProgramTheTaskGrantsInItsUseBlock
-GoogletestTest.CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy
-GoogletestTest.ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult
-
-# The JDK's tests: its files and the system programs they copy.
-JavaTest.JAVA001_S07_TheJdksIdentityChangesTheFingerprintsOfTheJobsThatUseIt
-
-# GCC on macOS has no objcopy; splitting is for clang's dSYM (CXX-015 rule 8).
-SplitDebugTest.CXX015_S01_PresetCxxSplitDebugStripsTheProgramAndKeepsItsDebugInformation
-SplitDebugTest.CXX015_S02_TheStrippedProgramRunsAndIsTestedAsBefore
-SplitDebugTest.CXX015_S03_AnExecutablesDebugArtifactHoldsItsSharedLibrariesDebugInformation
-SplitDebugTest.CXX015_S06_DebugSectionsAreCompressedWithZstdUnlessCompressDebugIsFalse
-SplitDebugTest.CXX015_S09_SplitFilesAreByteIdenticalInAnotherWorkspace
-
-# The test is of what Linux or its GCC has.
-BuildOptionsTest.CXX013_S04_PresetCxxHardenedHardensALinuxExecutable
-CandidatesTest.IDENT002_S17_AnAssemblySourcesCandidatesCountByContent
-ChecksTest.CXX019_S07_ATypeAndAMemberOfAStruct
-ChecksTest.DSL044_ACheckInAUseBlockAFileBlockASwitchAPresetAParamsDefaultAndAClass
-ChecksTest.DSL044_TheLiteralChecksOfATaskAreDeclaredWhenItsEvaluationBegins
-TracebackTest.CXX018_S02_LineTablesAreSmallerThanFullDebugInformation
-
-# /usr/bin/g++ is Apple's clang, and the test wants the machine's gcc there.
-NamedToolchainTest.SANDBOX001_AMachineGccToolchainsJobPathHoldsNoLibraryDirectory
-NamedToolchainTest.SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell
-
-# /usr/bin/clang is a stand-in that looks for Xcode through a link that the
-# job doesn't see.
-NamedToolchainTest.SANDBOX001_S21_ALibcxxProgramWithTheMachinesClangBuilds
-
-# The tests' toolchain is a copy of Homebrew's python3, which starts the
-# Python.app of its framework, a program the job may not run.
-PythonToolchainTest.DSL031_CreatedPythonJobsRunTheInterpreterATaskProvides
-
-# The tests' toolchain is a copy of Homebrew's python3, which starts the
-# Python.app of its framework, a program the job may not run.
-PythonToolchainTest.PYTHON001_S09_ATaskProvidesTheInterpreter
 
 # A generated build.ninja names the job's own directory, which on macOS is
 # another for each job (SANDBOX-001 rule 18): the next job doesn't have it.
 NinjaTest.DSL037_AnEdgeReadsTheRootOfADependencysLaidOutArtifact
 NinjaTest.NINJA001_AFileOfADependencysStagedArtifact
 
-# Running a program through a symbolic link: macOS logs that the link was
-# read, not that a program was to be run, so an audit doesn't name it.
-AuditTest.SANDBOX011_S06_WithoutAnAuditAJobIsConfinedAllTheSame
+# GCC runs /usr/bin/make for -flto=auto, Apple's stand-in, which no job may
+# run.
+BuildOptionsTest.CXX013_S01_PresetCxxLtoOptimizesAtLinkTimeWithGcc
+
+# The tests' toolchain is a copy of Homebrew's python3, which starts the
+# Python.app of its framework, a program the job may not run.
+PythonToolchainTest.DSL031_CreatedPythonJobsRunTheInterpreterATaskProvides
+PythonToolchainTest.PYTHON001_S09_ATaskProvidesTheInterpreter
+
+# Homebrew's GCC has no dsymutil and leaves its debug information in the
+# objects; splitting is for Apple's clang there (CXX-015 rule 6).
+SplitDebugTest.CXX015_PresetReleaseDebugInfoAloneDoesntSplit
+SplitDebugTest.CXX015_S10_TurningOnSplitDebugRelinksWithoutRecompiling
+SplitDebugTest.CXX015_S01_PresetCxxSplitDebugStripsTheProgramAndKeepsItsDebugInformation
+SplitDebugTest.CXX015_S02_TheStrippedProgramRunsAndIsTestedAsBefore
+SplitDebugTest.CXX015_S03_AnExecutablesDebugArtifactHoldsItsSharedLibrariesDebugInformation
+SplitDebugTest.CXX015_S06_DebugSectionsAreCompressedWithZstdUnlessCompressDebugIsFalse
+SplitDebugTest.CXX015_S09_SplitFilesAreByteIdenticalInAnotherWorkspace
+
+# /usr/bin/g++ is Apple's clang, and the test wants the machine's gcc there.
+NamedToolchainTest.SANDBOX001_AMachineGccToolchainsJobPathHoldsNoLibraryDirectory
+NamedToolchainTest.SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell
+
+# The test is of what Linux, its GCC or its linker has, or of what its
+# sandbox does otherwise.
+AutotoolsTest.AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNotSandboxViolations
+CMakeNativeTest.SANDBOX001_S17_ADownloadedSourceTreeIsShownToEachJobWithoutACopy
+NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
+ChecksTest.DSL044_S09_JoltInspectShowsTheChecksATaskInstanceRead
+CompdbTest.IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget
+ChecksTest.CXX019_S11_AFlagTheCompilerAcceptsAndOneItDoesntKnow
+GoogletestTest.CXX007_S10_AProgramRunsAHostProgramTheTaskGrantsInItsUseBlock
+GoogletestTest.CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy
+GoogletestTest.ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult
+JavaTest.JAVA001_S07_TheJdksIdentityChangesTheFingerprintsOfTheJobsThatUseIt
+BuildOptionsTest.CXX013_S04_PresetCxxHardenedHardensALinuxExecutable
+CandidatesTest.IDENT002_S17_AnAssemblySourcesCandidatesCountByContent
+ChecksTest.CXX019_S07_ATypeAndAMemberOfAStruct
+ChecksTest.DSL044_ACheckInAUseBlockAFileBlockASwitchAPresetAParamsDefaultAndAClass
+ChecksTest.DSL044_TheLiteralChecksOfATaskAreDeclaredWhenItsEvaluationBegins
+TracebackTest.CXX018_S02_LineTablesAreSmallerThanFullDebugInformation

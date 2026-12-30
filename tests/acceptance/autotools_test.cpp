@@ -371,8 +371,11 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S03_TheSourcesComeFromADownloadOfTheSameTask)
 }
 
 TEST_F(AutotoolsTest, AUTOTOOLS001_S04_CrossCompilingPassesTheToolchainsTargetAsHost) {
+    // On macOS too, where write makes the configuration one for the machine.
+    WriteFile(Join(ws, "jolt.workspace"), workspaceText);
     auto r = run({"ffi@linux-arm64-gcc"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    write("jolt.workspace", workspaceText);
     const auto* c = jobOf(r, "ffi@linux-arm64-gcc", "autotools.configure");
     ASSERT_TRUE(c);
     const std::string a = args(*c);
@@ -390,7 +393,8 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S05_ArgsComeAfterTheRulesOwnArguments) {
     auto r = run({"ffi"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string got = configured(r, "configure.args");
-    EXPECT_TRUE(got.ends_with("PKG_CONFIG=/jolt/pkgconfig/bin/pkg-config\n--disable-docs\n--enable-shared\n")) << got;
+    const std::string shown = OnMacOS ? "/private/tmp/jolt-job-000000000000" : "/jolt";  // SANDBOX-001 rule 18
+    EXPECT_TRUE(got.ends_with("PKG_CONFIG=" + shown + "/pkgconfig/bin/pkg-config\n--disable-docs\n--enable-shared\n")) << got;
     EXPECT_LT(got.find("--disable-shared\n"), got.find("--disable-docs\n")) << got;
     EXPECT_EQ(got.find("--prefix=/\n--enable-static\n--disable-shared\nCC=/"), 0u) << got;
 }
