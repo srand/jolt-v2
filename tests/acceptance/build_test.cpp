@@ -452,6 +452,20 @@ TEST_F(BareJoltTest, ENGINE013_S01_ABareJoltBuildsTheTaskNamedDefault) {
     EXPECT_EQ(out.String().str().find("Usage:"), std::string::npos) << out.String().str();
 }
 
+// The request's job, which is done but for its end when the task instance it
+// asked for fails, ends as succeeded or, if the failure comes first, as
+// cancelled (ENGINE-003 rule 8): either is the same build.
+static std::string either(std::string s) {
+    const std::pair<std::string_view, std::string_view> same[] = {
+        {"cancelled request default", "succeeded request default"},
+        {"5 succeeded, 1 failed, 1 cancelled", "6 succeeded, 1 failed, 0 cancelled"},
+    };
+    for (const auto& [from, to] : same) {
+        if (auto at = s.find(from); at != std::string::npos) s.replace(at, from.size(), to);
+    }
+    return s;
+}
+
 TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
     JOLT_SKIP_LINUX_WORKSPACE();
     // What default requires is instantiated, so a missing dependency fails it,
@@ -464,26 +478,13 @@ TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
     std::string bare = err.String().str();
     EXPECT_NE(bare.find("\"missing\""), std::string::npos) << bare;
     EXPECT_EQ(run({"build"}), 1);
-    EXPECT_EQ(bare, err.String().str());
+    EXPECT_EQ(either(bare), either(err.String().str()));
 }
 
 TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault) {
     JOLT_SKIP_LINUX_WORKSPACE();
     write("jolt.build", "task default {\n  requires = [missing]\n}\n");
-    // Jobs run in parallel: -v's lines may come in another order. And the
-    // request's job, which is done but for its end when the task instance
-    // it asked for fails, ends as succeeded or, if the failure comes
-    // first, as cancelled (ENGINE-003 rule 8): either is the same build.
-    auto either = [](std::string s) {
-        const std::pair<std::string_view, std::string_view> same[] = {
-            {"cancelled request default", "succeeded request default"},
-            {"5 succeeded, 1 failed, 1 cancelled", "6 succeeded, 1 failed, 0 cancelled"},
-        };
-        for (const auto& [from, to] : same) {
-            if (auto at = s.find(from); at != std::string::npos) s.replace(at, from.size(), to);
-        }
-        return s;
-    };
+    // Jobs run in parallel: -v's lines may come in another order.
     auto lines = [&](std::string s) {
         std::vector<std::string> v;
         std::istringstream in(either(std::move(s)));
