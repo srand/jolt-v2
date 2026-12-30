@@ -508,11 +508,12 @@ protected:
     }
 
     // Builds the program of the images of SANDBOX-008's tests outside any
-    // image, with the machine's gcc, puts it at image/fake, and removes
+    // image, with the machine's gcc (statically, but on macOS, which has
+    // no static programs), puts it at image/fake, and removes
     // what the build left in the workspace.
     void imageProgram() {
         workspace(false);
-        write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+        write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n" + std::string(OnMacOS ? "" : "  cxx.ldflags = [\"-static\"]\n") + "}\n");
         write("fake/fake.c", jolt::testing::ImageProgramSource);
         auto built = run({"fake"}, false, Join(base, "fake-cache"));
         ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
@@ -522,11 +523,13 @@ protected:
         RemoveAll(Join(ws, ".jolt"));
     }
 
+    static constexpr const char* rustHost = OnMacOS ? "aarch64-apple-darwin" : "x86_64-unknown-linux-gnu";
+
     // The program of the images (imageProgram) as a go and a rust
     // toolchain outside any image: <base>/fake-go/bin/go, whose GOROOT is
     // <base>/fake-go, and <base>/fake-rust/bin/rustc and cargo, whose
     // sysroot is <base>/fake-rust and has the standard library of
-    // x86_64-unknown-linux-gnu; first on this process's PATH, where the
+    // rustHost, its host triple; first on this process's PATH, where the
     // client finds them (GO-001, RUST-001).
     void fakeGoAndRust() {
         write("build/rules/none.rules", "# The builtin rules only.\n");
@@ -538,7 +541,8 @@ protected:
             ASSERT_TRUE(CopyFile(fake, Join(base, dir, name)));
             ASSERT_TRUE(Chmod(Join(base, dir, name), 0755));
         }
-        WriteFile(Join(base, "fake-rust/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker"), "\n");
+        WriteFile(Join(base, "fake-rust/lib/rustlib", rustHost, "lib/marker"), "\n");
+        if (OnMacOS) WriteFile(Join(base, "fake-rust/host-triple"), std::string(rustHost) + "\n");
         RemoveAll(Join(ws, "image"));
         std::string path(gopp::os::Getenv("PATH").view());
         setEnv("PATH", Join(base, "fake-go/bin") + jolt::testing::PathSep + Join(base, "fake-rust/bin") + jolt::testing::PathSep + path);
@@ -831,7 +835,7 @@ rule peek {
     audit = true;
     auto r = run({"gen"}, true, Join(base, "remote-cache"));
     EXPECT_EQ(r.exit_code, 1) << printed << workerLogs() << schedulerLog.str();
-    EXPECT_TRUE(contains(errors(r), job + ": the sandbox forbids what it tried: connect to 93.184.216.34:443")) << errors(r) << printed << workerLogs();
+    EXPECT_TRUE(contains(errors(r), job + ": the sandbox forbids what it tried: connect to " + (OnMacOS ? "port 443" : "93.184.216.34:443"))) << errors(r) << printed << workerLogs();
     EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/out.txt")));
     // Without an audit, and with a salt so that it is another job, the
     // worker runs it without a report.
@@ -1336,8 +1340,8 @@ TEST_F(ClusterTest, NINJA001_ACompileOnAWorkerIncludesAHeaderNoEdgeNames) {
     if (!HasShell()) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/.keep", "");
     write("project/build/jolt.build", "task app {\n  use rule.ninja\n}\n");
-    write("project/build/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
-                                       "rule link\n  command = cc $in -o $out\nbuild a.o: cc ../src/a.c\nbuild app: link a.o\n");
+    write("project/build/build.ninja", "rule cc\n  command = gcc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                                       "rule link\n  command = gcc $in -o $out\nbuild a.o: cc ../src/a.c\nbuild app: link a.o\n");
     write("project/src/a.c", "#include \"../inc/x.h\"\nint main(void) { return ANSWER; }\n");
     write("project/inc/x.h", "#define ANSWER 0\n");
     remoteOnly = true;  // every job on the worker
@@ -2535,6 +2539,7 @@ TEST_F(ClusterTest, DSL026_S01_ClientConfsSettingsReplaceTheWorkspaces) {
 // places it by its execution platform only, and its fingerprint is the
 // local build's (SANDBOX-008 rule 6).
 TEST_F(ClusterTest, SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     // The image's program, built first, outside any image.
     workspace(false);
     // Its configuration names a toolchain no worker offers.
@@ -2594,6 +2599,7 @@ rule py.test {
 // same drivers inside the image and computes the local build's fingerprints
 // (SANDBOX-008 rules 3 and 6).
 TEST_F(ClusterTest, SANDBOX008_S11_AWorkerUsesTheDriversTheClientFoundInsideTheImage) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     workspace(false);
     write("build/rules/toolchains.rules", "toolchain gcc13 : gcc {\n  version = \"13\"\n  cc      = \"/opt/gcc13/bin/gcc\"\n"
                                           "  cxx     = \"/opt/gcc13/bin/g++\"\n}\n");
@@ -2637,6 +2643,7 @@ TEST_F(ClusterTest, SANDBOX008_S11_AWorkerUsesTheDriversTheClientFoundInsideTheI
 // the local build's fingerprints; the worker has no go toolchain of its
 // own to offer (SANDBOX-008 rules 3 and 6, GO-001).
 TEST_F(ClusterTest, SANDBOX008_AGoJobRunsWithTheImagesGoOnAWorker) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     workspace(false);
     write("build/rules/toolchains.rules", "toolchain go122 : go { version = \"1.22\" }\n");
     write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
@@ -2679,6 +2686,7 @@ TEST_F(ClusterTest, SANDBOX008_AGoJobRunsWithTheImagesGoOnAWorker) {
 // the client found there, with the local build's fingerprints (SANDBOX-008
 // rules 3 and 6, RUST-001).
 TEST_F(ClusterTest, SANDBOX008_ARustJobRunsWithTheImagesRustOnAWorker) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     workspace(false);
     write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\n");
     write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
@@ -2738,6 +2746,7 @@ std::vector<std::string> fingerprintsOfKinds(const SessionResult& r, const std::
 // which lists and tests the packages there, with the local build's
 // fingerprints and reports (SANDBOX-008 rules 3 and 6, GO-002, ADR-0004).
 TEST_F(ClusterTest, SANDBOX008_GoTestAndListJobsRunWithTheImagesGoOnAWorker) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     write("build/rules/toolchains.rules", "toolchain go122 : go { version = \"1.22\" }\n");
     imageProgram();
     if (HasFatalFailure()) return;
@@ -2770,6 +2779,7 @@ TEST_F(ClusterTest, SANDBOX008_GoTestAndListJobsRunWithTheImagesGoOnAWorker) {
 // the job (JobDescription.root_toolchain), with the local build's
 // fingerprint (SANDBOX-008 rules 3 and 6, GO-001 rule 4).
 TEST_F(ClusterTest, SANDBOX008_ACgoJobRunsWithTheImagesGoAndCToolchainOnAWorker) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\ntoolchain go122 : go { version = \"1.22\" }\n");
     imageProgram();
     if (HasFatalFailure()) return;
@@ -2796,6 +2806,7 @@ TEST_F(ClusterTest, SANDBOX008_ACgoJobRunsWithTheImagesGoAndCToolchainOnAWorker)
 // the image, with the local build's fingerprints and reports (SANDBOX-008
 // rules 3 and 6, RUST-002, ADR-0004).
 TEST_F(ClusterTest, SANDBOX008_RustTestAndListJobsRunWithTheImagesRustOnAWorker) {
+    if (OnMacOS) GTEST_SKIP() << "an image's root file system is Linux's (SANDBOX-008)";
     write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\n");
     imageProgram();
     if (HasFatalFailure()) return;
@@ -2902,7 +2913,7 @@ TEST_F(ClusterTest, DIST002_S15_AWorkerReportsItsGoAndRustToolchains) {
     EXPECT_EQ(rt.version, "1.80.0");
     ASSERT_TRUE(rt.rust);
     EXPECT_EQ(rt.rust->cargo, Join(base, "fake-rust/bin/cargo"));
-    auto rustId = jolt::ident::RustIdentity("1.80.0", "x86_64-unknown-linux-gnu", Join(base, "fake-rust"), Join(base, "fake-rust/bin/cargo"), index);
+    auto rustId = jolt::ident::RustIdentity("1.80.0", rustHost, Join(base, "fake-rust"), Join(base, "fake-rust/bin/cargo"), index);
     ASSERT_TRUE(std::holds_alternative<jolt::ident::Digest>(rustId));
     EXPECT_EQ(rt.identity, std::get<jolt::ident::Digest>(rustId));
 
@@ -2933,7 +2944,7 @@ TEST_F(ClusterTest, DIST002_S16_AWorkerReportsTheTripleOfEachToolchain) {
     const std::string path = bin + ":" + Join(base, "fake-go/bin") + ":" + Join(base, "fake-rust/bin");
     const std::string go = Join(base, "fake-go/bin/go"), rustc = Join(base, "fake-rust/bin/rustc");
     startWorker("w1", {.path = path});
-    EXPECT_TRUE(eventually([&] { return contains(schedulerLog.str(), "rust 1.80.0 (" + rustc + ") for x86_64-unknown-linux-gnu"); }))
+    EXPECT_TRUE(eventually([&] { return contains(schedulerLog.str(), "rust 1.80.0 (" + rustc + ") for " + rustHost); }))
         << schedulerLog.str();
     EXPECT_TRUE(contains(schedulerLog.str(), ") for " + target)) << schedulerLog.str();
     EXPECT_TRUE(contains(schedulerLog.str(), "go 1.22.5 (" + go + ")")) << schedulerLog.str();
@@ -2954,7 +2965,7 @@ TEST_F(ClusterTest, DIST001_S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain)
     auto local = run({"svc@linux-amd64-go"}, false, Join(base, "local-cache"));
     ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
     const std::string program = readFile(Join(ws, ".jolt/out/linux-amd64-go/svc/bin/svc"));
-    EXPECT_EQ(program, "built by " + Join(base, "fake-go/bin/go") + " 1.22.5 for linux/amd64\n");
+    EXPECT_EQ(program, "built by " + Join(base, "fake-go/bin/go") + " 1.22.5 for " + (OnMacOS ? "darwin/arm64" : "linux/amd64") + "\n");
     const auto builds = fingerprintsOfKinds(local, {"go.build"});
     ASSERT_EQ(builds.size(), 1u);
     RemoveAll(Join(ws, ".jolt"));

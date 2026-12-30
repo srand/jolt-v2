@@ -495,7 +495,15 @@ protected:
         schedulerLog.reset();
     }
 
+    // Whether the client can run the build's jobs itself: on macOS, the
+    // configurations and the test workers are then for macOS.
+    bool clientRuns = false;
+
     TestWorker& worker(TestWorker::Options o, const std::string& token = {}) {
+        if (OnMacOS && clientRuns) {
+            o.os = "macos";
+            o.arch = "arm64";
+        }
         workers.push_back(std::make_unique<TestWorker>(o, schedulerAddr, cache->Url(), token.empty() ? workerToken : token, Join(base, "worker-" + o.id)));
         for (int i = 0; i < 500 && !workers.back()->Registered(); ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
         EXPECT_TRUE(workers.back()->Registered());
@@ -509,7 +517,7 @@ protected:
         w += "  cache { url = \"" + cache->Url() + "\" }\n";
         if (scheduler) w += "  scheduler { url = \"https://" + schedulerAddr + "\" }\n";
         w += "}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n" + extraConfigs;
-        writeAt(Join(ws, "jolt.workspace"), w);
+        writeAt(Join(ws, "jolt.workspace"), clientRuns ? OfThisMachine(w) : w);
         writeAt(Join(ws, "certs", "ca.pem"), std::string(jolt::testing::certs::Ca1));
         writeAt(Join(ws, "build/rules/test.rules"), rules);
         writeAt(Join(ws, "gen/in.txt"), "a\nb\n");
@@ -1030,6 +1038,7 @@ std::string clientGcc(const std::string& cacheDir) {
 // client's gcc: the client has the toolchain identity the scheduler chose.
 TEST_F(RemoteTest, DIST001_S31_S35_TheClientRunsAJobTheBusyClusterWouldMakeWaitAndPublishesIt) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     const std::string gcc = clientGcc(Join(base, "ident"));
     if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
     startScheduler();
@@ -1085,6 +1094,7 @@ TEST_F(RemoteTest, DIST001_S32_AFreeWorkerGetsTheJobsBeforeTheClient) {
 // don't fail after the no-worker wait (1 s here).
 TEST_F(RemoteTest, DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     const std::string gcc = clientGcc(Join(base, "ident"));
     if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
     startScheduler();
@@ -1101,6 +1111,7 @@ TEST_F(RemoteTest, DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait
 // job, so the job runs on the client.
 TEST_F(RemoteTest, DIST001_ZIG001_TheClientTakesAZigJobWhenItsZigHasTheChosenIdentity) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     const std::string path(gopp::os::Getenv("PATH").view());
     std::string identity, version;
     for (const auto& t : jolt::dist::DetectToolchains(path)) {
@@ -1128,6 +1139,7 @@ TEST_F(RemoteTest, DIST001_ZIG001_TheClientTakesAZigJobWhenItsZigHasTheChosenIde
 // shout job's artifact, runs on the client too.
 TEST_F(RemoteTest, DIST001_S36_S38_AClientWithAReadOnlyTokenKeepsWhatItRunsInItsLocalCache) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     const std::string gcc = clientGcc(Join(base, "ident"));
     if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
     startScheduler();
@@ -1389,6 +1401,7 @@ std::vector<std::string> fingerprintsOf(const SessionResult& r, const std::strin
 
 TEST_F(RemoteTest, DIST007_S01_WithoutAnOptionOrAClientConfModeTheBuildIsLocalAndUsesTheSharedCache) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     startScheduler();
     workspace();
     auto& w = worker({.id = "w1", .cpus = 8});
@@ -1411,6 +1424,7 @@ TEST_F(RemoteTest, DIST007_S01_WithoutAnOptionOrAClientConfModeTheBuildIsLocalAn
 
 TEST_F(RemoteTest, DIST007_S02_LocalOnlyNeverConnectsToTheSharedCache) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     startScheduler();
     workspace();
     // The shared cache holds the job's artifact.
@@ -1440,6 +1454,7 @@ TEST_F(RemoteTest, DIST007_S02_LocalOnlyNeverConnectsToTheSharedCache) {
 
 TEST_F(RemoteTest, DIST007_S03_LocalFetchesAHitFromTheSharedCache) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     startScheduler();
     workspace();
     auto first = build({"pair"}, ciToken, false);
@@ -1506,6 +1521,7 @@ TEST_F(RemoteTest, DIST007_S06_ClientConfSetsTheDefaultMode) {
 
 TEST_F(RemoteTest, DIST007_S07_AModeOptionReplacesClientConfs) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     // No scheduler listens at jolt.workspace's address, and no token is
     // configured: a build that connected to the scheduler would exit with
     // code 2, and one that connected to the shared cache would warn.
@@ -1526,6 +1542,7 @@ TEST_F(RemoteTest, DIST007_S07_AModeOptionReplacesClientConfs) {
 
 TEST_F(RemoteTest, DIST007_S11_AJobHasTheSameFingerprintInEveryMode) {
     if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    clientRuns = true;
     // The worker has the client's gcc, so that the scheduler chooses the
     // toolchain identity the local build uses: the fingerprints may differ
     // only by the mode.

@@ -8,6 +8,7 @@
 #include "cli/main.hpp"
 #include "dist/cluster.hpp"
 #include "dist/serve.hpp"
+#include "sandbox/workspace.hpp"
 #include "engine/client_config.hpp"
 #include "sec/client.hpp"
 #include "sec/join.hpp"
@@ -1027,7 +1028,7 @@ TEST_F(DIST008, S20_ClusterLsListsTheSchedulerTheSharedCacheTheWorkersAndTheClie
     EXPECT_TRUE(contains(lines["cache"], cacheAddr() + " ")) << listed;
     EXPECT_TRUE(contains(lines["cache"], "ready, ")) << listed;
     EXPECT_TRUE(contains(lines["cache"], " used of ")) << listed;
-    EXPECT_TRUE(contains(lines["worker"], "w1 machine w1 token " + w1 + " linux/")) << listed;
+    EXPECT_TRUE(contains(lines["worker"], "w1 machine w1 token " + w1 + " " + (jolt::testing::OnMacOS ? "macos/" : "linux/"))) << listed;
     EXPECT_TRUE(contains(lines["worker"], "CPUs, 0 jobs running, connected")) << listed;
     EXPECT_TRUE(contains(lines["client"], "laptop token " + laptop + " role developer, 1 build open")) << listed;
     // The listing itself isn't a client.

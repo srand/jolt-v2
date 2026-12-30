@@ -24,6 +24,7 @@
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
 #include "sec/token.hpp"
@@ -64,6 +65,10 @@ using jolt::ident::Digest;
 using jolt::sec::Role;
 
 namespace {
+
+// The platform of the jobs, which the tests' workers run: this machine's.
+constexpr const char* JobOs = jolt::testing::OnMacOS ? "macos" : "linux";
+constexpr const char* JobArch = jolt::testing::OnMacOS ? "arm64" : "amd64";
 
 bool exists(std::string_view p) { return !os::Stat(p).second; }
 bool isDir(std::string_view p) {
@@ -199,8 +204,8 @@ struct BuildClient {
         auto t = make_ptr<pb::ToolchainRequest>();
         t->Configuration = "linux-amd64-gcc";
         t->Platform = make_ptr<pb::Platform>();
-        t->Platform->Os = "linux";
-        t->Platform->Arch = "amd64";
+        t->Platform->Os = JobOs;
+        t->Platform->Arch = JobArch;
         t->Kind = "gcc";
         e.Open->Toolchains = gopp::append(std::move(e.Open->Toolchains), t);
         ASSERT_FALSE(send(e));
@@ -451,11 +456,11 @@ protected:
         job.resources.timeout = 120;
         jolt::dsl::Config cfg;
         cfg.name = "linux-amd64-gcc";
-        cfg.attrs["os"] = Value::String("linux");
-        cfg.attrs["arch"] = Value::String("amd64");
+        cfg.attrs["os"] = Value::String(JobOs);
+        cfg.attrs["arch"] = Value::String(JobArch);
         cfg.attrs["toolchain"] = Value::String("gcc");
-        cfg.exec_os = "linux";
-        cfg.exec_arch = "amd64";
+        cfg.exec_os = JobOs;
+        cfg.exec_arch = JobArch;
         jolt::engine::RunRequest req;
         req.job = &job;
         req.config = &cfg;
@@ -494,8 +499,8 @@ protected:
         d.name = name;
         d.task_instance = "lib";
         d.configuration = cfg.name;
-        d.os = "linux";
-        d.arch = "amd64";
+        d.os = JobOs;
+        d.arch = JobArch;
         d.fingerprint = r.fingerprint;
         d.influences = *r.influences;
         d.execution = ExecutionOf(req);
@@ -559,7 +564,7 @@ TEST_F(WorkerTest, DIST002_S01_AWorkerDetectsAndReportsItsToolchains) {
     // Its identities, OS, architecture and CPUs reach the scheduler.
     EXPECT_TRUE(contains(sched, filepath::Join(bin, "gcc").str())) << sched;
     EXPECT_TRUE(contains(sched, filepath::Join(bin, "gcc-16").str())) << sched;
-    EXPECT_TRUE(contains(sched, "linux/amd64")) << sched;
+    EXPECT_TRUE(contains(sched, std::format("{}/{}", JobOs, JobArch))) << sched;
     EXPECT_TRUE(contains(sched, std::format("{} CPUs", jolt::engine::LogicalCpus()))) << sched;
 }
 

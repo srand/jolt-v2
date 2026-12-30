@@ -6,6 +6,7 @@
 #include "cache/testserver.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/workspace.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sec/testcert.hpp"
 
@@ -113,7 +114,7 @@ protected:
         if (ca) w += "  ca             = \"certs/ca.pem\"\n";
         w += "  cache { url = \"" + url + "\" }\n}\n";
         w += "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
-        write(Join(m.ws, "jolt.workspace"), w);
+        write(Join(m.ws, "jolt.workspace"), OfThisMachine(w));
         write(Join(m.ws, "certs", "ca.pem"), std::string(jolt::testing::certs::Ca1));
         write(Join(m.ws, "build/rules/test.rules"), rules);
         write(Join(m.ws, "gen/in.txt"), "a\nb\n");
