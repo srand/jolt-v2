@@ -21,7 +21,7 @@
     "If the machine's C library has no built-in C.UTF-8 locale, the job can read the C.UTF-8 locale data installed on the machine.",
     "On Windows, a job can read the registry keys HKLM\\SYSTEM and HKLM\\SOFTWARE. Its writes to the registry are denied, and its HKEY_CURRENT_USER is empty.",
     "Using what this requirement allows is never a sandbox violation. The system files, devices and registry keys it allows are not part of a job's fingerprint.",
-    "Platform exception, macOS: a job runs as the user who started the client or worker, and user lookups return that user, and it sees its own directories at their real paths (SANDBOX-001 rule 18); USER and LOGNAME are jolt. Writing /tmp or /var/tmp is a sandbox violation; programs must use TMPDIR. The job can read the machine's /etc/hosts. The number of CPUs it sees is the machine's.",
+    "Platform exception, macOS: a job runs as the user who started the client or worker, and user lookups return that user, and it sees its own directories at their real paths (SANDBOX-001 rule 18); USER and LOGNAME are jolt. Writing /tmp or /var/tmp is a sandbox violation; programs must use TMPDIR. The job can read the machine's /etc/hosts, and its /etc/ssl/openssl.cnf, the settings file that Apple's OpenSSL library, which cargo and other programs load, opens when it starts and ends the program without. The number of CPUs it sees is the machine's.",
     "Platform exception, Windows: a job runs as the user who started the client or worker, with an AppContainer token; APIs such as GetUserName return that user, and it sees its own directories at their real paths (SANDBOX-001 rule 18). The job's CPU affinity is limited to the CPUs it was given and NUMBER_OF_PROCESSORS is their number, but GetSystemInfo reports the machine's CPUs.",
     "Platform exception, Windows: where Windows itself lets no application package use the NUL device, as Windows Server does, a job's NUL is one that Jolt serves for it: reading it is at the end, and what is written to it is dropped. A program that asks what kind of file it is finds a pipe there, not a character device. No job needs the rights of an administrator, and Jolt changes the permissions of no device and of no drive's root.",
     "Platform exception, Windows: the names of pipes that a job's programs use, those that its command starts among them, lead to the part of the machine's named pipes that belongs to the job's AppContainer, so that a job can create and open named pipes and reaches none of another job or of the machine."
@@ -41,7 +41,8 @@
     "SANDBOX-002-S09",
     "SANDBOX-002-S10",
     "SANDBOX-002-S11",
-    "SANDBOX-002-S12"
+    "SANDBOX-002-S12",
+    "SANDBOX-002-S13"
   ],
   "contracts": [],
   "decisions": [
@@ -53,7 +54,7 @@
       "integration",
       "security"
     ],
-    "notes": "Amended 2026-12-18 (user decision): rule 9's /etc/hosts also maps the job's host name to the loopback addresses. Amended 2026-12-25 (user-approved, SANDBOX-011): a violation is reported in a build that audits, so scenario S10 runs jolt build --audit. Amended 2026-12-29 (user-approved): rules 15 and 16, platform exceptions for Windows. Amended 2026-12-30 (user-approved): rule 15 no longer needs an administrator (the user: \"Why is administrator required? That cant be a requirement\"), rule 16 names child processes, scenarios S11 and S12."
+    "notes": "Amended 2026-12-18 (user decision): rule 9's /etc/hosts also maps the job's host name to the loopback addresses. Amended 2026-12-25 (user-approved, SANDBOX-011): a violation is reported in a build that audits, so scenario S10 runs jolt build --audit. Amended 2026-12-29 (user-approved): rules 15 and 16, platform exceptions for Windows. Amended 2026-12-30 (user-approved): rule 15 no longer needs an administrator (the user: \"Why is administrator required? That cant be a requirement\"), rule 16 names child processes, scenarios S11 and S12. Amended 2026-12-30 (user-approved): rule 13, /etc/ssl/openssl.cnf on macOS; S13 added."
   },
   "open_questions": []
 }

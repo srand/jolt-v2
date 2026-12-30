@@ -55,3 +55,11 @@ Feature: Declare libraries installed on the machine and link them
     And "ssl" resolves to "/nix/store/p7xm3c-openssl-3.4.1/lib/libssl.so", a store path of the shell's closure
     When the fingerprint of the link of "app" is computed
     Then it identifies "ssl" by "p7xm3c-openssl-3.4.1" with "lib/libssl.so", without hashing the file (DIST-005)
+
+  @DSL-018-S07
+  Scenario: On macOS a system library is found in Apple's SDK
+    Given a macOS machine whose SDK has "usr/lib/libz.tbd"
+    And the toolchain's default library directories have no library named z
+    When the user runs "jolt build app"
+    Then the link of "app" succeeds
+    And its fingerprint identifies "z" by the content hash of the SDK's "usr/lib/libz.tbd"

@@ -14,7 +14,8 @@
     "<name> is resolved through the PATH of the client or worker process on the machine that runs the job, when the job is staging; on a worker, a job that needs the build's exported Nix environment resolves it through that environment's PATH instead (DIST-005). If it isn't found, the job fails with an error naming the program and the machine.",
     "dirs is a list<string> of directories that jobs using the program may also read (SANDBOX-001), for example its standard library. An entry is absolute, or starts with ./ or ../ and is relative to the directory of the resolved executable after its symbolic links are followed, for example ../share/cmake-* for the data directory of a cmake installed in a Nix store path; the last part of an entry may hold *, and then every directory it matches is readable. Any other relative entry is an evaluation error naming the entry and the location of the definition. A listed directory that doesn't exist on the machine, or a pattern that matches none, fails the job with an error naming the directory and the machine.",
     "A definition may choose its dirs with switch on configuration attributes (DSL-013), for example per OS. The attributes it reads count as reads of the task instance whose rule uses it (DSL-006).",
-    "The fingerprint of every job of a rule includes, for each host program the rule uses, its name and the hash of its resolved executable. In a build that has a Nix environment (jolt.workspace names a Nix shell, DIST-005), local or remote, a host program whose resolved executable, after its symbolic links are followed, lies in a store path of the environment's closure is identified instead by that store path's name and the executable's path within it, and its contents aren't hashed. The contents of its dirs are not hashed (IDENT-INV-001)."
+    "The fingerprint of every job of a rule includes, for each host program the rule uses, its name and the hash of its resolved executable. In a build that has a Nix environment (jolt.workspace names a Nix shell, DIST-005), local or remote, a host program whose resolved executable, after its symbolic links are followed, lies in a store path of the environment's closure is identified instead by that store path's name and the executable's path within it, and its contents aren't hashed. The contents of its dirs are not hashed (IDENT-INV-001).",
+    "Platform exception, macOS: some programs in /usr/bin, such as make, git, clang and python3, are Apple's stand-ins, which find the tool of that name in the selected Xcode or Command Line Tools and run it, and can't do so in a job's sandbox. A stand-in is a program in /usr/bin that loads Apple's library libxcselect, except xcrun and xcode-select themselves. Where a host program, the interpreter that its #! line names, or the C or C++ driver of a gcc or clang toolchain (DSL-023) resolves to a stand-in, Jolt asks xcrun -f for the tool of that name and uses it instead: the job runs it, may read it, has its directory on PATH, and its contents are the host program's or the driver's in the fingerprint (rule 7, IDENT-001 rule 9), so that an Xcode update that changes the tool runs what uses it again. dirs entries relative to the executable are relative to that tool. A driver found this way runs, in its discovery and in jobs, with SDKROOT naming the SDK that xcrun --show-sdk-path prints, as the stand-in sets it, since the driver itself finds no SDK. If xcrun finds no such tool, the job fails with an error naming the program and saying that it needs Xcode or its Command Line Tools."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -29,7 +30,8 @@
     "DSL-015-S07",
     "DSL-015-S08",
     "DSL-015-S09",
-    "DSL-015-S10"
+    "DSL-015-S10",
+    "DSL-015-S11"
   ],
   "contracts": [],
   "decisions": [
@@ -39,7 +41,8 @@
     "required": [
       "acceptance",
       "unit"
-    ]
+    ],
+    "notes": "Amended 2026-12-30 (user-approved): rule 9, Apple's stand-ins on macOS; S11 added."
   },
   "open_questions": []
 }

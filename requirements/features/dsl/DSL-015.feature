@@ -101,3 +101,10 @@ Feature: Define host programs once and use them in rules
     Then the googletest.run job may run sh and sh's identity is part of its fingerprint
     And the compile jobs of rule.cxx.library can't run sh
 
+  @DSL-015-S11
+  Scenario: Apple's stand-in for make is replaced by the tool it runs
+    Given a macOS machine whose PATH finds make at "/usr/bin/make", one of Apple's stand-ins
+    And "xcrun -f make" prints "/Applications/Xcode.app/Contents/Developer/usr/bin/make"
+    When a job of a rule that uses host.make runs
+    Then the job runs "/Applications/Xcode.app/Contents/Developer/usr/bin/make"
+    And the identity of host make is the content hash of that file, not of "/usr/bin/make"

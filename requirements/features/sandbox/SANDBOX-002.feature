@@ -95,3 +95,10 @@ Feature: Give every job the system files and devices ordinary programs need
     When several jobs run at once, and others after them
     Then each uses its own NUL and its own named pipes
     And the machine's device names are what they were before
+
+  @SANDBOX-002-S13
+  Scenario: On macOS, a job reads the settings file of Apple's OpenSSL library
+    Given a macOS machine
+    And the job's command reads "/etc/ssl/openssl.cnf"
+    When the user runs "jolt build --audit t@macos-arm64-clang" in "ws"
+    Then the job succeeds

@@ -254,3 +254,18 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     And no directory matches "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake-*"
     When the user builds a task that uses rule.cmake
     Then the cmake job can read "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake"
+
+  @CMAKE-001-S33
+  Scenario: CMake's own checks of a Mac are blocked and not reported
+    Given a macOS machine
+    When the user runs "jolt build --audit zlib@macos-arm64-gcc" for a task that uses rule.cmake
+    Then the build succeeds
+    And no sandbox violation names "/usr/bin/sw_vers", "/usr/bin/xcrun", "/usr/bin/xcode-select", "brew" or a directory above the project
+
+  @CMAKE-001-S34
+  Scenario: Another program that a configure step runs is still a violation on macOS
+    Given a macOS machine
+    And the project's CMakeLists.txt runs "/usr/bin/uuidgen", which the task doesn't grant
+    When the user runs "jolt build --audit zlib@macos-arm64-gcc" for a task that uses rule.cmake
+    Then the cmake job fails
+    And the error names the path "/usr/bin/uuidgen" and the access "execute"
