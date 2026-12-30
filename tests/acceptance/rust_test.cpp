@@ -236,6 +236,11 @@ protected:
         const std::string all = gnuDef + definitions;
         write("rules/toolchains.rules", all.empty() ? std::string("# none\n") : all);
     }
+    // For a test whose Rust program panics: on macOS, one that GCC links ends
+    // instead, "failed to initiate panic" (docs/macos-port.md).
+    void unwindingLinker() {
+        if (OnMacOS) workspace("[\"clang\", \"rust\"]", "");
+    }
     // Whether the rustc on PATH has the standard library of target.
     static bool hasTarget(const std::string& target) {
         auto sysroot = jolt::ident::Output({"rustc", "--print", "sysroot"});
@@ -332,7 +337,7 @@ TEST_F(RustTest, RUST001_S01_ARustBinaryIsBuiltAndPublishedAsTheTasksProgram) {
     std::string cmd = command(r, "rust.build");
     std::string line = cmd;
     std::replace(line.begin(), line.end(), '\n', ' ');
-    EXPECT_NE(line.find("-- build --offline --locked --release --target x86_64-unknown-linux-gnu --bin tool"), std::string::npos) << cmd;
+    EXPECT_NE(line.find(std::string("-- build --offline --locked --release --target ") + (OnMacOS ? "aarch64-apple-darwin" : "x86_64-unknown-linux-gnu") + " --bin tool"), std::string::npos) << cmd;
     EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello\n");
 }
 
@@ -444,9 +449,9 @@ TEST_F(RustTest, DSL037_S18_ARustProgramsCxxSharedLibraryIsInItsLibArtifact) {
     write("tool/src/main.rs", "extern \"C\" {\n    fn core_of(x: u32) -> u32;\n}\n\nfn main() {\n    println!(\"{}\", unsafe { core_of(6) });\n}\n");
     auto r = run({"tool"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_NE(command(r, "rust.build").find("--link-arg=-Wl,-rpath,$ORIGIN/../lib"), std::string::npos) << command(r, "rust.build");
+    EXPECT_NE(command(r, "rust.build").find(std::string("--link-arg=-Wl,-rpath,") + (OnMacOS ? "@loader_path" : "$ORIGIN") + "/../lib"), std::string::npos) << command(r, "rust.build");
     EXPECT_EQ(ReadDirNames(out("tool/bin")), (std::vector<std::string>{"tool"}));
-    EXPECT_EQ(ReadDirNames(out("tool/lib")), (std::vector<std::string>{"libcore.so"}));
+    EXPECT_EQ(ReadDirNames(out("tool/lib")), (std::vector<std::string>{SharedName("libcore")}));
     const std::string root = Join(Dir(ws), "root");
     for (const char* a : {"bin", "lib"}) {
         MkdirAll(Join(root, "usr", a));
@@ -564,6 +569,7 @@ TEST_F(RustTest, RUST002_S02_WithParallelOnAListingJobCreatesOneTestJobPerPackag
 
 TEST_F(RustTest, RUST002_S03_AFailedTestFailsTheBuildAndIsNamed) {
     testWorkspace(true);
+    unwindingLinker();
     auto r = run({"tool.test:parallel=true"});
     ASSERT_NE(r.exit_code, 0) << printed;
     const std::string e = errors(r);
@@ -579,6 +585,7 @@ TEST_F(RustTest, RUST002_S03_AFailedTestFailsTheBuildAndIsNamed) {
 // report, which reads them together, still names the test that failed.
 TEST_F(RustTest, ENGINE006_CargoTestsStreamsStayApart) {
     testWorkspace(true);
+    unwindingLinker();
     auto r = run({"tool.test"});
     ASSERT_NE(r.exit_code, 0) << printed;
     EXPECT_NE(errors(r).find("parse::tests::escape"), std::string::npos) << errors(r);

@@ -561,8 +561,8 @@ TEST_F(CMakeIntegrationTest, CMAKE001_ASharedLibraryHasAnUnversionedSoname) {
     jolt::ident::OutputOptions o;
     o.unset = {"LD_LIBRARY_PATH"};
     std::string needed;
-    for (const auto& n : jolt::ident::NeededLibraries(out("app/bin/app"))) needed += n + " ";
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}, o).value_or(""), "hello\n") << "it needs " << needed;
+    if (OnMacOS) needed = jolt::ident::Output({"/usr/bin/otool", "-L", out("app/bin/app")}).value_or("");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}, o).value_or(""), "hello\n") << needed;
 }
 
 TEST_F(CMakeIntegrationTest, CMAKE001_ASrcdirWithoutCMakeListsIsAnError) {
