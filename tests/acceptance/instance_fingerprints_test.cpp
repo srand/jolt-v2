@@ -428,7 +428,7 @@ TEST_F(InstanceFingerprintsTest, IDENT005_AJobWhoseArtifactIsFoundCorruptAtItsLo
     EXPECT_EQ(declaredOf("lib"), 0u) << printed;
     // The program it placed is the one its link wrote again.
     const std::string placed = ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
-    EXPECT_TRUE(placed.starts_with("\x7f" "ELF")) << placed.substr(0, 8);
+    EXPECT_TRUE(placed.starts_with(OnMacOS ? "\xcf\xfa\xed\xfe" : "\x7f" "ELF"));
     // And the next build, with nothing changed, executes nothing.
     auto again = run({"app"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
@@ -478,7 +478,7 @@ TEST_F(InstanceFingerprintsTest, IDENT005_ACompileWhoseArtifactIsGoneWhenItsLink
     EXPECT_EQ(declaredOf("app"), 2u) << printed;
     EXPECT_EQ(declaredOf("lib"), 0u) << printed;
     const std::string placed = ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
-    EXPECT_TRUE(placed.starts_with("\x7f" "ELF")) << placed.substr(0, 8);
+    EXPECT_TRUE(placed.starts_with(OnMacOS ? "\xcf\xfa\xed\xfe" : "\x7f" "ELF"));
     auto again = run({"app"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
     EXPECT_EQ(executed(again, ""), 0u) << printed;

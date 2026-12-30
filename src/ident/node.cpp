@@ -87,9 +87,11 @@ std::variant<Digest, std::string> NodeIdentity(const std::string& version, const
     e.Bytes(std::get<Digest>(npmId));
     const std::string include = filepath::Join(prefix, "include", "node").str();
     if (util::Exists(include)) {
-        auto incId = TreeIdentity(include, index, dirs, "the node toolchain", "include/node", [](Encoder& x) { x.Field("node-headers"); });
+        std::vector<std::string> headers;  // TreeIdentity replaces what it is given
+        auto incId = TreeIdentity(include, index, dirs ? &headers : nullptr, "the node toolchain", "include/node", [](Encoder& x) { x.Field("node-headers"); });
         if (auto* err = std::get_if<std::string>(&incId)) return *err;
         e.Bytes(std::get<Digest>(incId));
+        if (dirs) dirs->insert(dirs->end(), headers.begin(), headers.end());
     } else {
         e.String("");
     }

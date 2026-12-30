@@ -275,6 +275,15 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
         return std::nullopt;
     };
     auto host = compile("lib@host");
+    if (!host) {
+        // Why: a build says it.
+        jolt::engine::SessionOptions o;
+        o.cwd = ws;
+        o.requests = {"lib@host"};
+        o.cache_dir = Join(Dir(ws), "cache");
+        o.run_jobs = true;
+        for (const auto& e : jolt::engine::RunSession(o).errors) printed += e + "\n";
+    }
     ASSERT_TRUE(host) << printed;
     EXPECT_EQ(host, compile("lib@linux-amd64-gnu"));
     // The client says which toolchain host uses.
