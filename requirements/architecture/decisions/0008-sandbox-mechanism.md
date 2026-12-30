@@ -195,7 +195,9 @@ fails with an error naming the missing facility and how to enable it.
   - `pipe` leads to `\Device\NamedPipe\LOCAL`, the AppContainer's own pipes;
   - `NUL`, where Windows denies it, to a named pipe that the helper serves:
     a read is at the end, and what is written is dropped;
-  - `J:` to a directory of the job's.
+  - `J:` to a directory of the job's, which holds a junction for each
+    directory that a job of rule.cmake or rule.meson sees at a fixed path
+    (SANDBOX-001 rule 18).
 
   A helper runs one job at a time and is kept for the next. It runs at high
   priority, so that it answers for `NUL` while the job keeps every CPU
@@ -204,6 +206,11 @@ fails with an error naming the missing facility and how to enable it.
   entries on the machine's `NUL`, mount manager and drives' roots, which
   only an administrator may add; and a device map for each process
   (`ProcessDeviceMap`), which child processes don't inherit.
+- cmd.exe looks at the root of the drive that a command without quotes
+  names a program on, which an AppContainer may not see, and then doesn't
+  start it. So Jolt puts the program in quotes, in a job's own command and,
+  through a launcher that `COMSPEC` names, in the commands of the programs
+  that the job runs (proposed 2026-12-30, not approved yet).
 - Dependency artifacts and tools' files are copied per job, not
   hard-linked, as a hard link shares the cache file's ACL (SANDBOX-001
   rule 17); block cloning is to be used where the volume supports it.
