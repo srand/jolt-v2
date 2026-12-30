@@ -4802,6 +4802,8 @@ requirements:
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_AHardLinkLeadingOutsideTheTreeIsAnError
       - kind: security
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_SymbolicLinksStayLinksAndAbsoluteTargetsAreRewritten
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_AnArchiveOfGitArchive
   # DSL-026: the user's client.conf. src/engine/client_config.cpp reads and
   # checks it (next to the token file, sec::TokenFilePath); session.cpp
   # applyClientConfig replaces jolt.workspace's ca, cache and scheduler with

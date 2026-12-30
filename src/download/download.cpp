@@ -835,6 +835,9 @@ std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::s
         auto [hdr, err] = tr->Next();
         if (err == gopp::io::EOF_) return out;
         if (err && err != tar::ErrInsecurePath) return std::format("can't be read as {}: {}", what, err.Error().str());
+        // git archive starts a tar with a global header that holds the
+        // commit; it's no entry of the archive.
+        if (hdr.Typeflag == tar::TypeXGlobalHeader) continue;
         out.push_back(Entry{hdr.Name.str(), hdr.Typeflag == tar::TypeDir});
     }
 }

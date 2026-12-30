@@ -51,10 +51,18 @@ struct Entry {
     std::string link = {};
 };
 
-std::string tarGz(const std::vector<Entry>& entries) {
+// With a commit, starts it with git archive's global header.
+std::string tarGz(const std::vector<Entry>& entries, const std::string& commit = "") {
     auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
     auto zw = gopp::gzip::NewWriter(buf);
     auto tw = tar::NewWriter(zw);
+    if (!commit.empty()) {
+        tar::Header h;
+        h.Name = "pax_global_header";
+        h.Typeflag = tar::TypeXGlobalHeader;
+        h.PAXRecords["comment"] = gopp::string(commit);
+        EXPECT_FALSE(tw->WriteHeader(h));
+    }
     for (const auto& e : entries) {
         tar::Header h;
         h.Name = gopp::string(e.name);
@@ -166,7 +174,8 @@ protected:
     // The archive's workspace below top ("" for none): zlib and curl, which
     // requires zlib, with more entries, by their path below top, replacing
     // or adding to them (an empty content removes one).
-    static std::string archive(const std::string& top, std::map<std::string, std::string> more, std::vector<Entry> extra = {}) {
+    static std::string archive(const std::string& top, std::map<std::string, std::string> more, std::vector<Entry> extra = {},
+                               const std::string& commit = "") {
         std::map<std::string, std::string> files = {
             {"jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n"},
             {"rules/pkg.rules", pkgRules},
@@ -186,7 +195,7 @@ protected:
         if (!top.empty()) entries.push_back(Entry{top + "/", "", tar::TypeDir});
         for (const auto& [k, v] : files) entries.push_back(Entry{top.empty() ? k : top + "/" + k, v});
         for (auto& e : extra) entries.push_back(std::move(e));
-        return tarGz(entries);
+        return tarGz(entries, commit);
     }
 
     // jolt.workspace, with the remote includes (url, sha256) on line 3 and
@@ -652,6 +661,19 @@ TEST(DSL024, ATaskOfTheRootOrADirectoryIncludeReplacesARemoteIncludesTask) {
 TEST(DSL024, TwoDefinitionsOfTheSameKindAreAnError) {
     EXPECT_EQ(ResolveTaskClash(true, true), TaskClash::error);    // two remote includes
     EXPECT_EQ(ResolveTaskClash(false, false), TaskClash::error);  // the root and a directory include (DSL-022)
+}
+
+// git archive, which GitHub's and GitLab's archives come from, starts a tar
+// with a global header that holds the commit: it isn't an entry.
+TEST_F(RemoteIncludeTest, DSL024_AnArchiveOfGitArchive) {
+    std::string top = "pkgs-0a1b2c3d";
+    const std::string body = archive(top, {}, {}, "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567");
+    serve("/archive/0a1b2c3d.tar.gz", body);
+    rootWorkspace({{url("/archive/0a1b2c3d.tar.gz"), hexOf(body)}});
+    auto r = build({"app"});
+    ASSERT_EQ(r.exit_code, 0) << printed;
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/out/app.txt")), "zlib\n");
+    EXPECT_FALSE(gopp::os::Stat(Join(ws, ".jolt/remote/" + hexOf(body) + "/" + top)).first);
 }
 
 TEST(DSL024, TheOneTopLevelDirectoryIsTheRoot) {
