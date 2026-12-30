@@ -71,7 +71,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need make, autoconf, automake, libtool and m4 on the test machine (shell.nix), and the utilities of rule 14 on PATH. Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S12 and S17 run jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does. Amendment drafted 2026-12-29, awaiting the user's approval: rule 21, the names of programs for Windows."
+    "notes": "Acceptance tests need make, autoconf, automake, libtool and m4 on the test machine (shell.nix), and the utilities of rule 14 on PATH. Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S12 and S17 run jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does. Amended 2026-12-30 (user-approved): rule 21, the names of programs for Windows."
   },
   "open_questions": []
 }

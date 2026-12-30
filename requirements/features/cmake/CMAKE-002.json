@@ -63,7 +63,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix). Amendment drafted 2026-12-29, awaiting the user's approval: rule 18, the platform exception for Windows, by which each edge is a job there too (the user: \"CMake should generate and import ninja files and run each edge in parallel\")."
+    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix). Amended 2026-12-30 (user-approved): rule 18, the platform exception for Windows, by which each edge is a job there too (the user: \"CMake should generate and import ninja files and run each edge in parallel\")."
   },
   "open_questions": []
 }

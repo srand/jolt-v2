@@ -59,7 +59,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need meson and ninja on the test machine (shell.nix). The Ninja import is shared with CMAKE-002 where the two agree. Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S05 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does. Amendment drafted 2026-12-29, awaiting the user's approval: rule 18, the platform exception for Windows, by which each edge is a job there too (the user: \"Meson should generate and import ninja files and run each edge in parallel\")."
+    "notes": "Acceptance tests need meson and ninja on the test machine (shell.nix). The Ninja import is shared with CMAKE-002 where the two agree. Amended 2026-12-26 (user-approved, SANDBOX-011 rule 8): the sandbox's error is given in a build that audits, so S05 runs jolt build --audit; without an audit the attempt fails for the command, and the job fails only if its command does. Amended 2026-12-30 (user-approved): rule 18, the platform exception for Windows, by which each edge is a job there too (the user: \"Meson should generate and import ninja files and run each edge in parallel\")."
   },
   "open_questions": []
 }

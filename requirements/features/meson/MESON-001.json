@@ -71,7 +71,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Acceptance tests need meson and ninja on the test machine (shell.nix). rule.cmake finding packages that a rule.meson dependency installed would need CMAKE-001 to list deps.meson.prefix too; that isn't part of this requirement. Amended 2026-12-23 by DSL-042 (user-approved): the builtin params that are enums are written with their enum types and bare names, and the value none of cxx.optimize and oci.compression is off. Amendment drafted 2026-12-29, awaiting the user's approval: rule 22, the platform exception for Windows, and rule 23, the names of programs for Windows."
+    "notes": "Acceptance tests need meson and ninja on the test machine (shell.nix). rule.cmake finding packages that a rule.meson dependency installed would need CMAKE-001 to list deps.meson.prefix too; that isn't part of this requirement. Amended 2026-12-23 by DSL-042 (user-approved): the builtin params that are enums are written with their enum types and bare names, and the value none of cxx.optimize and oci.compression is off. Amended 2026-12-30 (user-approved): rule 22, the platform exception for Windows, and rule 23, the names of programs for Windows."
   },
   "open_questions": []
 }

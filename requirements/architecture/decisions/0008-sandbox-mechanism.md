@@ -180,9 +180,9 @@ fails with an error naming the missing facility and how to enable it.
   inputs, and a job other than a C/C++ compile, archive or link those on
   its PATH and those of the files it reads, and see the directories above
   them, but not the drive's root (SANDBOX-001 rule 20).)
-- **Names of a job's own** (amended 2026-12-29: named pipes user-approved;
-  proposed, not approved yet: the logon session, in place of permissions
-  that only an administrator may set; SANDBOX-002 rules 15 and 16).
+- **Names of a job's own** (amended 2026-12-30, user-approved: the logon session,
+  in place of permissions that only an administrator may set; SANDBOX-002
+  rules 15 and 16).
   Windows Server lets no AppContainer use `NUL`, and an AppContainer may
   create named pipes only below `\\.\pipe\LOCAL\`, where ninja, zig, node
   and CMake name none. Windows looks up such names in a directory of DOS
@@ -210,7 +210,7 @@ fails with an error naming the missing facility and how to enable it.
   names a program on, which an AppContainer may not see, and then doesn't
   start it. So Jolt puts the program in quotes, in a job's own command and,
   through a launcher that `COMSPEC` names, in the commands of the programs
-  that the job runs (proposed 2026-12-30, not approved yet).
+  that the job runs (amended 2026-12-30, user-approved).
 - Dependency artifacts and tools' files are copied per job, not
   hard-linked, as a hard link shares the cache file's ACL (SANDBOX-001
   rule 17); block cloning is to be used where the volume supports it.
