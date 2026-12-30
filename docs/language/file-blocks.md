@@ -63,7 +63,7 @@ The test expects three marks now:
 Build and shout:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/shout.cpp.o (0.5 s)
 succeeded greet.test@linux-amd64-gcc cxx.compile src/greet_test.cpp.o (0.5 s)

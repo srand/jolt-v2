@@ -87,7 +87,7 @@ Build in the default configuration, then in the new one. `@<config>` after
 a task chooses the configuration for that request:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
 succeeded hello@linux-amd64-gcc cxx.link hello (0.1 s)

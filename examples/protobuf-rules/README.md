@@ -41,7 +41,7 @@ declares two messages and the service `Greeter`.
 
 ```sh
 cd examples/protobuf-rules
-jolt build                                           # builds default: hello.cxx, hello.go, hello.rust, hello.rust.grpc
+jolt                                                 # builds default: hello.cxx, hello.go, hello.rust, hello.rust.grpc
 .jolt/out/linux-amd64/hello.cxx/bin/hello.cxx Jolt
 .jolt/out/linux-amd64/hello.go/bin/hello Jolt
 ```

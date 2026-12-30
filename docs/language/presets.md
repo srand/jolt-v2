@@ -108,7 +108,7 @@ And the start of the task `hello`:
 Build:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded text@linux-amd64-gcc cxx.compile src/text.cpp.o (0.4 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.4 s)

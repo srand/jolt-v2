@@ -146,7 +146,7 @@ hello greets you.
 Build and run:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded banner@linux-amd64-gcc cxx.compile src/banner.cpp.o (0.4 s)
 succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.5 s)
@@ -181,7 +181,7 @@ override task banner {
 ```
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded banner@linux-amd64-gcc cxx.compile src/banner.cpp.o (0.4 s)
 succeeded banner@linux-amd64-gcc cxx.archive libbanner.a (0.0 s)

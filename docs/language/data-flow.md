@@ -80,7 +80,7 @@ task hello {
   }
 }
 
-# What a bare "jolt build" builds: the program and the tests.
+# What plain "jolt" builds: the program and the tests.
 task default {
   requires = [hello, greet.test]
 }
@@ -89,7 +89,7 @@ task default {
 Build it and look into the archive:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded hello@linux-amd64-gcc tree (0.0 s)
 succeeded hello@linux-amd64-gcc archive hello-en.tar.gz (0.0 s)

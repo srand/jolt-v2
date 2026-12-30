@@ -201,7 +201,7 @@ task hello {
   cxx.warnings = all
 }
 
-# What a bare "jolt build" builds.
+# What plain "jolt" builds.
 task default {
   requires = [hello]
 }
@@ -218,14 +218,14 @@ write `-I` or `-l` yourself.
 
 `default` uses no rule at all. A task that only requires other tasks is a
 way to name a group of them. The name `default` is special in one way: it
-is what `jolt build` builds when you name no task.
+is what `jolt`, with nothing after it, builds.
 
 ## Build it
 
 In `hello-ws`, or any directory below it, run:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded toolchain.discover linux-amd64-gcc (0.4 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.2 s)
@@ -264,7 +264,7 @@ made. A job waits only for what it reads. Compiling `main.cpp` needs
 ### Build it again
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 ```
 
@@ -281,8 +281,10 @@ the file back before you go on.
 
 ### Asking for something else
 
-`jolt build` takes **build requests**: the tasks to build, each optionally
-with a configuration. These all work in the workspace as it is now:
+Plain `jolt` builds the task `default`. To build something else, use
+`jolt build`, which takes **build requests**: the tasks to build, each
+optionally with a configuration. These all work in the workspace as it is
+now:
 
 ```sh
 jolt build hello                       # one task, and what it requires
@@ -333,7 +335,8 @@ second checkout of the same sources builds without compiling. See
 
 | Command | What it does |
 | --- | --- |
-| `jolt build [request...]` | Builds the requested tasks, or the task `default`. A bare `jolt` does the same when the workspace has a `default` task, and prints the help otherwise. |
+| `jolt` | Builds the task `default`. Prints the help when the workspace has no such task. |
+| `jolt build <request>...` | Builds the requested tasks. |
 | `jolt list` | Prints the name of every task in the workspace, one per line. |
 | `jolt inspect <request>` | Shows a task's documentation, parameters, dependencies, rules and artifacts. `-v` adds its jobs; `-vv` adds each job's command, fingerprint and influences. |
 | `jolt generate compdb [request...]` | Writes `compile_commands.json` for clangd and other editors' C++ support: the C and C++ compiles of the requested tasks and the tasks they require, without running them. |

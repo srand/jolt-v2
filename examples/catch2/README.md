@@ -49,8 +49,8 @@ cd examples/catch2
 jolt build unittests                   # fails: one suite fails, all run, the merge runs after them
 ls .jolt/out/linux-amd64-gcc/unittests/junit/
 jolt build -j 1 unittests.fail_fast    # fails: the suites after the failed one are cancelled
-jolt build                             # unittests.passing: passes
-jolt build                             # again: every job is found in the cache
+jolt                                   # unittests.passing: passes
+jolt                                   # again: every job is found in the cache
 ```
 
 The listing job's files are the only thing the build learns while it

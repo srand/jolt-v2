@@ -1,4 +1,4 @@
-# What a bare "jolt build" builds.
+# What plain "jolt" builds.
 task default {
   requires = [report]
 }

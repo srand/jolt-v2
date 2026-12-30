@@ -28,13 +28,13 @@
 
 ```sh
 cd examples/cxx
-jolt build                                       # builds default: hello and unittests
+jolt                                             # builds default: hello and unittests
 .jolt/out/linux-amd64-gcc/hello/bin/hello jolt   # see below
 ls .jolt/out/linux-amd64-gcc/hello/bin           # hello  libgreet.so
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded text@linux-amd64-gcc cxx.compile src/text.cpp.o (0.3 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.3 s)
 succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
@@ -132,7 +132,7 @@ The merged report is
 ## The library as a result
 
 `hello` and `unittests` don't need `greet`'s `manifest` artifact, so
-`jolt build` doesn't run its job. Ask for `greet` itself:
+`jolt` doesn't run its job. Ask for `greet` itself:
 
 ```text
 $ jolt build greet

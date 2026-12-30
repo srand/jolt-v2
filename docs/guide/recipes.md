@@ -23,7 +23,7 @@ here:
 ## A library, its tests and an application
 
 The most common shape of a C++ project: a library, a googletest program
-that tests it, and an application that links it. A bare `jolt build`
+that tests it, and an application that links it. Plain `jolt`
 should build the application and run the tests.
 
 ```text
@@ -84,7 +84,7 @@ task default {
   group of values that tasks apply with `use preset.project.cxx`. Here it
   holds the C++ standard and makes warnings errors, so that the three C++
   tasks below don't each repeat them.
-- `task default` is the task a bare `jolt build` builds. It uses no rule
+- `task default` is the task plain `jolt` builds. It uses no rule
   and does nothing itself; it only requires the application and the test
   run, so building it builds both.
 
@@ -162,7 +162,7 @@ task app {
 `app` requires only `net`. It gets the library and its include path from
 that one line.
 
-`jolt build` builds the application and runs the tests. The test run is
+`jolt` builds the application and runs the tests. The test run is
 cached like any job: it runs again only when the test program, or the
 filter, changes. A failing test fails the build, which names it, and its
 output is shown. See [googletest programs](googletest.md).

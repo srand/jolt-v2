@@ -26,7 +26,7 @@ A build request is
 
 ```text
 $ cd examples/requests
-$ jolt build
+$ jolt
 succeeded counter@debug cxx.compile counter.cpp.o (0.3 s)
 succeeded greeter:greeting=Hello,shout=true@debug cxx.compile greeter.cpp.o (0.4 s)
 succeeded counter@debug cxx.link counter (0.1 s)

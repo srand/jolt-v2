@@ -7,7 +7,7 @@ task hello {
   cxx.warnings = all
 }
 
-# What a bare "jolt build" builds.
+# What plain "jolt" builds.
 task default {
   requires = [hello, unittests]
 }

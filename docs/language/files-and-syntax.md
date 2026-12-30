@@ -37,7 +37,7 @@ task greet {
 Build it:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.4 s)
 succeeded greet@linux-amd64-gcc cxx.archive libgreet.a (0.0 s)

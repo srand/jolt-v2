@@ -26,7 +26,7 @@ and checks their hashes, once: its result is cached.
 
 ```sh
 cd examples/java
-jolt build                                          # greeter and text.test
+jolt                                                # greeter and text.test
 .jolt/out/linux-amd64/greeter/bin/greeter Ada Bob Eve
 jolt build text.test:parallel=true                  # one job per test class
 jolt build "text.test:filter='.*WordsTest',tags=fast"
@@ -34,7 +34,7 @@ jolt generate maven.lock jdk21                               # after changing a 
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded toolchain.discover linux-amd64 java (1.1 s)
 succeeded jdk21@linux-amd64 java.artifacts (0.6 s)
 succeeded text@linux-amd64 java.compile text.jar (2.6 s)
@@ -113,7 +113,7 @@ rules/maven.lock is unchanged
 ```
 
 After a version change in `rules/toolchains.rules`, such as Guava
-`33.3.1-jre` to another, `jolt build` fails before it starts and says to
+`33.3.1-jre` to another, `jolt` fails before it starts and says to
 run `jolt generate maven.lock jdk21` again; that prints a `changed` line for each
 artifact whose version moved.
 

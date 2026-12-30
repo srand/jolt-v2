@@ -20,7 +20,7 @@
 
 ```sh
 cd examples/protobuf
-jolt build                                     # builds default, which requires app
+jolt                                           # builds default, which requires app
 .jolt/out/linux-amd64-gcc/app/bin/app Jolt     # 8 bytes on the wire, then Hello, Jolt! twice
 ```
 

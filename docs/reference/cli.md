@@ -26,9 +26,10 @@ name, any number of times: once for the verbose level, twice or more
 print help.
 
 `jolt` with no arguments (or only global flags such as `-v`) builds the
-task `default`, exactly as `jolt build` would. If the workspace has no
-`default` task, or you're outside a workspace, it prints the help and exits
-with 0.
+task `default`. If the workspace has no `default` task, or you're outside a
+workspace, it prints the help and exits with 0. To give an option of
+[`jolt build`](#jolt-build), name the command: `jolt build --remote` builds
+`default` too.
 
 A few terms recur on this page:
 

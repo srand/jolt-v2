@@ -227,8 +227,8 @@ used (the run fails, and its output names the setting).
 database's directory first. The request is that of the last build task you
 started there with Run Build Task: a task name, a request typed in *Build
 request…*, or a `tasks.json` request. Before any build, it runs `jolt
-generate compdb` with no request, which requests what a bare `jolt build`
-does, the `default` task.
+generate compdb` with no request, which requests what plain `jolt`
+builds, the `default` task.
 
 **When it runs.** The command *Jolt: Generate Compilation Database* runs
 it at any time. With the setting `jolt.compdb.auto` (on by default) it

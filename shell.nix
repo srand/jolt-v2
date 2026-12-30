@@ -28,7 +28,7 @@
 # license for the msvc CRT and the Windows SDK.
 #
 #   nix-shell
-#   artifacts/jolt/bin/jolt build
+#   artifacts/jolt/bin/jolt
 #
 # nixpkgs is pinned to a nixos-unstable commit that has GCC 16.2.0. The
 # compiler is native musl (pkgsMusl), so gcc and g++ are on PATH unprefixed.

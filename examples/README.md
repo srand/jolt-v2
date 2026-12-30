@@ -7,7 +7,7 @@ one from inside its directory:
 
 ```sh
 cd examples/cxx
-jolt build
+jolt
 ```
 
 The examples are built and run in the repository's Nix shell

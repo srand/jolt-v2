@@ -35,12 +35,12 @@ doesn't change, it is found in the cache and nothing is fetched again.
   `../lib/greeter/`.
 
 ```sh
-jolt build
+jolt
 DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")") .jolt/out/linux-amd64/greeter/bin/greeter ada_lovelace alan_turing
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded toolchain.discover linux-amd64 dotnet (0.2 s)
 succeeded index . (0.0 s)
 succeeded net8@linux-amd64 dotnet.packages (0.3 s)

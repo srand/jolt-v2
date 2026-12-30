@@ -1,4 +1,4 @@
-# What a bare "jolt build" builds: the clean tasks, compiled and checked.
+# What plain "jolt" builds: the clean tasks, compiled and checked.
 # legacy fails on purpose; build it by name.
 task default {
   requires = [stats, report]

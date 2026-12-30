@@ -6,10 +6,10 @@ executable (`rule.cxx.executable`) that requires `greet`.
 
 ```sh
 cd examples/hello
-jolt build                                   # builds default, which requires hello
+jolt                                         # builds default, which requires hello
 .jolt/out/linux-amd64-gcc/hello/bin/hello Jolt   # Hello, Jolt!
 ```
 
-A second `jolt build` finds every job in the cache and runs nothing.
+A second `jolt` finds every job in the cache and runs nothing.
 Changing `greet/src/greet.cpp` rebuilds only its compile, the archive and
 the link.

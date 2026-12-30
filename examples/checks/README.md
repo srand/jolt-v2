@@ -65,7 +65,7 @@ is `false` with glibc, whose `fcntl.h` hides the macro from strict C17.
 
 ```sh
 cd examples/checks
-jolt build                                   # builds default, which requires report
+jolt                                         # builds default, which requires report
 .jolt/out/linux-amd64-gcc/report/bin/report
 ```
 
@@ -187,7 +187,7 @@ language               C++23 with std::expected: half(42) = 21
 
 ## The second build asks nothing
 
-A second `jolt build` prints nothing: every job is in the cache, the
+A second `jolt` prints nothing: every job is in the cache, the
 check jobs too. A check's fingerprint covers the call, its arguments, the
 source it compiles and the toolchain, and nothing of the task or the
 recipe. Moving a call to another task, or renaming the task, asks nothing

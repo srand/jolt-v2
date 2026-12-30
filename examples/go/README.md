@@ -17,13 +17,13 @@ its `go.mod` and its `go.sum`, which pins one module,
 
 ```sh
 cd examples/go
-jolt build                                              # builds default: greeter and greeter.test
+jolt                                                    # builds default: greeter and greeter.test
 .jolt/out/linux-amd64/greeter/bin/greeter ada bob       # Hello, Ada! / Hello, Bob! / greeter 1.0
 jolt build greeter.test:run=TestAll                     # only the test TestAll
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded greeter.test:run=,parallel=false@linux-amd64 go.modules greeter (0.4 s)
 succeeded greeter@linux-amd64 go.modules greeter (0.4 s)
 succeeded greeter@linux-amd64 go.build greeter (12 s)

@@ -33,7 +33,7 @@ back.
 
 ```sh
 cd examples/flatbuffers
-jolt build                                       # builds default: monster.cxx, monster.go and monster.rust
+jolt                                             # builds default: monster.cxx, monster.go and monster.rust
 .jolt/out/linux-amd64/monster.cxx/bin/monster    # 44 bytes: orc hp 80 at (1.5, -2)
 .jolt/out/linux-amd64/monster.go/bin/monster     # 44 bytes: orc hp 80 at (1.5, -2)
 .jolt/out/linux-amd64/monster.rust/bin/monster   # 44 bytes: orc hp 80 at (1.5, -2)

@@ -149,7 +149,7 @@ change in `hello/jolt.build`:
 **`hello/jolt.build`** (part)
 
 ```jolt
-# What a bare "jolt build" builds: the program and the tests.
+# What plain "jolt" builds: the program and the tests.
 task default {
   requires = [hello, greet.test]
 }
@@ -158,7 +158,7 @@ task default {
 Build, and run both programs:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.4 s)
 succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)

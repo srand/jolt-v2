@@ -129,7 +129,7 @@ result, `build/cmake/jolt`, is a single static binary: copy it anywhere on your
 
 ```sh
 cd examples/tutorial/getting-started
-jolt build
+jolt
 .jolt/out/linux-amd64-gcc/hello/bin/hello Jolt
 ```
 

@@ -35,14 +35,14 @@ and `test_temperature.py`, with one test marked `slow` (registered in
 
 ```sh
 cd examples/pytest
-jolt build                                     # builds default: units.test, every test in one job
+jolt                                           # builds default: units.test, every test in one job
 jolt build units.test:parallel=true            # one job per test file
 jolt build "units.test:filter='temperature'"   # pytest -k temperature
 jolt build "units.test:markers='not slow'"     # pytest -m "not slow"
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded py3@linux-amd64 python.wheels (0.1 s)
 succeeded py3@linux-amd64 python.venv (0.0 s)
 succeeded units.test@linux-amd64 pytest.test pytest/all.report (0.3 s)

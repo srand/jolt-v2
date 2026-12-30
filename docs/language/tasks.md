@@ -246,7 +246,7 @@ task hello {
   }
 }
 
-# What a bare "jolt build" builds: the program and the tests.
+# What plain "jolt" builds: the program and the tests.
 task default {
   requires = [hello, greet.test]
 }
@@ -255,7 +255,7 @@ task default {
 ### Build it, in two languages
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded greet@linux-amd64-gcc cxx.compile src/shout.cpp.o (0.4 s)
 succeeded text@linux-amd64-gcc cxx.compile src/text.cpp.o (0.4 s)
@@ -315,8 +315,8 @@ an error naming both files and lines.
 `greet.test` is such a dotted name. Nothing ties it to `greet` except
 what its recipe says.
 
-The task named `default` is what `jolt build` (and a bare `jolt`) builds
-when no task is named. It is an ordinary task in every other way.
+The task named `default` is what plain `jolt` builds. It is an ordinary
+task in every other way.
 
 ## Parameters
 

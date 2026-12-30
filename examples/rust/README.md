@@ -35,13 +35,13 @@ runs. `itoa` has no build script, but the crates of `protobuf-rules` and
 
 ```sh
 cd examples/rust
-jolt build                                                       # builds default: wordcount and wordcount.test
+jolt                                                             # builds default: wordcount and wordcount.test
 .jolt/out/linux-amd64/wordcount/bin/wordcount built with Jolt    # 3 words
 jolt build wordcount.test:filter=counts                          # only the tests whose name has "counts"
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded wordcount@linux-amd64 rust.build wordcount (0.7 s)
    Compiling itoa v1.0.19
    Compiling wordcount v0.1.0 (.../examples/rust/wordcount)

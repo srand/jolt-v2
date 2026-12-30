@@ -29,12 +29,12 @@ any container runtime.
 
 ```sh
 cd examples/oci
-jolt build                                              # builds default: app.image and hello.in_image
+jolt                                                    # builds default: app.image and hello.in_image
 cat .jolt/out/in-image/hello.in_image/report/hello.txt
 ```
 
 ```text
-$ jolt build
+$ jolt
 succeeded busybox@linux-amd64-gcc oci.pull busybox.oci.tar (1.6 s)
 succeeded app.image@linux-amd64-gcc oci.build 0 (0.3 s)
 succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.3 s)

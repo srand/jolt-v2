@@ -35,7 +35,7 @@ task hello {
   }
 }
 
-# What a bare "jolt build" builds.
+# What plain "jolt" builds.
 task default {
   requires = [hello]
 }
@@ -63,7 +63,7 @@ The new lines:
 Build, and look at the values with `jolt inspect`:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
 succeeded hello@linux-amd64-gcc cxx.link hello (0.1 s)

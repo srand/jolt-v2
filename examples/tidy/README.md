@@ -28,7 +28,7 @@ DSL-023), and a toolchain task can export one (`clang_tidy` in its
 
 ```sh
 cd examples/tidy
-jolt build                                    # stats and report, compiled and checked
+jolt                                          # stats and report, compiled and checked
 .jolt/out/linux-amd64-gcc/report/bin/report   # mean: 4.00
 jolt build legacy                             # fails, naming legacy/average.cpp
 jolt build legacy.relaxed                     # succeeds
@@ -60,7 +60,7 @@ legacy@linux-amd64-gcc cxx.tidy legacy/average.cpp.tidy: clang-tidy reported 1 d
 A clean source's check is cached. Each task exports a `tidy` artifact with
 one empty file per checked source
 (`.jolt/out/linux-amd64-gcc/report/tidy/report/main.cpp.tidy`), so a
-second `jolt build` runs nothing. A failed check isn't cached, so it runs
+second `jolt` runs nothing. A failed check isn't cached, so it runs
 again until its diagnostics are fixed. Editing a `.clang-tidy` file, a
 source or a header it includes, or changing `cxx.checks` runs the affected
 checks again. Jolt never applies clang-tidy's fixes.

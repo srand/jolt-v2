@@ -27,7 +27,7 @@ the result like any artifact.
 
 ```sh
 cd examples/downloads
-jolt build                                   # builds default, which requires app
+jolt                                         # builds default, which requires app
 .jolt/out/linux-amd64-gcc/app/bin/app
 ```
 

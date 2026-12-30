@@ -20,7 +20,7 @@ the program was built from.
 ```sh
 cd examples/sbom
 jolt build app.sbom          # the bill of materials alone
-jolt build                   # the program and both documents
+jolt                         # the program and both documents
 ```
 
 The bill of materials compiles nothing. It needs the downloads, for their

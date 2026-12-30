@@ -19,7 +19,7 @@
 
 ```sh
 cd examples/cmake-meson
-jolt build                                   # builds default, which requires app
+jolt                                         # builds default, which requires app
 .jolt/out/linux-amd64-gcc/app/bin/app        # area of a circle of radius 2: 12.5664 (the first part in green)
 ```
 

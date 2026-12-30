@@ -166,7 +166,7 @@ Finally, the default task builds the new test too:
 **`hello/jolt.build`** (part)
 
 ```jolt
-# What a bare "jolt build" builds: the program and the tests.
+# What plain "jolt" builds: the program and the tests.
 task default {
   requires = [hello, greet.test, text.test]
 }
@@ -175,7 +175,7 @@ task default {
 Build, list the tasks, and run the new test:
 
 ```console
-$ jolt build
+$ jolt
 succeeded index . (0.0 s)
 succeeded text.test@linux-amd64-gcc cxx.compile test/text_test.cpp.o (0.5 s)
 succeeded greet.test@linux-amd64-gcc cxx.compile test/greet_test.cpp.o (0.5 s)

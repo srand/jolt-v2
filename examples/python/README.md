@@ -35,7 +35,7 @@ site directory of the machine changes what the code does.
 
 ```text
 $ cd examples/python
-$ jolt build
+$ jolt
 succeeded version@linux-amd64-gcc job include/ (0.1 s)
 succeeded app@linux-amd64-gcc cxx.compile main.cpp.o (0.1 s)
 succeeded app@linux-amd64-gcc cxx.link app (0.0 s)

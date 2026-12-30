@@ -24,7 +24,7 @@ task hello {
   }
 }
 
-# What a bare "jolt build" builds: the program and the tests.
+# What plain "jolt" builds: the program and the tests.
 task default {
   requires = [hello, greet.test]
 }
