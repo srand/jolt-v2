@@ -248,6 +248,14 @@ what it decides is in `darwin_plan.cpp`, which Linux tests too). Tests that
 are known to fail on macOS go on `scripts/macos_known_failures.txt`, which
 works as Windows' list does. A test that fails because macOS left a
 denial out of its log, with an audit's "build it again", runs once more.
+The scheduler and the shared cache are Linux's only: on macOS the tests run
+them within the test program, and their commands refuse. The workflow also
+runs `scripts/macos_cluster.sh`, a cluster of a Linux virtual machine and the
+Mac, with the newest Linux client `build.yml` made of the branch, or else of
+master. `gh workflow run macos.yml --ref <branch> -f filter='ClusterTest.*'`
+runs a part of the tests, and
+`JOLT_VM_ACCEL=kvm JOLT_HERE=linux scripts/macos_cluster.sh <jolt> <jolt> <dir>`
+tries the script on Linux (with QEMU, about a minute).
 
 Jolt and go++ also build with CMake (ADR-0026): `CMakeLists.txt`,
 and `third_party/go++/CMakeLists.txt` with `cmake/`, which Jolt's includes

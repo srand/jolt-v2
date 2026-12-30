@@ -3591,6 +3591,8 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S10_ADeveloperCantRaiseThePriorityOfABuild
       - kind: security
         ref: tests/dist/server_test.cpp#ServerDIST001.S10_ADeveloperCantRaiseThePriorityOfABuild
+      - kind: unit
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_AJobRunsInAWorkingDirectoryThatNoneOfItsInputsIsIn
   # DIST-002: the scheduler's side, and jolt worker (src/dist/worker*,
   # src/cli/worker.*): worker.conf, toolchain detection and identities,
   # registration, heartbeats, staging by tree from the shared cache,
@@ -6941,6 +6943,8 @@ requirements:
         ref: tests/acceptance/java_test.cpp#JavaTest.DOWNLOAD003
       - kind: unit
         ref: tests/java/maven_test.cpp#JAVA001
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#WorkerDIST002.ApplesJavacIsNoToolchain
   # JAVA-002: jolt generate maven.lock (src/cli/main.cpp, src/engine/maven_lock.cpp)
   # reads the workspace root's java toolchains and resolves each with
   # src/java/resolve.cpp: POMs with their parents, properties, profiles
