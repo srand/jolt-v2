@@ -146,6 +146,17 @@
 // as lib<name>.so or lib<name>.a in one of them ("cannot find -l<name>"
 // otherwise); with -Wl,--trace a link prints what it reads.
 //
+// Run through links called fake-g++ and fake-gcc (FakeGccToolchain), it plays
+// a gcc 16.2.0 laid out as conda's, which names its directories from its
+// own: the program directory <root>/libexec, and the library directories
+// <root>/bin/../lib/gcc/x86_64-linux-gnu/16 and
+// <root>/bin/../sysroot/usr/lib/../lib64, where usr/lib links to lib64; the
+// include directory is <root>/include. A compile or link fails unless it
+// finds crtbegin.o in the first library directory and libfake.a in the
+// second by those paths, and a link also unless each file that the file
+// plugin-needs of the first lists, if there is one, exists, as a linker that
+// loads its plugin needs the plugin's libraries (SANDBOX-001 rule 3).
+//
 // Run through links called old-g++ and old-gcc (OldGccToolchain), it plays
 // a gcc older than 15: -dumpversion and -dumpfullversion print 14.2.0, and
 // any other command runs the real driver that <link>.real names with its
@@ -275,6 +286,10 @@ std::string FakeClangToolchain(const std::string& root);
 // logged-clang++ and logged-clang too, and an as and an ld in
 // <root>/libexec; returns its bin.
 std::string FakeLoggedClangToolchain(const std::string& root);
+
+// Creates a fake gcc toolchain (see above) below root: <root>/bin with the
+// test program in it as fake-g++ and fake-gcc; returns its bin.
+std::string FakeGccToolchain(const std::string& root);
 
 // Creates an old gcc toolchain (see above) below root: <root>/bin with the
 // test program in it as old-g++ and old-gcc, which run the real drivers cxx

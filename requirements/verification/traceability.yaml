@@ -1479,6 +1479,12 @@ requirements:
       # the machine's clang where there is one.
       - kind: acceptance
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AJobReadsTheLibraryDirectoriesItsCompilerReports
+      # The same, named as conda's gcc names them, through a link after the
+      # first ".."; and the libraries that gcc's linker plugin needs.
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AJobReadsALibraryDirectoryNamedThroughALinkAfterTheFirstDotDot
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_ALinkReadsTheLibrariesGccsLinkerPluginNeeds
       - kind: integration
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_TheMachinesClangFindsItsGccInstallation
       # S18: of the system library directories only the toolchain's runtime

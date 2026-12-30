@@ -328,6 +328,44 @@ TEST_F(NamedToolchainTest, SANDBOX001_AJobReadsTheLibraryDirectoriesItsCompilerR
     EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64/app/bin/app")), "fake output\n");
 }
 
+// SANDBOX-001 rule 3: a library directory that the compiler names from its
+// own, through more than one "..", with a link before a later one, as
+// conda's gcc names its sysroot's (<root>/bin/../sysroot/usr/lib/../lib64,
+// where usr/lib links to lib64): the job finds its files by that path.
+TEST_F(NamedToolchainTest, SANDBOX001_AJobReadsALibraryDirectoryNamedThroughALinkAfterTheFirstDotDot) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    const std::string bin = FakeGccToolchain(Join(Dir(ws), "fakegcc"));
+    workspace("\"fake\"", "toolchain fake : gcc {\n  cxx = \"" + bin + "/fake-g++\"\n  cc  = \"" + bin + "/fake-gcc\"\n}\n");
+    auto r = run({"app@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64/app/bin/app")), "fake output\n");
+}
+
+// SANDBOX-001 rule 3: the shared libraries that each binary of the toolchain
+// links against include those of gcc's linker plugin, a shared object that
+// names no loader and that ld loads, as conda's liblto_plugin.so needs
+// libpthread.so.0, which none of its programs does.
+TEST_F(NamedToolchainTest, SANDBOX001_ALinkReadsTheLibrariesGccsLinkerPluginNeeds) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    const std::string root = Join(Dir(ws), "fakegcc");
+    const std::string bin = FakeGccToolchain(root), needed = Join(root, "needed"), libexec = Join(root, "libexec");
+    MkdirAll(needed);
+    MkdirAll(libexec);
+    WriteFile(Join(root, "src/needed.cpp"), "extern \"C\" int needed() { return 0; }\n");
+    WriteFile(Join(root, "src/plugin.cpp"), "extern \"C\" int needed();\nextern \"C\" int onload() { return needed(); }\n");
+    WriteFile(Join(root, "src/ld.cpp"), "int main() { return 0; }\n");
+    const std::string lib = Join(needed, "libneeded.so"), plugin = Join(libexec, "liblto_plugin.so"), ld = Join(libexec, "ld");
+    ASSERT_TRUE(jolt::ident::Output({"g++", "-shared", "-fPIC", Join(root, "src/needed.cpp"), "-o", lib}));
+    ASSERT_TRUE(jolt::ident::Output({"g++", "-shared", "-fPIC", Join(root, "src/plugin.cpp"), "-L" + needed, "-lneeded", "-Wl,-rpath," + needed, "-o", plugin}));
+    ASSERT_TRUE(jolt::ident::Output({"g++", Join(root, "src/ld.cpp"), "-o", ld}));
+    if (!jolt::ident::Interpreter(ld)) GTEST_SKIP() << "the machine's g++ makes no program with an ELF loader";
+    WriteFile(Join(root, "lib/gcc/x86_64-linux-gnu/16/plugin-needs"), lib + "\n");
+    workspace("\"fake\"", "toolchain fake : gcc {\n  cxx = \"" + bin + "/fake-g++\"\n  cc  = \"" + bin + "/fake-gcc\"\n}\n");
+    auto r = run({"app@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64/app/bin/app")), "fake output\n");
+}
+
 // The machine's clang selects its GCC installation in the sandbox, and so
 // finds libstdc++'s headers and library (SANDBOX-001 rule 3).
 TEST_F(NamedToolchainTest, SANDBOX001_TheMachinesClangFindsItsGccInstallation) {

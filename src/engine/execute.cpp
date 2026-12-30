@@ -2050,15 +2050,17 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
 }
 
 // The dynamic loader and the shared libraries an executable loads
-// (SANDBOX-001), once per executable.
-std::vector<std::string> Executor::sharedLibraries(const std::string& exe) {
+// (SANDBOX-001), once per executable; or a shared object, with the loader
+// that loader_of names (ident::SharedLibraries).
+std::vector<std::string> Executor::sharedLibraries(const std::string& exe, const std::string& loader_of) {
+    const std::pair key(exe, loader_of);
     {
         std::lock_guard lock(mu_);
-        if (auto it = libs_.find(exe); it != libs_.end()) return it->second;
+        if (auto it = libs_.find(key); it != libs_.end()) return it->second;
     }
-    std::vector<std::string> out = ident::SharedLibraries(exe);
+    std::vector<std::string> out = ident::SharedLibraries(exe, loader_of);
     std::lock_guard lock(mu_);
-    libs_[exe] = out;
+    libs_[key] = out;
     return out;
 }
 
@@ -10774,10 +10776,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back(p);
         }
     }
-    for (const auto& p : t.spec.programs) {
-        mounts.insert(p);
-        exes.push_back(p);
-    }
+    // gcc's linker plugin, liblto_plugin.so, is a shared object, which names
+    // no loader: the ld of the toolchain that loads it does.
+    std::map<std::string, std::string> pluginLoaders;
+    auto addPrograms = [&](const std::vector<std::string>& programs) {
+        std::string ld;
+        for (const auto& p : programs) {
+            if (ld.empty() && (fileName(p) == "ld" || fileName(p).ends_with("-ld"))) ld = p;
+        }
+        for (const auto& p : programs) {
+            mounts.insert(p);
+            exes.push_back(p);
+            if (p.ends_with(".so") && !ld.empty()) pluginLoaders[p] = ld;
+        }
+    };
+    addPrograms(t.spec.programs);
     // A python job's interpreter, its standard library and the libpython
     // it loads, or a Nix interpreter's store paths (PYTHON-001 rule 2).
     if (pt && !pt->exe.empty()) {
@@ -10833,10 +10846,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The host configuration's C/C++ toolchain, which links the build
     // scripts of a rust job that cross-compiles (RUST-001 rule 8).
     if (hostLinker) {
-        for (const auto& p : hostLinker->spec.programs) {
-            mounts.insert(p);
-            exes.push_back(p);
-        }
+        addPrograms(hostLinker->spec.programs);
         for (const auto& p : hostLinker->spec.runtime_files) mounts.insert(p);
         if (hostLinker->nix) {
             for (const auto& p : hostLinker->nix->store_paths) mounts.insert(p);
@@ -11315,9 +11325,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // there being a link in the sandbox too (/lib to usr/lib). A path that
     // goes up with ".." names the directory it resolves to on the machine,
     // /lib/../lib64 being /usr/lib64 where /lib links to usr/lib: the links
-    // before its first ".." are links in the sandbox too, so that it
-    // resolves there the same way. Their files are no part of the
-    // toolchain's identity, except its runtime files (IDENT-001 rule 10).
+    // it passes through, before a ".." and after it, are links in the sandbox
+    // too, so that it resolves there the same way (conda's gcc names
+    // <root>/bin/../<triple>/sysroot/usr/lib/../lib64, where usr/lib links to
+    // lib64). Their files are no part of the toolchain's identity, except its
+    // runtime files (IDENT-001 rule 10).
     // Of a system library directory, /usr/lib/x86_64-linux-gnu or /usr/lib,
     // the job reads only the runtime files, mounted below: a library there
     // it links only as a system library (DSL-018 rule 7). The compiler's
@@ -11341,8 +11353,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (b == std::string::npos) b = d.size();
             const std::string e = d.substr(a, b - a);
             a = b + 1;
-            if (e == "..") break;
             if (e.empty() || e == ".") continue;
+            if (e == "..") {
+                // The parent of the directory it is, not of the link.
+                if (!prefix.empty()) prefix = parentPath(canonical(prefix));
+                if (prefix == "/") prefix.clear();
+                continue;
+            }
             prefix += "/" + e;
             // A link shown in the sandbox shows the directory it links to
             // whole, which a system library directory isn't (/lib to usr/lib).
@@ -11357,7 +11374,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // theirs there too (SANDBOX-008).
     for (const auto& exe : exes) {
         if (image) break;
-        for (const auto& lib : sharedLibraries(onHost(exe))) mounts.insert(lib);
+        auto loader = pluginLoaders.find(exe);
+        for (const auto& lib : sharedLibraries(onHost(exe), loader == pluginLoaders.end() ? std::string() : onHost(loader->second))) mounts.insert(lib);
     }
     // A resource compiler linked with glibc converts the script's strings
     // to UTF-16 with iconv, which loads glibc's gconv modules beside it

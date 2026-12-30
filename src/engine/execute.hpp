@@ -1646,7 +1646,7 @@ private:
     std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;
     // With --remote, this machine's own, for local jobs (DIST-006).
     std::map<std::string, std::variant<Toolchain, std::string>> ownToolchains_;
-    std::map<std::string, std::vector<std::string>> libs_;          // shared libraries of an executable
+    std::map<std::pair<std::string, std::string>, std::vector<std::string>> libs_;  // shared libraries of an executable, or of a shared object with a loader
 
     // The toolchain of a configuration; with own, this machine's even with
     // --remote (DIST-006).
@@ -1719,7 +1719,7 @@ private:
     std::variant<Host, std::string> findHost(const std::string& workspace, const std::string& name, const dsl::Config& c);
     gopp::sync::Mutex hostsMu_;
     std::map<std::string, Host> hostsFound_;
-    std::vector<std::string> sharedLibraries(const std::string& exe);
+    std::vector<std::string> sharedLibraries(const std::string& exe, const std::string& loader_of = {});
 #if defined(_WIN32)
     // This executable under a helper's name (jolt-go, pkg-config), at a
     // path of its own, as the sandbox can't show it at another there

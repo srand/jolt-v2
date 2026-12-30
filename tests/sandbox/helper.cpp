@@ -1268,6 +1268,48 @@ int fakeClang(int argc, char** argv) {
     return 1;
 }
 
+// fake-g++ and fake-gcc, a gcc whose library directories go through its bin
+// and a link with ".." (helper.hpp).
+int fakeGcc(int argc, char** argv) {
+    const std::string bin = filepath::Dir(argv[0]).str(), root = filepath::Dir(bin).str();
+    const std::string gcc = bin + "/../lib/gcc/x86_64-linux-gnu/16", sys = bin + "/../sysroot/usr/lib/../lib64";
+    bool compileOnly = false;
+    for (int k = 1; k < argc; ++k) {
+        const std::string_view a = argv[k];
+        if (a == "-dumpversion" || a == "-dumpfullversion") {
+            out("16.2.0\n");
+            return 0;
+        }
+        if (a == "-print-search-dirs") {
+            out("programs: =" + root + "/libexec\nlibraries: =" + gcc + ":" + sys + "\n");
+            return 0;
+        }
+        if (a == "-E") {
+            errOut("Target: x86_64-linux-gnu\n#include <...> search starts here:\n " + root + "/include\nEnd of search list.\n");
+            return 0;
+        }
+        if (a == "-c") compileOnly = true;
+    }
+    std::vector<std::string> needs = {gcc + "/crtbegin.o", sys + "/libfake.a"};
+    if (!compileOnly) {
+        for (const auto& lib : ReadLines(gcc + "/plugin-needs")) needs.push_back(lib);
+    }
+    for (const auto& need : needs) {
+        if (!Exists(need)) {
+            errOut("fake gcc: " + need + " isn't found\n");
+            return 1;
+        }
+    }
+    for (int k = 1; k + 1 < argc; ++k) {
+        if (!std::strcmp(argv[k], "-MF")) WriteFile(argv[k + 1], "");
+    }
+    for (int k = 1; k + 1 < argc; ++k) {
+        if (!std::strcmp(argv[k], "-o")) return WriteFile(argv[k + 1], "fake output\n", 0777) ? 0 : 1;
+    }
+    errOut("fake gcc: no -o\n");
+    return 1;
+}
+
 // ---- sh, in the images of Dockerfile RUN tests (DOCKER-004)
 
 // The words of a shell command line, with '...' and "..." quoting, and the
@@ -1633,6 +1675,7 @@ std::optional<int> HelperMain(int argc, char** argv) {
                       Base(argv[0]) == "fake-cross-clang" || Base(argv[0]) == "logged-clang++" || Base(argv[0]) == "logged-clang")) {
         return fakeClang(argc, argv);
     }
+    if (argc >= 1 && (Base(argv[0]) == "fake-g++" || Base(argv[0]) == "fake-gcc")) return fakeGcc(argc, argv);
     // As "ld", "as" or "ar": another assembler, linker or archiver than the
     // toolchain's, on the client's PATH (IDENT-001 rule 9).
     if (argc >= 1 && (Base(argv[0]) == "ld" || Base(argv[0]) == "as" || Base(argv[0]) == "ar")) {
@@ -1804,6 +1847,22 @@ std::string FakeClangToolchain(const std::string& root) {
     Remove(Join(root, "lnk"));
     Symlink("sub/dir", Join(root, "lnk"));
     WriteFile(Join(root, "sub/lib64/libfake.a"), "!<arch>\n");
+    return bin;
+}
+
+std::string FakeGccToolchain(const std::string& root) {
+    const std::string bin = Join(root, "bin");
+    MkdirAll(bin);
+    for (const char* p : {"fake-g++", "fake-gcc"}) {
+        Remove(Join(bin, p));
+        Symlink(HelperProgram(), Join(bin, p));
+    }
+    WriteFile(Join(bin, "ar"), "", 0777);
+    MkdirAll(Join(root, "include"));
+    WriteFile(Join(root, "lib/gcc/x86_64-linux-gnu/16/crtbegin.o"), "crtbegin\n");
+    WriteFile(Join(root, "sysroot/usr/lib64/libfake.a"), "!<arch>\n");
+    Remove(Join(root, "sysroot/usr/lib"));
+    Symlink("lib64", Join(root, "sysroot/usr/lib"));
     return bin;
 }
 
