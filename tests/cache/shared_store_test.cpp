@@ -304,7 +304,11 @@ TEST_F(CACHE002, S08_TheDefaultLimitIs80PercentOfTheFileSystem) {
     auto s = open(SharedStoreOptions{});
     gopp::syscall::Statfs_t st;
     ASSERT_FALSE(gopp::syscall::Statfs(join(dir, "storage"), &st));
+#if defined(__APPLE__)
+    const auto frsize = static_cast<std::uint64_t>(st.Bsize);
+#else
     const auto frsize = static_cast<std::uint64_t>(st.Frsize > 0 ? st.Frsize : st.Bsize);  // statvfs(3)'s f_frsize
+#endif
     EXPECT_EQ(s->Limit(), SharedLimitFor(st.Blocks * frsize));
 }
 
