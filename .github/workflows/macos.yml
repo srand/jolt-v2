@@ -18,6 +18,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read  # the Linux client of build.yml
 
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
@@ -145,3 +146,17 @@ jobs:
           # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
           export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
           python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt --filter "$FILTER"
+
+      # A client and a worker here with a scheduler, a shared cache and a
+      # worker on Linux, in a virtual machine: the client that build.yml last
+      # built on master.
+      - name: Build with a Linux cluster
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          brew list --versions qemu || brew install -q qemu > /dev/null
+          run="$(gh run list -R "$GITHUB_REPOSITORY" -w build.yml -b master -s success -L 1 --json databaseId --jq '.[0].databaseId')"
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n jolt-linux-amd64 -D "$RUNNER_TEMP/linux"
+          scripts/macos_cluster.sh build/cmake/jolt "$RUNNER_TEMP/linux/jolt" "$RUNNER_TEMP/cluster"

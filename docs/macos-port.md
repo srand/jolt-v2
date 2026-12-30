@@ -145,6 +145,11 @@ of the client and the worker need both, so macOS' builds have the shared
 cache's store too (`src/cache/shared_store_linux.cpp`, which needs nothing of
 Linux's), and the test program runs the servers within itself.
 
+The tests run the client and the worker on one machine. So `macos.yml` also
+runs `scripts/macos_cluster.sh`: `jolt cluster init` and a worker in a Linux
+virtual machine of QEMU's, and a worker and a client on macOS that joined
+it. A client on each of the two builds a program for both.
+
 `macos.yml` can run a part of the tests: `gh workflow run macos.yml --ref
 <branch> -f filter='ClusterTest.*'`.
 
