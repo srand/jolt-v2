@@ -123,6 +123,11 @@ TEST(PythonPackages, PYTHON001_TheInterpretersTagsAndEnvironment) {
     ASSERT_TRUE(std::holds_alternative<Probe>(p)) << std::get<std::string>(p);
     EXPECT_EQ(std::get<Probe>(p).tags, (std::vector<std::string>{"cp312-cp312-manylinux_2_17_x86_64", "py3-none-any"}));
     EXPECT_EQ(std::get<Probe>(p).env.at("python_version"), "3.12");
+    // As Python ends the lines on Windows.
+    p = ParseProbe("tag cp312-cp312-win_amd64\r\ntag py3-none-any\r\nenv sys_platform win32\r\n");
+    ASSERT_TRUE(std::holds_alternative<Probe>(p)) << std::get<std::string>(p);
+    EXPECT_EQ(std::get<Probe>(p).tags, (std::vector<std::string>{"cp312-cp312-win_amd64", "py3-none-any"}));
+    EXPECT_EQ(std::get<Probe>(p).env.at("sys_platform"), "win32");
 }
 
 TEST(PythonPytest, PYTHON002_FailedTestsAreNamedByTheirNodeIds) {

@@ -188,6 +188,9 @@ the jobserver as a named semaphore, no devices) is another branch's.
 - [ ] Java's `Path.toRealPath` lists every directory above a file, which a
   job can't: javac prints an `AccessDeniedException` when it closes a jar
   of its class path, after it compiled, and succeeds.
+- [ ] The programs of CMake and Meson projects carry the time they were
+  linked, so that two builds of one aren't byte-identical (CMAKE-001 S11):
+  the rules' own links pass `--no-insert-timestamp`.
 - [ ] zig on Windows Server asks the mount manager for its own path, which
   Windows denies there.
 - [x] rustc sets `LIB` for the linker to what it finds of Visual Studio

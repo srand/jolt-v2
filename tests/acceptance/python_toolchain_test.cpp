@@ -68,7 +68,7 @@ std::optional<std::string> python(const std::string& code) {
     auto [out, err] = gopp::os::exec::Command(*exe, "-I", "-S", "-c", code)->Output();
     if (err) return std::nullopt;
     std::string s(gopp::asStringView(out));
-    while (!s.empty() && s.back() == '\n') s.pop_back();
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
     return s;
 }
 

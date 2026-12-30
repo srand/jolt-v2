@@ -671,6 +671,7 @@ std::variant<Probe, std::string> ParseProbe(std::string_view text) {
         std::size_t nl = text.find('\n', k);
         std::string_view l = text.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k);
         k = nl == std::string_view::npos ? text.size() : nl + 1;
+        if (l.ends_with('\r')) l.remove_suffix(1);  // Python's lines on Windows
         if (l.empty()) continue;
         if (l.starts_with("tag ")) {
             p.tags.emplace_back(l.substr(4));
@@ -875,6 +876,8 @@ schemes = sysconfig.get_scheme_names()
 scheme = "venv" if "venv" in schemes else ("nt" if os.name == "nt" else "posix_prefix")
 paths = sysconfig.get_paths(scheme=scheme, vars={"base": venv, "platbase": venv, "installed_base": venv, "installed_platbase": venv})
 rel = {k: os.path.relpath(paths[k], venv).replace(os.sep, "/") for k in ("purelib", "platlib", "scripts", "include", "data")}
+if os.name == "nt":
+    rel["scripts"] = "bin"  # where Jolt runs the interpreter on every OS
 for k in ("purelib", "platlib", "scripts"):
     os.makedirs(os.path.join(venv, rel[k]), exist_ok=True)
 with open(os.path.join(venv, "pyvenv.cfg"), "w", encoding="utf-8") as f:
@@ -885,11 +888,14 @@ with open(os.path.join(venv, "pyvenv.cfg"), "w", encoding="utf-8") as f:
 bindir = os.path.join(venv, rel["scripts"])
 major, minor = sys.version_info[:2]
 if os.name == "nt":
+    # The venv module's launcher, which starts the interpreter that
+    # pyvenv.cfg names: a copy of the interpreter wouldn't find its DLL.
     import shutil
-    for name in ("python.exe", "pythonw.exe"):
-        src = os.path.join(os.path.dirname(exe), name)
-        if os.path.exists(src):
-            shutil.copyfile(src, os.path.join(bindir, name))
+    launchers = os.path.join(os.path.dirname(os.__file__), "venv", "scripts", "nt")
+    names = [n for n in ("venvlauncher.exe", "python.exe") if os.path.exists(os.path.join(launchers, n))]
+    if not names:
+        sys.exit("%s has no launcher for virtual environments" % launchers)
+    shutil.copyfile(os.path.join(launchers, names[0]), os.path.join(bindir, "python.exe"))
 else:
     # A copy of the interpreter, as python -m venv --copies makes it: an
     # artifact's links stay inside it (CACHE-004), and the interpreter
@@ -1079,6 +1085,7 @@ std::variant<Layout, std::string> ParseLayout(std::string_view text) {
         std::size_t nl = text.find('\n', k);
         std::string_view line = text.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k);
         k = nl == std::string_view::npos ? text.size() : nl + 1;
+        if (line.ends_with('\r')) line.remove_suffix(1);  // Python's lines on Windows
         std::size_t sp = line.find(' ');
         if (sp == std::string_view::npos) continue;
         std::string key(line.substr(0, sp));
