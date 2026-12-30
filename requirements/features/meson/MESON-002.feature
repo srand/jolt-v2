@@ -96,3 +96,12 @@ Feature: Build a Meson project as one job per edge of its Ninja graph, rule.meso
     And the configure job's artifact holds neither "libfoo.so" nor "libfoo.so.1"
     And the meson.edge job of "libfoo.so.1.2.3" also outputs the link "libfoo.so.1" with target "libfoo.so.1.2.3" and the link "libfoo.so" with target "libfoo.so.1"
     And the install tree holds "lib/libfoo.so" and "lib/libfoo.so.1" as links that lead to "lib/libfoo.so.1.2.3"
+
+  @MESON-002-S13
+  Scenario: A job that reads a thin archive reads its members
+    Given "third_party/foo/src" holds a Meson project with static_library('common', 'common.c'), which isn't installed, and an executable "app" that links it, and "third_party/foo/jolt.build" uses rule.meson with srcdir = "src"
+    When the user runs "jolt build foo"
+    Then the build succeeds
+    And the meson.edge job of "app" reads "libcommon.a" and "libcommon.a.p/common.c.o"
+    When the user changes the value a function in "common.c" returns and runs "jolt build foo"
+    Then "app" is linked again
