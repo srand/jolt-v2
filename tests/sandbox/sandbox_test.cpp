@@ -98,7 +98,6 @@ TEST_F(SandboxTest, S01_JobThatStaysInsideItsSandboxSucceeds) {
     EXPECT_EQ(ReadFile(Join(dir, "out/out.txt")), "input\n");
 }
 
-#if !defined(_WIN32)
 // On a worker, whose workspace holds the job's declared inputs only
 // (DIST-001 rule 8), the recipe's directory may not be there.
 TEST_F(SandboxTest, SANDBOX001_AJobRunsInAWorkingDirectoryThatNoneOfItsInputsIsIn) {
@@ -109,7 +108,6 @@ TEST_F(SandboxTest, SANDBOX001_AJobRunsInAWorkingDirectoryThatNoneOfItsInputsIsI
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_EQ(ReadFile(Join(dir, "out/out.txt")), "input\n");
 }
-#endif
 
 TEST_F(SandboxTest, S03_UndeclaredPathsLookAsIfTheyDontExist) {
     auto r = run({"exists", Join(dir, "ws/gen/secret.txt")});
