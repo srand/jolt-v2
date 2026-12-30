@@ -251,7 +251,9 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
     auto cc = OnPath("x86_64-unknown-linux-gnu-gcc");
     if (!cc) cc = OnPath("gcc");
     if (!cc) GTEST_SKIP() << "no gcc on PATH";
-    const std::string gcc = Canonical(*cc);
+    // On macOS as they are named: the ar beside them isn't beside
+    // Homebrew's own.
+    const std::string gcc = OnMacOS ? *cc : Canonical(*cc);
     std::string gxx = Join(Dir(gcc), "g++");
     if (!Exists(gxx)) gxx = Canonical(OnPath("g++").value_or(""));  // Homebrew's are gcc-16 and g++-16
     write("jolt.workspace", "workspace {\n  host_toolchain = \"gcc-gnu\"\n  rules          = \"build/rules\"\n}\n\nconfig linux-amd64-gnu {\n"

@@ -395,6 +395,14 @@ config linux-amd64 {
     MkdirAll(Join(ws, "nodetc/files/bin"));
     ASSERT_TRUE(CopyFile(node, Join(ws, "nodetc/files/bin/node")));
     Chmod(Join(ws, "nodetc/files/bin/node"), 0755);
+    // Homebrew's node loads the libnode in the lib directory beside its own.
+    if (const std::string lib = Join(Dir(Dir(node)), "lib"); OnMacOS && IsDir(lib)) {
+        for (const auto& name : ReadDirNames(lib)) {
+            if (!name.starts_with("libnode") || !IsRegular(Join(lib, name))) continue;
+            MkdirAll(Join(ws, "nodetc/files/lib"));
+            ASSERT_TRUE(CopyFile(Join(lib, name), Join(ws, "nodetc/files/lib", name)));
+        }
+    }
     for (const auto& rel : WalkTree(npmDir)) {
         const std::string from = Join(npmDir, rel);
         if (IsSymlink(from)) {
