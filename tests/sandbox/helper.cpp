@@ -262,7 +262,8 @@ int run(const std::vector<std::string>& a) {
     const std::string& cmd = a[0];
     if (cmd == "copy") {
         need(3);
-        if (auto err = copyFile(a[1], a[2])) return fail(a[1], err);
+        const std::string from = a[1].starts_with("tmp:") ? Join(std::string(os::Getenv("TMPDIR").view()), a[1].substr(4)) : a[1];
+        if (auto err = copyFile(from, a[2])) return fail(from, err);
         return 0;
     }
     if (cmd == "fake-perl") {

@@ -368,7 +368,7 @@ std::string signRules(const std::string& jobs) {
 TEST_F(MachineCapsTest, SANDBOX007_S01_AJobGetsItsSecretAsAnEnvironmentVariableAndAFile) {
     secret(secretValue);
     write("rules/sign.rules", signRules(job("env.txt", {"getenv", "JOLT_SECRET_SIGNING_KEY", "${out}/env.txt"}) +
-                                        job("file.txt", {"copy", "${tmp}/secrets/signing_key", "${out}/file.txt"}) +
+                                        job("file.txt", {"copy", "tmp:secrets/signing_key", "${out}/file.txt"}) +
                                         job("other.txt", {"getenv", "JOLT_SECRET_OTHER", "${out}/other.txt"})));
     write("app/jolt.build", "task app.signed {\n  use rule.sign.binary\n}\n");
     env.emplace_back("JOLT_SECRET_OTHER", "not-granted");

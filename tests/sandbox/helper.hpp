@@ -3,7 +3,7 @@
 // C++, so that the tests need no shell or utilities of the machine that
 // runs them (jolt.verify).
 //
-//   copy <from> <to>               copies a file
+//   copy <from> <to>               copies a file; tmp:<path>: one below $TMPDIR
 //   exists <path>                  prints "visible" or "missing"
 //   write [--append] [--sleep <s>] [--exit <status>] [--stamp] <path> <text>
 //                                  writes text and a newline, as a shell's > or >> would,
