@@ -193,6 +193,11 @@ std::vector<std::pair<std::string, std::string>> npmEnvironment(const Options& o
     const std::string tmp = o.value("tmp");
     std::vector<std::pair<std::string, std::string>> env = {
             {"PATH", path},
+#if defined(__APPLE__)
+            // Homebrew's node ends when it can't read the settings of the
+            // machine's OpenSSL.
+            {"OPENSSL_CONF", "/dev/null"},
+#endif
             {"npm_config_cache", filepath::Join(tmp, "npm-cache").str()},
             {"npm_config_logs_dir", filepath::Join(tmp, "npm-logs").str()},
             {"npm_config_update_notifier", "false"},

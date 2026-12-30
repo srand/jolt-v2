@@ -134,14 +134,14 @@ TEST(CXX004, PicOnlyOnLinuxAndHiddenVisibility) {
 TEST(CXX001, OnMacosTheWorkingDirectoryAndTheObjectsPathsAreFixedToo) {
     auto mac = context("gcc");
     mac.target_os = "macos";
-    mac.task_dir = "lib/a, b";
+    mac.task_dir = "lib";
     const cxx::FieldValues compile{{"source", Value::Path("lib/a.cpp")}};
-    EXPECT_NE(args(translate("cxx.compile", compile, mac)).find(" -Xassembler -fdebug-compilation-dir=/jolt/ws/lib/a, b "), std::string::npos)
+    EXPECT_NE(args(translate("cxx.compile", compile, mac)).find(" -Wa,-fdebug-compilation-dir=/jolt/ws "), std::string::npos)
         << args(translate("cxx.compile", compile, mac));
     // clang has an assembler of its own.
     mac.toolchain = "clang";
-    EXPECT_EQ(args(translate("cxx.compile", compile, mac)).find("-Xassembler"), std::string::npos);
-    EXPECT_EQ(args(translate("cxx.compile", compile)).find("-Xassembler"), std::string::npos);
+    EXPECT_EQ(args(translate("cxx.compile", compile, mac)).find("-Wa,"), std::string::npos);
+    EXPECT_EQ(args(translate("cxx.compile", compile)).find("-Wa,"), std::string::npos);
     cxx::FieldValues link{{"objects", Value::List({Value::Generated("app/c#0", "main.cpp.o")})}, {"output", Value::String("app")},
                           {"runtime", Value::List({Value::Generated("lib/l#0", "liblib.dylib")})}};
     const std::string l = args(translate("cxx.link", link, mac));

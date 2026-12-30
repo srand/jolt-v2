@@ -186,6 +186,12 @@ private:
             {"CARGO_INCREMENTAL", "0"},
             {"RUSTC", o_.rustc},
         };
+#if defined(__APPLE__)
+        // Apple's LibreSSL, which cargo loads, reads the machine's settings
+        // and ends cargo when it can't; cargo reads no configuration of the
+        // machine (RUST-001 rule 3).
+        e.emplace_back("OPENSSL_CONF", "/dev/null");
+#endif
         // The rustdoc beside rustc, which has the target's standard library,
         // for cargo's doc tests, rather than one found on PATH (RUST-001
         // rules 1 and 3, RUST-002).

@@ -113,7 +113,6 @@ PatchTest.PATCH001_S09_OneTaskDownloadsPatchesAndBuilds
 BuildOptionsTest.CXX013_S01_PresetCxxLtoOptimizesAtLinkTimeWithGcc
 ChecksTest.DSL044_S09_JoltInspectShowsTheChecksATaskInstanceRead
 CompdbTest.IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget
-SplitDebugTest.CXX015_S04_AStaticLibraryIgnoresSplitDebug
 
 # GCC's link needs the SDK's libraries, and Apple's ld has other options than
 # GNU's.

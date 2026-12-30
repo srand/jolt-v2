@@ -567,12 +567,10 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     c.run.push_back(text("-MF"));
     c.run.push_back(withPlaceholder("", "tmp", "/deps.d"));
     prefixMaps(c);
-    // Apple's assembler records its working directory, the task's, beside
-    // what gcc maps; as an argument of its own, as -Wa, splits at commas.
-    if (!clang && ctx.target_os == "macos") {
-        c.run.push_back(text("-Xassembler"));
-        c.run.push_back(text("-fdebug-compilation-dir=/jolt/ws" + (ctx.task_dir.empty() ? "" : "/" + ctx.task_dir)));
-    }
+    // Apple's assembler records its working directory beside what gcc maps.
+    // The same for every task, as a task that another workspace includes
+    // has another directory there and the same fingerprints (DSL-022).
+    if (!clang && ctx.target_os == "macos") c.run.push_back(text("-Wa,-fdebug-compilation-dir=/jolt/ws"));
     // Instrumented for coverage (COVERAGE-001 rules 2 and 3): with gcc,
     // its notes file beside the object, and the data file the object names
     // at a fixed path that tells the task and the object apart, which the

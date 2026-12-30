@@ -62,6 +62,11 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(wt.verdict(["A.Good", "B.One"], {"A.Bad": "", "A.New": "", "B.Two": ""}, known),
                          (["A.New"], ["A.Good"]))
 
+    def test_what_a_failed_test_said(self):
+        log = "[ RUN      ] A.One\nx.cpp:1\nbytes \x01\u00e9\n[  FAILED  ] A.One (1 ms)\n[ RUN      ] A.Two\n[       OK ] A.Two (1 ms)\n"
+        self.assertEqual(wt.said(log, "A.One"), "x.cpp:1\nbytes ??")
+        self.assertEqual(wt.said(log, "A.Three"), "")
+
     def test_a_crash_names_the_test_and_those_not_run(self):
         program = self.program("echo '[ RUN      ] A.One'\necho '[       OK ] A.One (0 ms)'\necho '[ RUN      ] A.Two'\nexit 3\n")
         passed, _, failed = wt.run_suite(program, "A", ["One", "Two", "Three"], self.dir, 60)

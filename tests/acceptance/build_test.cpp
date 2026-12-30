@@ -266,11 +266,10 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
         o.cache_dir = Join(Dir(ws), "cache");
         o.print = [&](const std::string& s) { printed += s; };
         auto r = jolt::engine::InspectTask(o, request, jolt::engine::InspectLevel::debug);
-        if (!r.inspection) {
-            for (const auto& e : r.errors) ADD_FAILURE() << e;
-            return std::nullopt;
-        }
+        for (const auto& e : r.errors) ADD_FAILURE() << e;
+        if (!r.inspection) return std::nullopt;
         for (const auto& j : r.inspection->jobs) {
+            if (j.kind == "cxx.compile" && !j.influences) printed += j.name + " has no influences\n";
             if (j.kind == "cxx.compile" && j.influences) return j.influences->toolchain;
         }
         return std::nullopt;

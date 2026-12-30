@@ -107,6 +107,12 @@ def verdict(passed, failed, known):
     return sorted(t for t in failed if not is_known(t, known)), sorted(t for t in passed if t in known)
 
 
+def said(text, test):
+    """What the log text says between the start of the test and its failure, without control characters."""
+    section = re.search(r"\[ RUN\s+\] " + re.escape(test) + r"\r?\n(.*?)\[  FAILED  \] ", text, re.S)
+    return re.sub(r"[^\n\x20-\x7e]", "?", section.group(1)).strip()[:4000] if section else ""
+
+
 def run_suite(program, suite, tests, report, timeout, only="*"):
     """(passed, skipped, failed) of one suite, or of its test only."""
     xml = report / (suite.replace("/", "_") + ".xml")
@@ -138,7 +144,7 @@ def run_suite(program, suite, tests, report, timeout, only="*"):
     ends = {name: end for end, name in re.findall(r"\[\s+(OK|SKIPPED|FAILED)\s+\] ([\w/]+\.[\w/]+)", text)}
     passed = [t for t, end in ends.items() if end == "OK"]
     skipped = [t for t, end in ends.items() if end == "SKIPPED"]
-    failed = {t: "failed; see " + log.name for t, end in ends.items() if end == "FAILED"}
+    failed = {t: said(text, t) or "failed; see " + log.name for t, end in ends.items() if end == "FAILED"}
     started = re.findall(r"\[ RUN\s+\] ([\w/]+\.[\w/]+)", text)
     if started and started[-1] not in ends:
         failed[started[-1]] = f"the test program {ended} in this test"
