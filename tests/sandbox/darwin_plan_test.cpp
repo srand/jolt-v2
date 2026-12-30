@@ -120,6 +120,10 @@ TEST(DarwinPlan, SANDBOX001_TheProfileDeniesAllButTheJobsPaths) {
     // directory it reads.
     EXPECT_TRUE(has(p, "(allow file-read-data\n  (literal \"/ws\")\n  (literal \"/opt/homebrew/Cellar/x/1.0/bin\"))")) << p;
     EXPECT_FALSE(has(p, "/missing"));
+    // What Apple's OpenSSL library opens as it starts, and no more of its
+    // directory (SANDBOX-002 rule 13).
+    EXPECT_TRUE(has(p, "(literal \"/private/etc/ssl/openssl.cnf\")")) << p;
+    EXPECT_FALSE(has(p, "/etc/ssl\"")) << p;
     // Every parenthesis outside a string is closed.
     int depth = 0;
     bool quoted = false;

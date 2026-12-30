@@ -268,6 +268,17 @@ TEST_F(SandboxTest, SANDBOX002_S01_TheStandardDevicesWork) {
     EXPECT_EQ(r.output, "16\n");
 }
 
+#if defined(__APPLE__)
+TEST_F(SandboxTest, SANDBOX002_S11_AJobReadsTheSettingsFileOfApplesOpenSsl) {
+    auto r = run({"cat", "/etc/ssl/openssl.cnf"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_FALSE(r.output.empty());
+    EXPECT_TRUE(r.violations.empty());
+    // Nothing else of its directory.
+    EXPECT_NE(run({"cat", "/etc/ssl/cert.pem"}).exit_code, 0);
+}
+#endif
+
 TEST_F(SandboxTest, SANDBOX003_S01_ACommandWithinItsLimitIsntStopped) {
     Spec s = spec({"sleep", "0.2"});
     s.timeout = std::chrono::seconds(5);

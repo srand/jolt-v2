@@ -3,9 +3,11 @@
 #include "files/paths.hpp"
 #include "ident/macho.hpp"
 #include "util/errors.hpp"
+#include "util/files.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/strings.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/syscall.hpp>
@@ -313,6 +315,25 @@ private:
 std::optional<std::string> interpreterOf(const std::string& exe) { return ElfReader(exe).Interpreter(); }
 
 }  // namespace
+
+std::variant<std::string, std::string> BehindStandIn(const std::string& exe) {
+    using R = std::variant<std::string, std::string>;
+#if defined(__APPLE__)
+    if (IsAppleStandIn(exe)) {
+        const std::string name = filepath::Base(util::WeaklyCanonical(exe)).str();
+        OutputOptions quiet;
+        quiet.with_stderr = false;
+        auto out = Output({"/usr/bin/xcrun", "-f", name}, quiet);
+        std::string tool = out ? out->substr(0, out->find('\n')) : std::string();
+        if (!tool.starts_with('/') || !util::IsRegularFile(tool) || IsAppleStandIn(tool)) {
+            return R(std::in_place_index<1>, std::format("{} is Apple's stand-in for a tool of Xcode, and xcrun finds no {}: it needs Xcode or its "
+                                                         "Command Line Tools", exe, name));
+        }
+        return R(std::in_place_index<0>, std::move(tool));
+    }
+#endif
+    return R(std::in_place_index<0>, exe);
+}
 
 std::optional<std::string> Interpreter(const std::string& exe) { return interpreterOf(exe); }
 

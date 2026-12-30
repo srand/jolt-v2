@@ -27,6 +27,16 @@ std::vector<std::string> AppleAssemblerPrograms(const std::string& as);
 // names its SDK by one. Nothing for another directory.
 std::vector<std::string> SdkLinks(const std::string& dir);
 
+// Whether exe, an existing file by whatever path, is one of Apple's
+// stand-ins in dir (/usr/bin), which run the tool of their name in the
+// selected Xcode or Command Line Tools: it loads libxcselect and isn't
+// xcrun or xcode-select, which are no tool's (DSL-015 rule 9).
+bool IsAppleStandIn(const std::string& exe, const std::string& dir = "/usr/bin");
+
+// The directory of a macOS SDK that dir lies in, <...>/SDKs/MacOSX15.5.sdk;
+// empty for another directory.
+std::string SdkOf(const std::string& dir);
+
 // The program that a framework's launcher runs in its place, as
 // Python.framework/Versions/3.14/bin/python3.14 runs
 // Resources/Python.app/Contents/MacOS/Python of that version, if exe is one.

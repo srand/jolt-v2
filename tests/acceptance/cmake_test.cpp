@@ -413,6 +413,29 @@ endif()
     EXPECT_NE(printed.find("github.com"), std::string::npos) << printed;
 }
 
+#if defined(__APPLE__)
+// The tests' builds audit: an audit doesn't name CMake's own checks of the
+// machine, which the build shows are blocked without harm.
+TEST_F(CMakeTest, CMAKE001_S33_CMakesOwnChecksOfAMacAreBlockedAndNotReported) {
+    write("third_party/mini/src/CMakeLists.txt", ReadFile(Join(ws, "third_party/mini/src/CMakeLists.txt")) +
+                                                     "execute_process(COMMAND /usr/bin/sw_vers RESULT_VARIABLE checked)\nmessage(\"sw_vers: ${checked}\")\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("sw_vers: "), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("sw_vers: 0"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("the sandbox forbids"), std::string::npos) << printed;
+}
+
+TEST_F(CMakeTest, CMAKE001_S34_AnotherProgramAConfigureStepRunsIsStillAViolationOnMacos) {
+    write("third_party/mini/src/CMakeLists.txt",
+          ReadFile(Join(ws, "third_party/mini/src/CMakeLists.txt")) + "execute_process(COMMAND /usr/bin/uuidgen)\n");
+    auto r = run({"mini"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("execute /usr/bin/uuidgen"), std::string::npos) << errors(r);
+    EXPECT_EQ(errors(r).find("xcrun"), std::string::npos) << errors(r);
+}
+#endif
+
 TEST_F(CMakeTest, CMAKE001_S10_AFailingStepNamesTheStepAndShowsCMakesOutput) {
     write("third_party/mini/src/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(mini C)\nzlib_bogus()\n");
     auto r = run({"mini"});

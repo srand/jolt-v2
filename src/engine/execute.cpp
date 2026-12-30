@@ -1914,7 +1914,10 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
     // program, such as coreutils, acts by its name (DSL-015). Its hash is
     // that of the file it resolves to; inside the build's Nix environment,
     // that file's store path and its path there (DIST-005).
-    h.exe = absoluteNormal(*exe);
+    // On macOS, the tool that one of Apple's stand-ins runs (DSL-015 rule 9).
+    auto tool = ident::BehindStandIn(absoluteNormal(*exe));
+    if (tool.index() == 1) return std::format("the host program \"{}\" on {}: {}", name, machineName(), std::get<1>(tool));
+    h.exe = std::get<0>(tool);
     auto id = identify(h.exe);
     if (!id) return std::format("{}: can't read the host program", h.exe);
     if (auto* d = std::get_if<ident::Digest>(&*id)) h.hash = *d;
@@ -2004,15 +2007,20 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
 #endif
         }
         if (!words.empty()) {
-            std::vector<std::string> exes = {words[0]};
-            std::string interpreter = words[0];
+            // An interpreter that is one of Apple's stand-ins: the tool it runs.
+            auto behind = ident::BehindStandIn(words[0]);
+            if (behind.index() == 1) return std::format("the interpreter of host.{} on {}: {}", name, machineName(), std::get<1>(behind));
+            std::vector<std::string> exes = {std::get<0>(behind)};
+            std::string interpreter = std::get<0>(behind);
             // #!/usr/bin/env python3: env, and the program it finds on PATH.
             if (fileName(interpreter) == "env") {
                 auto prog = std::find_if(words.begin() + 1, words.end(), [](const std::string& w) { return !w.starts_with("-"); });
                 if (prog != words.end()) {
                     auto found = findProgram(*prog);
                     if (!found) return std::format("the interpreter \"{}\" of host.{} isn't on the PATH of {}", *prog, name, machineName());
-                    interpreter = absoluteNormal(*found);
+                    auto envBehind = ident::BehindStandIn(absoluteNormal(*found));
+                    if (envBehind.index() == 1) return std::format("the interpreter of host.{} on {}: {}", name, machineName(), std::get<1>(envBehind));
+                    interpreter = std::get<0>(envBehind);
                     exes.push_back(interpreter);
                 }
             }
@@ -2081,21 +2089,14 @@ std::variant<std::string, Executor::HelperError> Executor::helperProgram(const s
 }
 #endif
 
-// The file the toolchain's linker uses for -l<name>: lib<name>.so, or
-// lib<name>.a if there is no shared library (DSL-018).
+// The file the toolchain's linker uses for -l<name> (ident::FindSystemLibrary).
 std::optional<std::string> Executor::syslibFile(const Toolchain& t, const std::string& name) {
     std::string key = t.spec.cxx + "\n" + name;
     {
         std::lock_guard lock(mu_);
         if (auto it = syslibFiles_.find(key); it != syslibFiles_.end()) return it->second;
     }
-    std::optional<std::string> found;
-    for (const char* ext : {".so", ".a"}) {
-        if (auto p = ident::FindLibraryFile(t.spec, "lib" + name + ext)) {
-            found = *p;
-            break;
-        }
-    }
+    std::optional<std::string> found = ident::FindSystemLibrary(t.spec, name);
     // With a Nix toolchain, also the -L directories of NIX_LDFLAGS (DSL-018, CXX-005).
     if (!found && t.nix) {
         for (const auto& dir : ident::NixLibraryDirs(*t.nix)) {
@@ -9153,7 +9154,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     continue;
                 }
                 for (const auto& d : m->lib_dirs) {
-                    for (const char* ext : {".so", ".a"}) {
+                    for (const char* ext : ident::LibraryEndings(t.spec)) {
                         if (!file && util::IsRegularFile(slash(d, "lib" + lib + ext))) file = slash(d, "lib" + lib + ext);
                     }
                     if (file) break;
@@ -12073,6 +12074,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (t.nix) {
         for (const auto& kv : t.nix->vars) spec.env.push_back(kv);
     }
+    // The SDK of a driver found through one of Apple's stand-ins (DSL-015
+    // rule 9).
+    if (!t.spec.sdkroot.empty() && !image) {
+        std::erase_if(spec.env, [](const auto& kv) { return kv.first == "SDKROOT"; });
+        spec.env.emplace_back("SDKROOT", t.spec.sdkroot);
+    }
     // A job that uses perl gets none of the machine's variables that change
     // what perl loads; with modules, the library directory is on @INC
     // ahead of the core library directories (PERL-001 rules 2 and 8).
@@ -12783,6 +12790,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (autotools::IsPrimitive(job.kind)) {
             std::erase_if(r.violations, [](const sandbox::Violation& v) { return v.access == "execute" && autotools::IsPlatformProbe(v.target); });
         }
+#if defined(__APPLE__)
+        // CMake's checks of the machine (CMAKE-001 rule 24).
+        if (job.kind == "cmake" || job.kind == "cmake.configure") {
+            std::vector<std::string> places = {canonical(spec.cwd), canonical(stage)};
+            if (auto it = job.fields.find("srcdir"); it != job.fields.end() && it->second.producer.empty()) {
+                places.push_back(canonical(slash(root, it->second.text)));
+            }
+            std::erase_if(r.violations, [&](const sandbox::Violation& v) { return cmake::native::IsMacCheck(v.access, v.target, places); });
+        }
+#endif
         if (testStep && !(r.timed_out || r.error || r.cancelled || !r.violations.empty() || !r.missing_emulators.empty())) {
             auto judged = cmake::testrun::Judge(testSpec->tool, *testStep, r.exit_code, stepOut, stepStdout);
             if (testStep->role == "setup" && judged.result == cmake::testrun::Result::failed && !setupFailed) {

@@ -181,7 +181,7 @@ std::string Profile(const Spec& spec, const Access& access, std::string_view tag
     out +=
         "(allow file-read* file-write-data file-ioctl\n  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal "
         "\"/dev/urandom\")\n  (subpath \"/dev/fd\") (literal \"/dev/stdin\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))\n"
-        "(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/var/select/sh\"))\n"
+        "(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/ssl/openssl.cnf\") (literal \"/private/var/select/sh\"))\n"
         "(allow file-read-metadata (literal \"/dev\") (literal \"/private\") (literal \"/private/etc\") (literal \"/private/var\") (literal \"/private/tmp\"))\n";
     if (spec.network) {
         out += "(allow network*)\n(system-network)\n";

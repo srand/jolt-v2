@@ -117,6 +117,20 @@ std::optional<FieldError> CheckLibraries(const FieldValues& f, const std::string
     return std::nullopt;
 }
 
+bool IsMacCheck(const std::string& access, const std::string& target, const std::vector<std::string>& places) {
+    if (access == "execute") {
+        for (const char* p : {"/usr/bin/sw_vers", "/usr/bin/xcrun", "/usr/bin/xcode-select", "/opt/homebrew/bin/brew", "/usr/local/bin/brew"}) {
+            if (target == p) return true;
+        }
+        return false;
+    }
+    if (access != "list") return false;
+    for (const auto& place : places) {
+        if (target == "/" || place.starts_with(target + "/")) return true;
+    }
+    return false;
+}
+
 std::optional<FieldError> Check(const std::string& kind, const FieldValues& f, const std::string& task,
                                 const std::function<std::string(const std::string&)>& names) {
     if (kind == "cmake" || kind == "cmake.install" || kind == "meson" || kind == "meson.install" || kind == "autotools.build") {

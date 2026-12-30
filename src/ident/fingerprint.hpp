@@ -76,11 +76,24 @@ struct ToolchainSpec {
     // covers as it covers those of its include directories (IDENT-001
     // rule 9).
     std::string link = {};
+    // The SDK of a driver found through one of Apple's stand-ins, which it
+    // runs with as SDKROOT, in jobs too (DSL-015 rule 9); not kept, as
+    // xcrun is asked for the driver each time.
+    std::string sdkroot = {};
 };
 
 // The file the driver's -print-file-name gives for name: the first regular
 // file of that name in its library directories, if any.
 std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std::string& name);
+
+// The file the toolchain's linker uses for -l<name> (DSL-018 rule 6):
+// lib<name>.so, or lib<name>.a if there is no shared library, in its default
+// library directories; for a toolchain of macOS lib<name>.tbd, .dylib or .a
+// in the first of them, or of its SDK's usr/lib, that has one.
+std::optional<std::string> FindSystemLibrary(const ToolchainSpec& spec, const std::string& name);
+
+// The endings of the files that its linker takes for -l, in order.
+std::vector<const char*> LibraryEndings(const ToolchainSpec& spec);
 
 std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
 

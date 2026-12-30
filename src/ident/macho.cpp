@@ -5,6 +5,7 @@
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -158,11 +159,24 @@ std::vector<std::string> AppleAssemblerPrograms(const std::string& as) {
     return {"/bin/zsh", "/usr/bin/dirname", "/bin/realpath", filepath::Join(filepath::Dir(util::WeaklyCanonical(as)), "clang").str()};
 }
 
-std::vector<std::string> SdkLinks(const std::string& dir) {
+bool IsAppleStandIn(const std::string& exe, const std::string& dir) {
+    const std::string real = util::WeaklyCanonical(exe), name = filepath::Base(real).str();
+    if (filepath::Dir(real) != dir || name == "xcrun" || name == "xcode-select") return false;
+    const auto image = readImage(real);
+    return image && std::find(image->libraries.begin(), image->libraries.end(), "/usr/lib/libxcselect.dylib") != image->libraries.end();
+}
+
+std::string SdkOf(const std::string& dir) {
     const std::size_t at = dir.find("/SDKs/");
     if (at == std::string::npos) return {};
-    const std::string sdks = dir.substr(0, at + 5);
-    const std::string sdk = dir.substr(0, dir.find('/', at + 6)), rest = dir.substr(sdk.size());
+    std::string sdk = dir.substr(0, dir.find('/', at + 6));
+    return sdk.ends_with(".sdk") ? sdk : std::string();
+}
+
+std::vector<std::string> SdkLinks(const std::string& dir) {
+    const std::string sdk = SdkOf(dir);
+    if (sdk.empty()) return {};
+    const std::string sdks = filepath::Dir(sdk).str(), rest = dir.substr(sdk.size());
     std::vector<std::string> out;
     auto [entries, err] = os::ReadDir(sdks);
     for (const auto& e : entries) {

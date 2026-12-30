@@ -2,6 +2,7 @@
 // with Mach-O files written here, so that they run on every OS.
 #include "ident/macho.hpp"
 
+#include "ident/fingerprint.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
@@ -16,8 +17,10 @@
 
 using jolt::ident::AppleAssemblerPrograms;
 using jolt::ident::FrameworkProgram;
+using jolt::ident::IsAppleStandIn;
 using jolt::ident::MachOLibraries;
 using jolt::ident::SdkLinks;
+using jolt::ident::SdkOf;
 using jolt::testing::Join;
 using jolt::testing::WriteFile;
 
@@ -150,3 +153,41 @@ TEST_F(MachOTest, SANDBOX001_AnSdkIsReadByTheLinksThatNameIt) {
               (std::vector<std::string>{at("SDKs/MacOSX.sdk/usr/include"), at("SDKs/MacOSX15.sdk/usr/include")}));
     EXPECT_TRUE(SdkLinks(at("lib")).empty());
 }
+
+TEST_F(MachOTest, DSL015_AppleStandInsAreTheProgramsThatLoadLibxcselect) {
+    const std::string standIn = image({{loadDylib, "/usr/lib/libxcselect.dylib"}, {loadDylib, "/usr/lib/libSystem.B.dylib"}});
+    for (const char* f : {"bin/make", "bin/xcrun", "bin/xcode-select", "other/make"}) WriteFile(at(f), standIn);
+    WriteFile(at("bin/true"), image({{loadDylib, "/usr/lib/libSystem.B.dylib"}}));
+    WriteFile(at("bin/script"), "#!/bin/sh\n# /usr/lib/libxcselect.dylib\n");
+    EXPECT_TRUE(IsAppleStandIn(at("bin/make"), at("bin")));
+    // By a link elsewhere, too.
+    ASSERT_FALSE(gopp::os::Symlink(at("bin/make"), at("lib/gmake")));
+    EXPECT_TRUE(IsAppleStandIn(at("lib/gmake"), at("bin")));
+    for (const char* f : {"bin/xcrun", "bin/xcode-select", "other/make", "bin/true", "bin/script", "bin/missing"}) {
+        EXPECT_FALSE(IsAppleStandIn(at(f), at("bin"))) << f;
+    }
+}
+
+TEST(MachO, DSL018_TheSdkOfADirectory) {
+    EXPECT_EQ(SdkOf("/X/SDKs/MacOSX15.5.sdk/usr/include/c++/v1"), "/X/SDKs/MacOSX15.5.sdk");
+    EXPECT_EQ(SdkOf("/X/SDKs/MacOSX.sdk"), "/X/SDKs/MacOSX.sdk");
+    EXPECT_EQ(SdkOf("/X/SDKs/readme/usr"), "");
+    EXPECT_EQ(SdkOf("/usr/include"), "");
+}
+
+#if defined(__APPLE__)
+TEST(MachO, DSL015_S11_TheToolBehindAStandInIsUsed) {
+    auto make = jolt::ident::BehindStandIn("/usr/bin/make");
+    ASSERT_EQ(make.index(), 0u) << std::get<1>(make);
+    EXPECT_TRUE(std::get<0>(make).ends_with("/usr/bin/make")) << std::get<0>(make);
+    EXPECT_NE(std::get<0>(make), "/usr/bin/make");
+    EXPECT_EQ(std::get<0>(jolt::ident::BehindStandIn("/usr/bin/true")), "/usr/bin/true");
+    auto clang = jolt::ident::DiscoverGnuToolchain("clang", "/usr/bin/clang++");
+    ASSERT_EQ(clang.index(), 0u) << std::get<1>(clang);
+    const auto& t = std::get<0>(clang);
+    EXPECT_FALSE(t.cxx.starts_with("/usr/bin/")) << t.cxx;
+    EXPECT_FALSE(t.cc.starts_with("/usr/bin/")) << t.cc;
+    EXPECT_FALSE(t.sdkroot.empty());
+    EXPECT_TRUE(jolt::ident::FindSystemLibrary(t, "z").value_or("").ends_with("/usr/lib/libz.tbd"));
+}
+#endif

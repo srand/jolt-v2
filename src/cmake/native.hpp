@@ -67,6 +67,13 @@ struct FieldError {
 std::optional<FieldError> Check(const std::string& kind, const cxx::FieldValues& fields, const std::string& task,
                                 const std::function<std::string(const std::string&)>& names = {});
 
+// Whether what a job that configures a project was denied is what CMake
+// tries by itself on macOS (CMAKE-001 rule 24): to run sw_vers, xcrun,
+// xcode-select or Homebrew's brew, or to list a directory above one of
+// places, the project's source and build directories. access is a
+// sandbox::Violation's.
+bool IsMacCheck(const std::string& access, const std::string& target, const std::vector<std::string>& places);
+
 // With pkgconfig set, the task's libraries come from its modules
 // (CMAKE-001, MESON-001): libs mustn't be set too, and shared libraries
 // aren't supported yet. The error is the field pkgconfig's.

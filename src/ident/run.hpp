@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace jolt::ident {
@@ -68,6 +69,11 @@ struct OutputOptions {
 // if it can't be started or exits with anything but 0. Its stdin is
 // /dev/null unless stdin_file is set.
 std::optional<std::string> Output(const std::vector<std::string>& argv, const OutputOptions& opts = {});
+
+// exe, or, on macOS, for one of Apple's stand-ins in /usr/bin, the tool that
+// it runs, as xcrun -f finds it (DSL-015 rule 9); the second of the
+// alternatives says why there is none.
+std::variant<std::string, std::string> BehindStandIn(const std::string& exe);
 
 // The dynamic loader an ELF executable names, and the shared libraries it
 // loads, as the loader lists them (<loader> --list <exe>, which is what ldd

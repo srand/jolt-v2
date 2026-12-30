@@ -95,3 +95,32 @@ TEST(DSL018, ALibraryNameResolvesToTheFirstFileOfThatNameInTheLibraryDirectories
     EXPECT_EQ(jolt::ident::FindLibraryFile(spec, "libnone.so"), std::nullopt);
     (void)gos::RemoveAll(dir);
 }
+
+// DSL-018 rule 6: on macOS the first directory that has the library in any
+// form, the SDK's last; elsewhere a shared library of any directory first.
+TEST(DSL018, S07_OnMacosALibraryIsFoundInTheSdk) {
+    const std::string dir = filepath::Join(gos::TempDir(), "jolt-syslib-sdk-" + std::to_string(gos::Getpid())).str();
+    (void)gos::RemoveAll(dir);
+    auto file = [&](const std::string& rel) {
+        const std::string p = filepath::Join(dir, rel).str();
+        (void)gos::MkdirAll(filepath::Dir(p), 0777);
+        (void)gos::WriteFile(p, rel, 0666);
+        return std::optional<std::string>(p);
+    };
+    const std::string sdk = "SDKs/MacOSX15.5.sdk/";
+    const auto z = file(sdk + "usr/lib/libz.tbd"), own = file("lib/libown.a"), dylib = file("lib/libd.dylib");
+    (void)file(sdk + "usr/lib/libown.tbd"), (void)file("lib/libd.a"), (void)file("lib/libelf.so");
+    jolt::ident::ToolchainSpec spec;
+    spec.target = "aarch64-apple-darwin24";
+    spec.library_dirs = {filepath::Join(dir, "lib").str()};
+    spec.include_dirs = {"/usr/include", filepath::Join(dir, sdk, "usr/include").str()};
+    using jolt::ident::FindSystemLibrary;
+    EXPECT_EQ(FindSystemLibrary(spec, "z"), z);
+    EXPECT_EQ(FindSystemLibrary(spec, "own"), own);
+    EXPECT_EQ(FindSystemLibrary(spec, "d"), dylib);
+    EXPECT_EQ(FindSystemLibrary(spec, "elf"), std::nullopt);
+    spec.target = "x86_64-linux-gnu";
+    EXPECT_EQ(FindSystemLibrary(spec, "z"), std::nullopt);
+    EXPECT_TRUE(FindSystemLibrary(spec, "elf").value_or("").ends_with("lib/libelf.so"));
+    (void)gos::RemoveAll(dir);
+}

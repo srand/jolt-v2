@@ -631,3 +631,20 @@ build y.c: custom
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
     EXPECT_NE(std::get<std::string>(r).find("names \"C:\\mingw64\\bin\\gcc.exe\""), std::string::npos) << std::get<std::string>(r);
 }
+
+TEST(CMAKE001, Rule24_OnlyCMakesOwnChecksOfAMacAreNotReported) {
+    const std::vector<std::string> places = {"/Users/u/ws/third_party/zlib", "/Users/u/cache/jobs/1"};
+    for (const char* p : {"/usr/bin/sw_vers", "/usr/bin/xcrun", "/usr/bin/xcode-select", "/opt/homebrew/bin/brew", "/usr/local/bin/brew"}) {
+        EXPECT_TRUE(native::IsMacCheck("execute", p, places)) << p;
+        EXPECT_FALSE(native::IsMacCheck("read", p, places)) << p;
+    }
+    for (const char* p : {"/usr/bin/uuidgen", "/usr/bin/git", "/Users/u/ws/xcrun"}) EXPECT_FALSE(native::IsMacCheck("execute", p, places)) << p;
+    for (const char* p : {"/Users/u", "/Users/u/ws", "/Users/u/ws/third_party", "/Users/u/cache/jobs"}) {
+        EXPECT_TRUE(native::IsMacCheck("list", p, places)) << p;
+        EXPECT_FALSE(native::IsMacCheck("read", p, places)) << p;
+        EXPECT_FALSE(native::IsMacCheck("write", p, places)) << p;
+    }
+    for (const char* p : {"/Users/u/ws/third_party/zlib", "/Users/u/ws/other", "/Users/u/w", "/Users/u/cache/jobs/2"}) {
+        EXPECT_FALSE(native::IsMacCheck("list", p, places)) << p;
+    }
+}

@@ -493,9 +493,86 @@ std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std:
     return std::nullopt;
 }
 
+std::vector<const char*> LibraryEndings(const ToolchainSpec& spec) {
+    if (spec.target.find("apple") != std::string::npos || spec.target.find("darwin") != std::string::npos) return {".tbd", ".dylib", ".a"};
+    return {".so", ".a"};
+}
+
+std::optional<std::string> FindSystemLibrary(const ToolchainSpec& spec, const std::string& name) {
+    const auto endings = LibraryEndings(spec);
+    if (endings.size() == 2) {
+        for (const char* ending : endings) {
+            if (auto p = FindLibraryFile(spec, "lib" + name + ending)) return p;
+        }
+        return std::nullopt;
+    }
+    std::vector<std::string> dirs = spec.library_dirs;
+    for (const auto* list : {&spec.include_dirs, &spec.c_include_dirs}) {
+        for (const auto& d : *list) {
+            const std::string sdk = SdkOf(d);
+            if (sdk.empty()) continue;
+            const std::string lib = under(sdk, "usr/lib");
+            if (std::find(dirs.begin(), dirs.end(), lib) == dirs.end()) dirs.push_back(lib);
+        }
+    }
+    for (const auto& d : dirs) {
+        for (const char* ending : endings) {
+            const std::string p = under(d, "lib" + name + ending);
+            if (util::IsRegularFile(p)) return util::CleanKeepingSlash(p);
+        }
+    }
+    return std::nullopt;
+}
+
 namespace {
 
 std::atomic<std::uint64_t> discoveries{0};
+
+// Drivers of which one or both are Apple's stand-ins, as the tools they
+// run, and what these run with (DSL-015 rule 9).
+struct AppleDrivers {
+    std::string cxx, cc, sdk;
+    EnvOverlay env;
+};
+
+// None if neither driver is a stand-in, or isn't found.
+std::variant<std::optional<AppleDrivers>, std::string> behindStandIns(const std::string& cxx, const std::string& cc, const EnvOverlay* env) {
+    AppleDrivers d{cxx, cc, {}, env ? *env : EnvOverlay{}};
+#if defined(__APPLE__)
+    bool any = false;
+    for (std::string* driver : {&d.cxx, &d.cc}) {
+        if (driver->empty()) continue;
+        auto at = resolveProgram(*driver, env);
+        if (!at) continue;
+        auto tool = BehindStandIn(*at);
+        if (tool.index() == 1) return std::get<1>(tool);
+        if (std::get<0>(tool) == *at) continue;
+        *driver = std::get<0>(tool);
+        any = true;
+    }
+    if (any) {
+        OutputOptions quiet;
+        quiet.with_stderr = false;
+        auto out = Output({"/usr/bin/xcrun", "--show-sdk-path"}, quiet);
+        d.sdk = out ? trim(*out) : std::string();
+        if (!util::IsDirectory(d.sdk)) return std::format("{}: xcrun finds no macOS SDK, which it needs", d.cxx);
+        std::erase_if(d.env, [](const auto& kv) { return kv.first == "SDKROOT"; });
+        d.env.emplace_back("SDKROOT", d.sdk);
+        return std::optional<AppleDrivers>(std::move(d));
+    }
+#endif
+    return std::optional<AppleDrivers>();
+}
+
+// The toolchain of drivers found through a stand-in: its SDK, whose
+// version they read from a file (IDENT-001 rule 9).
+std::variant<ToolchainSpec, std::string> withSdk(std::variant<ToolchainSpec, std::string> found, const std::string& sdk) {
+    if (auto* s = std::get_if<ToolchainSpec>(&found)) {
+        s->sdkroot = sdk;
+        if (std::string f = under(sdk, "SDKSettings.json"); util::IsRegularFile(f)) s->runtime_files.push_back(std::move(f));
+    }
+    return found;
+}
 
 }  // namespace
 
@@ -505,6 +582,9 @@ void CountToolchainDiscovery() { ++discoveries; }
 
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& driver, const EnvOverlay* env,
                                                               const std::string& cc_driver, gopp::ptr<gopp::context::Context> ctx) {
+    auto apple = behindStandIns(driver, cc_driver, env);
+    if (auto* e = std::get_if<std::string>(&apple)) return *e;
+    if (const auto& a = std::get<0>(apple)) return withSdk(DiscoverGnuToolchain(kind, a->cxx, &a->env, a->cc, ctx), a->sdk);
     const std::string null(CompilerNull);
     // The driver runs with env's variables, and programs are found on its
     // PATH, if it is given (CXX-005, DIST-005).
@@ -1141,6 +1221,11 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& 
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
                                                                     const std::string& cc_driver, const std::string& dir, bool probe,
                                                                     bool* discovered, gopp::ptr<gopp::context::Context> ctx) {
+    // Found again each time, so that another Xcode, or an update of it, is
+    // another toolchain (DSL-015 rule 9).
+    auto apple = behindStandIns(cxx_driver, cc_driver, env);
+    if (auto* e = std::get_if<std::string>(&apple)) return *e;
+    if (const auto& a = std::get<0>(apple)) return withSdk(CachedDiscoverGnuToolchain(kind, a->cxx, &a->env, a->cc, dir, probe, discovered, ctx), a->sdk);
     auto discover = [&] {
         if (discovered) *discovered = true;
         auto found = DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver, ctx);
