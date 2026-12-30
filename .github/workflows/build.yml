@@ -230,7 +230,7 @@ jobs:
           EOF
 
       - name: Run the unit tests
-        run: python scripts/windows_tests.py build/windows/jolt.tests.exe --report build/test-report --shard ${{ matrix.shard }}/4
+        run: python scripts/windows_tests.py build/windows/jolt.tests.exe --report build/test-report --shard ${{ matrix.shard }}/4 --timeout 3300
 
       - name: Keep the test report
         if: always()

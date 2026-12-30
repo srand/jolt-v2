@@ -80,6 +80,9 @@ protected:
     static std::string fake;  // the image's program, built once
 
     static void SetUpTestSuite() {
+#if !defined(__linux__)
+        return;  // an image's program, and so the image, is Linux's
+#endif
         if (jolt::sandbox::Unavailable() || !OnPath("g++")) return;
         std::string home(gopp::os::Getenv("HOME").view());
         std::string dir = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "root-fake-" + std::to_string(gopp::os::Getpid()));
@@ -118,6 +121,7 @@ config linux-amd64-gcc {
     }
 
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ to build the image's program with";
         ASSERT_FALSE(fake.empty()) << "the image's program wasn't built";
