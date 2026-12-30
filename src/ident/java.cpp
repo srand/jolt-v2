@@ -115,6 +115,10 @@ std::variant<JavaToolchain, std::string> DiscoverJava(const std::string& exe, Wo
     // The home: the parent of the directory that holds javac (JAVA-001
     // rule 1).
     t.home = filepath::Dir(filepath::Dir(t.javac).str()).str();
+#if defined(__APPLE__)
+    // /usr/bin's javac runs that of an installed JDK, and /usr is no JDK.
+    if (t.home == "/usr") return std::format("{} is Apple's stand-in for the javac of a JDK: put the bin directory of a JDK first on PATH", exe);
+#endif
     for (const char* p : {"java", "jar"}) {
         if (os::Stat(filepath::Join(t.home, "bin", util::ProgramFile(p)).str()).second) return std::format("the JDK {} has no bin/{} beside its javac", t.home, p);
     }

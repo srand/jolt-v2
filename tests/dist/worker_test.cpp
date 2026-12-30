@@ -1564,6 +1564,18 @@ TEST(SANDBOX006, S06_OnWindowsADevicesBlockInWorkerConfIsAnError) {
 // Detection on PATH (DIST-002 rule 5): gcc and g++ pairs on Linux and
 // macOS, not on Windows, whose C/C++ toolchains are msvc's; the go on PATH
 // everywhere, on Windows go.exe in a ";"-separated PATH (ident::FindOnPath).
+#if defined(__APPLE__)
+// /usr/bin/javac looks for a JDK and isn't in one (JAVA-001 rule 1): /usr
+// isn't read as if it were a JDK's home, which takes a minute.
+TEST(WorkerDIST002, ApplesJavacIsNoToolchain) {
+    const std::string dir = filepath::Join(os::TempDir().str(), "jolt-javac-" + std::to_string(os::Getpid())).str();
+    auto id = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"java", "/usr/bin/javac"}, dir);
+    os::RemoveAll(dir);
+    ASSERT_TRUE(std::holds_alternative<std::string>(id));
+    EXPECT_NE(std::get<std::string>(id).find("Apple's stand-in"), std::string::npos) << std::get<std::string>(id);
+}
+#endif
+
 TEST(WorkerDIST002, DetectionFindsGoOnPathAndGccPairsOnlyOffWindows) {
     const std::string dir = filepath::Join(os::TempDir().str(), "jolt-detect-" + std::to_string(os::Getpid())).str();
     const std::string a = filepath::Join(dir, "a").str(), b = filepath::Join(dir, "b").str();

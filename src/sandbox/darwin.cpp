@@ -539,6 +539,14 @@ Result run(const Spec& spec, const std::string& dir) {
     for (const auto* d : {&spec.tmp, &spec.home, &spec.scratch}) {
         if (!d->empty()) (void)os::MkdirAll(*d, 0777);
     }
+    // Its working directory too: on a worker, the recipe's directory isn't
+    // there for a job that declares none of its files (DIST-001 rule 8).
+    if (!spec.cwd.empty()) {
+        if (auto err = os::MkdirAll(spec.cwd, 0777)) {
+            res.error = std::format("can't create the working directory {}: {}", spec.cwd, errText(err));
+            return res;
+        }
+    }
     auto isFile = [](const std::string& p) {
         auto [fi, err] = os::Stat(p);
         return !err && fi->Mode().IsRegular();

@@ -92,6 +92,8 @@ Jolt names the paths as on Linux:
   for the tool of their name in Xcode, which they can't do in a job. They are
   known by the library `libxcselect` that they load. Jolt asks `xcrun -f` for
   the tool and uses that one (DSL-015 rule 9).
+  `/usr/bin/javac` is another: it runs the `javac` of an installed JDK. A java
+  toolchain is that of a JDK whose `bin` is on `PATH`.
 - **The SDK**: Xcode's `clang` finds no headers unless `SDKROOT` names the
   SDK, which the stand-in sets, and so does Jolt. `rustc` would run `xcrun`
   for it, so Rust jobs get `SDKROOT` too (RUST-001 rule 3). Homebrew's GCC

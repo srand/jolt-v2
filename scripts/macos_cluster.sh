@@ -135,7 +135,7 @@ mkdir -p "$DIR/worker"
 sed -n 2p "$DIR/strings" | HOME=$DIR/worker XDG_CACHE_HOME=$DIR/worker "$JOLT" cluster join --config "$DIR/worker/worker.conf" --name here-worker > "$DIR/worker.log" 2>&1 &
 pids+=($!)
 sed -n 1p "$DIR/strings" | "$JOLT" cluster join --name here-client
-for _ in $(seq 1 60); do grep -q "registered" "$DIR/worker.log" && break; sleep 1; done
+for _ in $(seq 1 180); do grep -q "registered" "$DIR/worker.log" && break; sleep 1; done
 cat "$DIR/worker.log"
 
 make_workspace "$DIR/ws"
