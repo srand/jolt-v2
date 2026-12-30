@@ -269,7 +269,7 @@ TEST_F(SandboxTest, SANDBOX002_S01_TheStandardDevicesWork) {
 }
 
 #if defined(__APPLE__)
-TEST_F(SandboxTest, SANDBOX002_S11_AJobReadsTheSettingsFileOfApplesOpenSsl) {
+TEST_F(SandboxTest, SANDBOX002_S13_AJobReadsTheSettingsFileOfApplesOpenSsl) {
     auto r = run({"try-read", "/etc/ssl/openssl.cnf"});
     EXPECT_EQ(r.output, "read\n");
     EXPECT_TRUE(r.violations.empty());

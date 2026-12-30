@@ -632,7 +632,7 @@ build y.c: custom
     EXPECT_NE(std::get<std::string>(r).find("names \"C:\\mingw64\\bin\\gcc.exe\""), std::string::npos) << std::get<std::string>(r);
 }
 
-TEST(CMAKE001, Rule24_OnlyCMakesOwnChecksOfAMacAreNotReported) {
+TEST(CMAKE001, Rule26_OnlyCMakesOwnChecksOfAMacAreNotReported) {
     const std::vector<std::string> places = {"/Users/u/ws/third_party/zlib", "/Users/u/cache/jobs/1"};
     for (const char* p : {"/usr/bin/sw_vers", "/usr/bin/xcrun", "/usr/bin/xcode-select", "/opt/homebrew/bin/brew", "/usr/local/bin/brew"}) {
         EXPECT_TRUE(native::IsMacCheck("execute", p, places)) << p;

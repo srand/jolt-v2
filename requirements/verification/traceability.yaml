@@ -4366,7 +4366,7 @@ requirements:
       # S32: share/cmake beside the program, and no share/cmake-<version>.
       - kind: acceptance
         ref: tests/acceptance/hosts_test.cpp#HostDirsTest.CMAKE001_S32_HomebrewsCMakeIsFoundWithItsDataDirectory
-      # Rule 24, S33 and S34: which checks, on every OS; CMakeTest on macOS
+      # Rule 26, S33 and S34: which checks, on every OS; CMakeTest on macOS
       # (macos.yml).
       - kind: unit
         ref: tests/cmake/native_test.cpp#CMAKE001

@@ -2062,13 +2062,9 @@ std::vector<std::string> Executor::sharedLibraries(const std::string& exe) {
     return out;
 }
 
-#if !defined(__linux__)
-std::variant<std::string, Executor::HelperError> Executor::helperProgram(const std::string& name) {
 #if defined(_WIN32)
+std::variant<std::string, Executor::HelperError> Executor::helperProgram(const std::string& name) {
     const std::string ext = ".exe";
-#else
-    const std::string ext;
-#endif
     std::lock_guard lock(helpersMu_);
     if (!helpers_) {
         auto [self, serr] = files::SelfExecutable();
@@ -9676,7 +9672,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const std::string driveDir = cmake::native::Seen(JobDir);
 #endif
     auto inJob = [&](std::string s) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
         return atFixed ? ReplacePrefixPaths(std::move(s), stage, JobDir) : s;
 #else
 #if defined(_WIN32)
@@ -10845,11 +10841,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     // Shows the job one of Jolt's helpers, this executable, which answers
-    // under the name of its fixed path at, and off Linux at a path of its
+    // under the name of its fixed path at, and on Windows at a path of its
     // own (helperProgram); false, with res saying why, if it can't. What it
     // does in the job is for that error.
     auto showHelper = [&](const char* at, const char* what) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
         auto [self, serr] = files::SelfExecutable();
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, {}: {}", req.name, what, util::ErrnoText(serr));
@@ -11149,7 +11145,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (((job.kind == "cxx.compile" && t.spec.kind == "gcc") || job.kind == "googletest.list") && covField) {
         const std::string dir = slash(slash(stage, "tmp"), "coverage-data");
         os::MkdirAll(dir, 0777);
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
         fixed.push_back(sandbox::Mount{dir, true, coverage::DataDir});
 #else
         // The objects name the fixed path all the same, which the coverage
@@ -11467,7 +11463,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     spec.mounts.push_back(sandbox::Mount{slash(stage, "out"), true});
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     for (const auto& m : fixed) spec.mounts.push_back(m);
 #else
     for (const auto& m : fixed) spec.mounts.push_back(sandbox::Mount{m.path, m.writable});  // at their real paths (inJob)
@@ -12795,7 +12791,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::erase_if(r.violations, [](const sandbox::Violation& v) { return v.access == "execute" && autotools::IsPlatformProbe(v.target); });
         }
 #if defined(__APPLE__)
-        // CMake's checks of the machine (CMAKE-001 rule 24).
+        // CMake's checks of the machine (CMAKE-001 rule 26).
         if (job.kind == "cmake" || job.kind == "cmake.configure") {
             std::vector<std::string> places = {canonical(spec.cwd), slash(canonical(stage), "tmp")};  // the opaque job's build directory is below tmp
             if (auto it = job.fields.find("srcdir"); it != job.fields.end() && it->second.producer.empty()) {

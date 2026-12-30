@@ -68,7 +68,7 @@ std::optional<FieldError> Check(const std::string& kind, const cxx::FieldValues&
                                 const std::function<std::string(const std::string&)>& names = {});
 
 // Whether what a job that configures a project was denied is what CMake
-// tries by itself on macOS (CMAKE-001 rule 24): to run sw_vers, xcrun,
+// tries by itself on macOS (CMAKE-001 rule 26): to run sw_vers, xcrun,
 // xcode-select or Homebrew's brew, or to list a directory above one of
 // places, the project's source and build directories. access is a
 // sandbox::Violation's.
