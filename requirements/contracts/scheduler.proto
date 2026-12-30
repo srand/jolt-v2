@@ -3,7 +3,7 @@
 // on a cluster set up with jolt cluster init, enrollment and what is
 // connected (Cluster, DIST-008).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, DSL-034, DSL-044, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PUBLISH-001, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SANDBOX-011, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, DSL-034, DSL-044, DSL-045, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PUBLISH-001, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SANDBOX-011, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -139,6 +139,11 @@ message ClientEvent {
     ClientCommandSucceeded client_command_succeeded = 11;
     ClientJobResult client_result = 12;
     ClientJobReturned client_returned = 13;
+    // A further Nix environment of the build, of a configuration with a
+    // Nix shell of its own (DSL-045, DIST-005): sent once, after the
+    // OpenBuild and before the first SubmitJobs with a job that names it,
+    // and again after the OpenBuild of a resubmit.
+    NixEnvironment nix_environment = 14;
   }
 }
 
@@ -171,10 +176,12 @@ message OpenBuild {
   // The build id (see Conventions): 16 random bytes, kept across
   // resubmits.
   bytes build_id = 5;
-  // Set when jolt.workspace names a Nix shell (DIST-005); sent
-  // again with a resubmit. Only jobs whose execution platform is the
-  // client's use it: the client fails, without submitting them, the jobs of
-  // other platforms that would need it (DIST-005).
+  // The Nix environment of one of the build's configurations, if one is
+  // prepared when the build is opened (DIST-005); sent again with a
+  // resubmit. Every other environment of the build is sent in
+  // ClientEvent.nix_environment (DSL-045). Only jobs whose execution
+  // platform is the client's use it: the client fails, without submitting
+  // them, the jobs of other platforms that would need it (DIST-005).
   optional NixEnvironment nix_environment = 6;
   // The client's Jolt version, for the scheduler's log and errors
   // (DIST-001, DIST-004).
@@ -225,16 +232,21 @@ message NixDerivation {
 }
 
 // A batch of the build's exported derivations and input sources, sent after
-// OpenBuild when they don't fit in it (DIST-005). The client sends every
-// batch of an open, in order, right after the OpenBuild and before its first
-// SubmitJobs, and again after the OpenBuild of a resubmit; each ClientEvent
-// is below the 16 MiB message limit (DIST-004). The scheduler adds them to
-// the open's NixEnvironment, and has all of them once the first SubmitJobs
-// arrives. A batch before any OpenBuild, or after the first SubmitJobs, ends
-// the call with INVALID_ARGUMENT.
+// OpenBuild or ClientEvent.nix_environment when they don't fit in it
+// (DIST-005). The client sends every batch of an environment, in order,
+// after the event that carries the environment and before the first
+// SubmitJobs with a job that needs it, and
+// again after a resubmit; each ClientEvent is below the 16 MiB message limit
+// (DIST-004). The scheduler adds them to that NixEnvironment, and has all of
+// them once the first such SubmitJobs arrives. A batch before any OpenBuild,
+// for an environment that wasn't sent, or after that SubmitJobs, ends the
+// call with INVALID_ARGUMENT.
 message NixDerivations {
   repeated NixDerivation derivations = 1;
   repeated NixSource sources = 2;
+  // NixEnvironment.identity of the environment they belong to, sent
+  // before (DSL-045).
+  bytes environment = 3;
 }
 
 // An input source of an exported derivation, such as the store path of
@@ -1050,9 +1062,10 @@ message JobDescription {
   bool is_compile = 6;
   JobInfluences influences = 7;
   JobExecution execution = 8;
-  // NixEnvironment.identity if the job needs the build's Nix environment
-  // (DIST-005): its toolchain is a Nix toolchain, or a host program, system
-  // program or system library it uses is inside the closure. Empty
+  // NixEnvironment.identity of its configuration's Nix environment
+  // (DSL-045) if the job needs it (DIST-005): its toolchain is a Nix
+  // toolchain, or a host program, system program or system library it uses
+  // is inside the closure. Empty
   // otherwise. Such a job is assigned only to workers with has_nix, which
   // resolve its programs and libraries with the exported variables.
   bytes nix_environment = 9;

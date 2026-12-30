@@ -1,0 +1,67 @@
+{
+  "id": "DSL-045",
+  "title": "Name the Nix shell of a configuration in its config block, in place of the workspace's",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Developers whose configurations need different compilers and libraries, such as a native and a cross-compiling one, keep each configuration's in a Nix shell of its own, so that a build prepares only the shells it uses and a change to one shell rebuilds only the configurations that use it.",
+  "preconditions": [
+    "Nix is installed on the client's machine (DIST-005)."
+  ],
+  "rules": [
+    "A config block of jolt.workspace (DSL-005) may contain one nix { shell = \"<file>\" }, which names the configuration's Nix shell, relative to the workspace root, as the nix block of the workspace block does (DSL-011 rule 8). A nix block without shell, with an absolute path or with one outside the workspace root, and a second nix block in one config block, are errors naming the setting, its location and the configuration. A nix block in an exec block is an error naming its location. Each is an error in jolt.workspace (DSL-011 rule 10), whether or not the build uses the configuration.",
+    "A configuration's Nix shell is the one its config block names, or else the one the workspace block names (DSL-011 rule 8), or else none. The workspace's shell is so the default of every configuration, the builtin configuration host (DSL-005 rule 7) included.",
+    "A configuration that has a Nix shell has a Nix environment, made from that shell as DIST-005 rules 1 and 2 say; one that has none has no Nix environment, whatever other configurations of the build have. Where a requirement says the build's Nix environment, or a build that has one, it means, for a task instance and its jobs, the Nix environment of the task instance's configuration.",
+    "All that a task instance's jobs take from a Nix environment comes from the one of its configuration: each toolchain of the configuration's toolchain list, its host programs (DSL-015), system programs (CMAKE-001) and system libraries (DSL-018, PKGCONFIG-002), and the C/C++ toolchain that links the build scripts and procedural macros of its rust jobs (RUST-001 rule 8). A job never uses two Nix environments. What the configuration's own shell lacks isn't looked for in the workspace's shell, nor on the client's own PATH: it is the error that a program, library or toolchain that isn't found is in a build with the workspace's shell.",
+    "The nix block isn't inherited by the execution platform <name>.exec when that differs from the configuration's own OS or architecture (DSL-005 rule 13): its Nix shell is the workspace's, or none if the workspace block names none. When the execution platform is the configuration's own OS and architecture, <name>.exec has the configuration's Nix shell, also when it is a configuration of its own because of presets (DSL-027 rule 10).",
+    "A derived configuration (DSL-035) gets its base's nix block, and a nix block of its own replaces it.",
+    "The nix block isn't an attribute: it doesn't define config.nix, and neither it nor the shell's file name is in any fingerprint. The environment influences a job only through the identities of the toolchains, programs and libraries the job uses (IDENT-INV-001). A job that gets the same identities in two configurations with different shells, and whose other influences are the same, has one fingerprint and shares its cache entries.",
+    "A build prepares the Nix shells of the configurations it uses, those its task instances are built in, and no others: a shell that only unused configurations name, the workspace's included, is neither evaluated nor required to exist. A file that several configurations name, also as another spelling of the same path, is prepared once. Each has its own nix.prepare line, which names the file (ENGINE-006 rule 23).",
+    "The shells of the configurations that the command line requests, or of the default configuration, are prepared before the build starts, and an error in preparing one is DIST-005 rule 3's: the build fails before it starts. The shell of a configuration that the build reaches only through a dependency or a tool (DSL-007) is prepared when the first task instance in it is evaluated; an error in preparing it is an evaluation error of that task instance, naming the task instance besides what DIST-005 rule 3 names. Every such error also names the configuration.",
+    "With --remote, the client exports each Nix environment that a job sent to the cluster needs, once per build, and each such job names its own (contracts/scheduler.proto JobDescription.nix_environment). DIST-005's rules on exporting, uploading, realising, keeping and placement hold for each environment by itself: a worker that can't prepare one still gets the jobs that need another.",
+    "With --remote, a machine toolchain of a configuration whose config block names a Nix shell has to be a Nix toolchain, or for the other kinds than C/C++ one found in the Nix store: the scheduler isn't asked to choose an identity for it. A job that uses one found elsewhere, such as one whose definition sets cc = \"/usr/bin/gcc\" (DSL-023), fails without being sent to the cluster, with an error naming the job, the toolchain, the path found and the Nix shell. Toolchains from a task (DSL-016) aren't affected.",
+    "A configuration whose config block, with what it gets from its base (rule 6), has both a nix block and root (SANDBOX-008) is an error in jolt.workspace naming the configuration and the location of both. With a root and only the workspace's shell, the configuration's jobs find everything inside the image, as SANDBOX-008 says."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-045-S01",
+    "DSL-045-S02",
+    "DSL-045-S03",
+    "DSL-045-S04",
+    "DSL-045-S05",
+    "DSL-045-S06",
+    "DSL-045-S07",
+    "DSL-045-S08",
+    "DSL-045-S09",
+    "DSL-045-S10",
+    "DSL-045-S11",
+    "DSL-045-S12",
+    "DSL-045-S13",
+    "DSL-045-S14",
+    "DSL-045-S15"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Builds.Build",
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "contract"
+    ],
+    "notes": "Requested 2026-12-30 as a Nix shell per toolchain. The user's answers of that day: the setting belongs in configurations rather than toolchains; the workspace's nix block stays, as the default; host programs and system libraries come only from the configuration's shell; the execution platform's builtin toolchain uses the workspace's shell. Amendments to approved requirements that go with this one, to be approved with it: DSL-005 rules 4 and 13, DSL-011 rule 8, DSL-035 rules 2 and 3, DIST-005 rules 1, 3, 7, 18 and 23, scheduler.proto (ClientEvent.nix_environment, NixDerivations.environment) and the glossary's Nix environment. integration: a build with two real Nix shells, local and on workers."
+  },
+  "open_questions": [
+    "Rules 8 and 9: should a build evaluate only the shells of the configurations it uses? Drafted as yes. It changes today's behaviour for the workspace's shell: a broken or missing one no longer fails a build whose configurations all name their own. The alternative is to prepare every shell that jolt.workspace names before the build starts, which finds errors early but costs a nix-shell run for each unused shell.",
+    "Rule 11: with --remote, may a configuration that names its own shell use an installed toolchain from outside the Nix store? Drafted as no, with an error. Allowing it means asking the scheduler for an identity after the build is opened, since the client doesn't know what the shell provides before it is prepared.",
+    "Rule 12: may a config block name both a Nix shell and a root image (SANDBOX-008)? Drafted as an error, since a job in the image takes nothing from the shell. The alternative is that the image wins, silently, as it does over the workspace's shell today.",
+    "Does a configuration need a way to have no Nix shell in a workspace that names one, for example for a Windows or macOS client (DIST-005 rule 3)? Not drafted: today the way is to leave the workspace block's nix out and name the shell in each configuration that wants it."
+  ]
+}
