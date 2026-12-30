@@ -850,13 +850,13 @@ rule peek {
 
 TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedCache) {
     write("build/rules/.keep", "");
-    write("net/jolt.build", R"(task net {
+    write("net/jolt.build", PollHeaders(R"(task net {
   use rule.cxx.library
   let epoll = cc.has_header("sys/epoll.h")
   cxx.sources = ["net.c"] + (epoll ? ["epoll.c"] : ["poll.c"])
   cxx.defines = (epoll ? ["HAVE_EPOLL=1"] : []) + ["SIZEOF_LONG=${cc.sizeof("long")}"] + (cc.has_function("no_such_function") ? ["HAVE_NO_SUCH=1"] : [])
 }
-)");
+)"));
     write("net/net.c", "#if SIZEOF_LONG != 8 || defined(HAVE_NO_SUCH)\n#error the checks' results\n#endif\nint net(void) { return 0; }\n");
     write("net/epoll.c", "#ifndef HAVE_EPOLL\n#error no HAVE_EPOLL\n#endif\nint net_poll(void) { return 1; }\n");
     write("net/poll.c", "int net_poll(void) { return 2; }\n");
@@ -865,13 +865,14 @@ TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedC
     remoteOnly = true;
     auto r = compare({"net"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs() << schedulerLog.str();
-    EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.has_header(\"sys/epoll.h\") = true (")) << printed;
+    EXPECT_TRUE(contains(PollHeaders(printed), "succeeded net@linux-amd64-gcc cxx.check cc.has_header(\"sys/epoll.h\") = true (")) << printed;
     EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.sizeof(\"long\") = 8 (")) << printed;
     EXPECT_TRUE(contains(printed, "succeeded net@linux-amd64-gcc cxx.check cc.has_function(\"no_such_function\") = false (")) << printed;
     // What the linker printed for the program it rejects is in the check's
     // log, with the source, the command and the result, and not in the
     // build's output (DSL-044 rules 6 and 9).
-    EXPECT_FALSE(contains(printed, "undefined reference")) << printed;
+    const char* undefined = OnMacOS ? "Undefined symbols" : "undefined reference";
+    EXPECT_FALSE(contains(printed, undefined)) << printed;
     std::size_t logs = 0;
     bool rejected = false;
     const std::string logDir = Join(ws, ".jolt", "log");
@@ -882,7 +883,7 @@ TEST_F(ClusterTest, DSL044_ACheckJobRunsOnAWorkerAndItsResultComesFromTheSharedC
         EXPECT_TRUE(contains(text, "check.c:\n")) << text;
         EXPECT_TRUE(contains(text, "\ncommand: ")) << text;
         EXPECT_TRUE(contains(text, "\nresult: ")) << text;
-        rejected = rejected || (contains(text, "undefined reference") && contains(text, "\nresult: false\n"));
+        rejected = rejected || (contains(text, undefined) && contains(text, "\nresult: false\n"));
     }
     EXPECT_EQ(logs, 3u);
     EXPECT_TRUE(rejected);
