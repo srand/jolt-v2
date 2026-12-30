@@ -38,7 +38,8 @@ namespace dotnet = jolt::dotnet;
 namespace {
 
 // The SDK of the dotnet on PATH: its program, its root, csc.dll and the
-// reference assemblies of net8.0.
+// reference assemblies of net8.0. None unless it is the SDK 8 that dotnet
+// runs, which is the one a toolchain has (DOTNET-001 rule 1).
 struct Sdk {
     std::string dotnet, root, csc;
     std::vector<std::string> refs;
@@ -62,6 +63,10 @@ std::optional<Sdk> findSdk() {
     Sdk s;
     s.dotnet = real.str();
     s.root = gopp::filepath::Dir(s.dotnet).str();
+    auto cmd = gopp::os::exec::Command(s.dotnet, "--version");
+    cmd->Dir = s.root;  // no global.json there
+    auto [version, verr] = cmd->Output();
+    if (verr || !gopp::asStringView(version).starts_with("8.")) return std::nullopt;
     for (const auto& v : dirsIn(Join(s.root, "sdk"))) {
         if (v.starts_with("8.") && IsRegular(Join(s.root, "sdk", v, "Roslyn/bincore/csc.dll"))) s.csc = Join(s.root, "sdk", v, "Roslyn/bincore/csc.dll");
     }

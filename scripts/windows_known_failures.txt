@@ -24,6 +24,7 @@ ZigTest.ZIG002_S02_AFailedTestFailsTheBuildAndIsNamed
 ZigTest.ZIG002_S03_AFilterForwardedFromTheCommandLineSelectsTests
 ZigTest.ZIG002_S04_APassingRunIsFoundInTheCache
 ZigTest.ZIG002_S06_ASkippedTestIsReportedAsSkipped
+WindowsRules.ZIG001_AZigProgramIsBuiltAndTested
 
 # CMake's programs carry the time they were linked.
 CMakeTest.CMAKE001_S11_TwoWorkspacesInstallByteIdenticalTrees

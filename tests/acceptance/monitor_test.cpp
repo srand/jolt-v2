@@ -91,6 +91,7 @@ protected:
     std::optional<int> code;
 
     void SetUp() override {
+        JOLT_SKIP_LINUX_WORKSPACE();
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!OnPath("g++")) GTEST_SKIP() << "no g++ on PATH";
         makeWorkspace("monitor-");
