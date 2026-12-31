@@ -1006,6 +1006,9 @@ public:
     // of python.wheels; never a value.
     std::vector<std::string> CredentialHosts(const RunRequest& req) const;
     std::variant<std::vector<std::string>, std::string> HostDirs(const std::string& workspace, const std::string& name, const dsl::Config& c);
+    // Its path, as its definition gives it for the configuration, or none
+    // for one found on PATH (DSL-046, JobExecution.host_programs).
+    std::variant<std::optional<std::string>, std::string> HostPath(const std::string& workspace, const std::string& name, const dsl::Config& c);
 
     // Files hashed in this invocation, not found in the workspace index.
     std::size_t FilesHashed() const { return index_.Hashed(); }
@@ -1085,6 +1088,7 @@ private:
     };
     struct Host {
         std::string exe;
+        std::optional<std::string> path;  // its definition's (DSL-046), if it isn't found on PATH
         ident::Digest hash{};
         // Inside the build's Nix environment: identified by store path
         // instead of hash (DSL-015, DIST-005).

@@ -220,6 +220,19 @@ std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::
 
 
 // A param's declared address, from <address>, or <family>.<param> (DSL-008).
+std::optional<std::string> HostPathError(const std::string& name, const std::string& path) {
+    bool ok = filepath::IsAbs(path);
+    for (std::size_t at = 0; ok && at < path.size();) {
+        std::size_t end = path.find('/', at);
+        if (end == std::string::npos) end = path.size();
+        const std::string_view part = std::string_view(path).substr(at, end - at);
+        ok = part != "." && part != "..";
+        at = end + 1;
+    }
+    if (ok) return std::nullopt;
+    return std::format("the path \"{}\" of host.{} isn't an absolute path without . and .. parts, as \"/bin/sh\"", path, name);
+}
+
 std::string Address(const RuleDef& def, const std::string& param) {
     if (auto it = def.addresses.find(param); it != def.addresses.end()) return it->second;
     return def.family + "." + param;
@@ -315,7 +328,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             }
             out.rules.push_back(std::move(def));
         } else if (s.kind == Stmt::Kind::host) {
-            out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f, std::nullopt});
+            out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f, std::nullopt, std::nullopt});
         } else if (s.kind == Stmt::Kind::block && s.keyword == "syslib") {
             SysLibDef d;
             d.name = s.label ? DottedName(*s.label) : std::string();
@@ -4013,8 +4026,9 @@ private:
     // A host program's definition, as the task instance's configuration
     // sees it: the attributes it reads are the task instance's (DSL-015,
     // DSL-006), and a relative directory is an error unless it starts with
-    // ./ or ../, relative to the program's. Whether its
-    // directories exist is the machine's, when a job is staged.
+    // ./ or ../, relative to the program's, as is any relative path
+    // (DSL-046). Whether its directories, and the file at its path, exist
+    // is the machine's, when a job is staged.
     void hostDirs(const HostDef& h) {
         if (!h.stmt || !h.stmt->body) return;
         std::function<void(const std::vector<Stmt>&)> walk = [&](const std::vector<Stmt>& stmts) {
@@ -4023,7 +4037,13 @@ private:
                     if (const Body* b = matchingCase(s, Scope(), h.file, ownDir(h.file))) walk(b->stmts);
                     continue;
                 }
-                if (s.kind != Stmt::Kind::assign || (s.target.size() != 1 || s.target[0] != "dirs")) continue;
+                if (s.kind != Stmt::Kind::assign || s.target.size() != 1) continue;
+                if (s.target[0] == "path") {  // DSL-046
+                    Value v = eval(*s.value, Scope(), h.file, ownDir(h.file), ValueType::Of(ValueType::Kind::string));
+                    if (auto e = HostPathError(h.name, v.Plain())) fail(h.file, s.value->pos, *e);
+                    continue;
+                }
+                if (s.target[0] != "dirs") continue;
                 Value v = eval(*s.value, Scope(), h.file, ownDir(h.file), ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 for (const auto& d : v.items) {
                     // Absolute, or relative to the program's directory (DSL-015).

@@ -123,3 +123,144 @@ TEST_F(HostDirsTest, DSL015_AnEntryThatIsntAbsoluteOrBesideTheProgramIsAnError) 
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("build/rules/hosts.rules:2:"), std::string::npos) << errors(r);
 }
+
+// Host programs at a fixed path (DSL-046).
+
+namespace {
+
+class HostPathTest : public HostDirsTest {
+protected:
+    // The program tool, which is the test program, at base/fixed/<name>;
+    // PATH doesn't lead to it.
+    std::string fixed(const std::string& name = "tool") {
+        MkdirAll(Join(base, "fixed"));
+        const std::string at = Join(base, "fixed/" + name + jolt::testing::ExeSuffix);
+        CopyFile(jolt::testing::HelperProgram(), at);
+        return at;
+    }
+    // A task whose job copies in.txt with the program at path.
+    void toolTask(const std::string& path) {
+        write("t/in.txt", "in\n");
+        write("build/rules/hosts.rules", "host tool {\n  path = \"" + path + "\"\n}\n\nrule copy {\n  param from: path\n  use host.tool\n  job {\n    inputs  = [from]\n"
+                                         "    outputs = [\"copy.txt\"]\n    run     = [\"${host.tool}\", \"__jolt-test\", \"copy\", from, \"${out}/copy.txt\"]\n"
+                                         "  }\n\n  export copy { files = outputs(\".txt\") }\n}\n");
+        write("t/jolt.build", "task t {\n  use rule.copy { from = \"in.txt\" }\n}\n");
+    }
+    std::string copied() { return ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/t/copy/copy.txt")); }
+    // A task whose job is run, with the host programs of the rules file.
+    void jobTask(const std::string& hosts, const std::string& uses, const std::string& run) {
+        write("build/rules/hosts.rules", hosts + "\nrule j {\n" + uses + "  job {\n    outputs = [\"o.txt\"]\n    run     = " + run +
+                                             "\n  }\n\n  export copy { files = outputs(\".txt\") }\n}\n");
+        write("t/jolt.build", "task t {\n  use rule.j\n}\n");
+    }
+    bool ran() const { return printed.find("succeeded t@linux-amd64-gcc") != std::string::npos; }
+};
+
+}  // namespace
+
+TEST_F(HostPathTest, DSL046_AProgramOutsidePathIsRunAtItsPath) {
+    toolTask(fixed());
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(copied(), "in\n");
+}
+
+TEST_F(HostPathTest, DSL046_APathThroughALinkedDirectory) {
+    fixed();
+    Symlink(Join(base, "fixed"), Join(base, "linked"));
+    toolTask(Join(base, "linked/tool") + jolt::testing::ExeSuffix);
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(copied(), "in\n");
+}
+
+TEST_F(HostPathTest, DSL046_S03_AnotherProgramAtThePathRunsTheJobAgain) {
+    const std::string at = fixed();
+    toolTask(at);
+    ASSERT_EQ(run().exit_code, 0) << printed;
+    EXPECT_TRUE(ran()) << printed;
+    ASSERT_EQ(run().exit_code, 0) << printed;
+    EXPECT_FALSE(ran()) << printed;
+    Chmod(at, 0755);  // the copy of a build's program is read-only
+    ASSERT_TRUE(WriteFile(at, ReadFile(at) + "\n"));
+    ASSERT_EQ(run().exit_code, 0) << printed;
+    EXPECT_TRUE(ran()) << printed;
+}
+
+TEST_F(HostPathTest, DSL046_TheFingerprintCoversThePath) {
+    toolTask(fixed());
+    ASSERT_EQ(run().exit_code, 0) << printed;
+    // The same program and name, elsewhere.
+    toolTask(fixed("other"));
+    ASSERT_EQ(run().exit_code, 0) << printed;
+    EXPECT_TRUE(ran()) << printed;
+}
+
+TEST_F(HostPathTest, DSL046_S04_AMachineWithoutTheProgram) {
+    toolTask("/opt/none/tool");
+    auto r = run();
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the host program \"tool\" isn't at its path /opt/none/tool on "), std::string::npos) << errors(r);
+}
+
+TEST_F(HostPathTest, DSL046_S05_APathThatIsntAbsoluteIsAnError) {
+    for (const std::string path : {"bin/tool", "", "/opt/../tool", "/opt/./tool", "./tool"}) {
+        toolTask(path);
+        auto r = run();
+        EXPECT_NE(r.exit_code, 0) << path;
+        EXPECT_NE(errors(r).find("build/rules/hosts.rules:2:"), std::string::npos) << path << ": " << errors(r);
+        EXPECT_NE(errors(r).find("the path \"" + path + "\" of host.tool"), std::string::npos) << errors(r);
+    }
+}
+
+TEST_F(HostPathTest, DSL046_ASwitchChoosesThePath) {
+    const std::string at = fixed();
+    toolTask(at);
+    std::string rules = ReadFile(Join(ws, "build/rules/hosts.rules"));
+    const std::string line = "  path = \"" + at + "\"\n";
+    rules.replace(rules.find(line), line.size(),
+                  "  switch config.os {\n    case \"linux\" { path = \"" + at + "\" }\n    case \"windows\" { path = \"/none\" }\n  }\n");
+    write("build/rules/hosts.rules", rules);
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(copied(), "in\n");
+}
+
+#if !defined(_WIN32)
+TEST_F(HostPathTest, DSL046_S01_AMakefileWhoseCommandsNeedAShell) {
+    write("t/Makefile", "all:\n\tfor f in a b; do echo $$f; done > $(OUT)\n");
+    write("build/rules/hosts.rules", "host sh { path = \"/bin/sh\" }\n\nrule j {\n  param makefile: path\n  use host.sh\n  use host.make\n  job {\n    inputs  = [makefile]\n"
+                                     "    outputs = [\"o.txt\"]\n    run     = [\"${host.make}\", \"-f\", makefile, \"OUT=${out}/o.txt\"]\n  }\n\n"
+                                     "  export copy { files = outputs(\".txt\") }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.j { makefile = \"Makefile\" }\n}\n");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/t/copy/o.txt")), "a\nb\n");
+}
+
+TEST_F(HostPathTest, DSL046_S02_NothingElseOfTheDirectoryIsVisible) {
+    const std::string at = fixed();
+    const std::string neighbour = fixed("neighbour");
+    const std::string hosts = "host sh { path = \"/bin/sh\" }\n\nhost tool { path = \"" + at + "\" }\n";
+    const std::string uses = "  use host.sh\n  use host.tool\n";
+    auto look = [&](const std::string& file) { return "[\"${host.sh}\", \"-c\", \"test -e " + file + " && echo there > $1\", \"sh\", \"${out}/o.txt\"]"; };
+    jobTask(hosts, uses, look(at));
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    jobTask(hosts, uses, look(neighbour));
+    r = run();
+    EXPECT_EQ(r.exit_code, 1) << printed;
+}
+
+TEST_F(HostPathTest, DSL046_S06_PerlStartsTheShellForAPipe) {
+    write("t/pipe.pl", "open(my $in, '-|', 'echo b a | tr b c | cat') or die \"no pipe: $!\"; my $l = <$in>;\n"
+                       "open(my $out, '>', $ARGV[0]) or die; print $out $l; close($out) or die;\n");
+    write("build/rules/hosts.rules", "host sh { path = \"/bin/sh\" }\n\nhost tr\n\nhost cat\n\nrule j {\n  param script: path\n  use host.sh\n  use host.tr\n  use host.cat\n  job {\n"
+                                     "    inputs  = [script]\n    outputs = [\"o.txt\"]\n    run     = [\"${toolchain.perl}\", script, \"${out}/o.txt\"]\n  }\n\n"
+                                     "  export copy { files = outputs(\".txt\") }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.j { script = \"pipe.pl\" }\n}\n");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/t/copy/o.txt")), "c a\n");
+}
+#endif

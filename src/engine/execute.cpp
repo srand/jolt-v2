@@ -1819,6 +1819,35 @@ std::variant<std::vector<std::string>, std::string> hostDirEntries(const dsl::Ho
     return out;
 }
 
+// The path of a host program's definition for a configuration (DSL-046),
+// switch applied (DSL-013); none for one that is found on PATH.
+std::variant<std::optional<std::string>, std::string> hostPathEntry(const dsl::HostDef& def, const dsl::Config& c) {
+    std::optional<std::string> out;
+    if (!def.stmt || !def.stmt->body) return out;
+    dsl::EvalContext ctx(def.file);
+    ctx.config = &c;
+    std::function<std::optional<std::string>(const std::vector<dsl::Stmt>&)> walk = [&](const std::vector<dsl::Stmt>& stmts) -> std::optional<std::string> {
+        for (const auto& s : stmts) {
+            if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "path") {
+                auto v = dsl::Evaluate(*s.value, dsl::Scope(), ctx, dsl::ValueType::Of(dsl::ValueType::Kind::string));
+                if (auto* e = std::get_if<dsl::EvalError>(&v)) return e->String();
+                const std::string path = std::get<dsl::Value>(v).Plain();
+                if (auto e = dsl::HostPathError(def.name, path)) return std::format("{}:{}:{}: {}", def.file, s.value->pos.line, s.value->pos.col, *e);
+                out = path;
+            } else if (s.kind == dsl::Stmt::Kind::switch_) {
+                auto m = dsl::MatchSwitch(s, dsl::Scope(), ctx);  // DSL-013
+                if (auto* e = std::get_if<dsl::EvalError>(&m)) return e->String();
+                if (const dsl::Body* b = std::get<const dsl::Body*>(m)) {
+                    if (auto e = walk(b->stmts)) return e;
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    if (auto e = walk(def.stmt->body->stmts)) return std::variant<std::optional<std::string>, std::string>(std::in_place_index<1>, *e);
+    return out;
+}
+
 }  // namespace
 
 std::optional<std::string> Executor::findProgram(const std::string& name) const {
@@ -1882,6 +1911,13 @@ std::variant<std::vector<std::string>, std::string> Executor::HostDirs(const std
     return hostDirEntries(*def, c);
 }
 
+std::variant<std::optional<std::string>, std::string> Executor::HostPath(const std::string& workspace, const std::string& name, const dsl::Config& c) {
+    auto def = hosts_(workspace, name);
+    if (!def) return std::variant<std::optional<std::string>, std::string>(std::in_place_index<1>, std::format("there is no host program named \"host.{}\"", name));
+    if (def->evaluated_path) return def->evaluated_path;
+    return hostPathEntry(*def, c);
+}
+
 std::variant<Executor::Host, std::string> Executor::host(const std::string& workspace, const std::string& name, const dsl::Config& c) {
     // What finding it depends on: its definition, by workspace and name; the
     // configuration its dirs may depend on (DSL-013); and the PATH it is
@@ -1908,7 +1944,16 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
     auto def = hosts_(workspace, name);
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
     Host h;
-    auto exe = findProgram(name);
+    // At its path, or on PATH (DSL-046).
+    if (def->evaluated_path) {
+        h.path = def->evaluated_path;
+    } else {
+        auto at = hostPathEntry(*def, c);
+        if (at.index() == 1) return std::get<1>(at);
+        h.path = std::get<0>(at);
+    }
+    if (h.path && !util::IsRegularFile(*h.path)) return std::format("the host program \"{}\" isn't at its path {} on {}", name, *h.path, machineName());
+    auto exe = h.path ? h.path : findProgram(name);
     if (!exe) return std::format("the host program \"{}\" isn't on the PATH of {}", name, machineName());
     // Under the name it was found by, not the file it links to: a multi-call
     // program, such as coreutils, acts by its name (DSL-015). Its hash is
@@ -8755,7 +8800,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             // On the image's PATH, identified by the image's digest and its
             // path there (SANDBOX-008, DSL-015): everything of the image is
             // readable, its dirs included.
-            auto exe = inRoot(*image, name);
+            auto at = HostPath(req.workspace, name, *req.config);
+            if (at.index() == 1) {
+                res.error = std::format("{}: {}", req.name, std::get<1>(at));
+                return res;
+            }
+            const auto& path = std::get<0>(at);  // DSL-046
+            auto exe = inRoot(*image, path.value_or(name));
+            if (!exe && path) {
+                res.error = std::format("{}: the host program {} isn't at its path {} in the image {} of its root task \"{}\"", req.name, name, *path,
+                                        image->fs.digest, req.root->task);
+                return res;
+            }
             if (!exe) {
                 res.error = std::format("{}: the host program {} isn't on the PATH {} of the image {} of its root task \"{}\"", req.name, name,
                                         image->path, image->fs.digest, req.root->task);
@@ -8765,6 +8821,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             h.exe = *exe;
             h.hash = rootIdentity(*image, *exe);
             inf.hosts.emplace_back(name, h.hash);
+            if (path) inf.hosts.emplace_back(name + ".path", ident::HashBytes(*path));
             hosts.emplace(name, std::move(h));
             continue;
         }
@@ -8776,6 +8833,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         hosts.emplace(name, std::get<Host>(h));
         if (const auto& store = hosts.at(name).store) inf.store_hosts.emplace_back(name, *store);
         else inf.hosts.emplace_back(name, hosts.at(name).hash);
+        // The path that programs start it by (DSL-046 rule 4).
+        if (const auto& path = hosts.at(name).path) inf.hosts.emplace_back(name + ".path", ident::HashBytes(*path));
         // The interpreter it runs through, like a host program (MESON-001).
         const auto& interpreters = hosts.at(name).interpreters;
         for (std::size_t k = 0; k < interpreters.size(); ++k) {

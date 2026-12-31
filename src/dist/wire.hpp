@@ -41,6 +41,7 @@ struct DependencyArtifact {
 struct HostProgram {
     std::string name;
     std::vector<std::string> dirs;
+    std::string path = {};  // where it is, if not on PATH (DSL-046)
     bool operator==(const HostProgram&) const = default;
 };
 

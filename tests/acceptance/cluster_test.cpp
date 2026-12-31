@@ -1413,6 +1413,19 @@ TEST_F(ClusterTest, DOWNLOAD001_ADownloadRunsOnAWorker) {
     compare({"data"});
 }
 
+TEST_F(ClusterTest, DSL046_AHostProgramAtAPathIsRunThereOnTheWorker) {
+    // Outside the PATH of the client and of the worker.
+    const std::string tool = Join(base, "fixed/tool");
+    MkdirAll(Join(base, "fixed"));
+    CopyFile(jolt::testing::HelperProgram(), tool);
+    write("build/rules/tool.rules", "host tool { path = \"" + tool + "\" }\n\nrule tool {\n  param from: path\n  use host.tool\n  job {\n    inputs  = [from]\n    outputs = [\"msg.txt\"]\n"
+                                    "    run     = [\"${host.tool}\", \"__jolt-test\", \"copy\", from, \"${out}/msg.txt\"]\n  }\n\n  export out { files = outputs(\".txt\") }\n}\n");
+    write("hello/in.txt", "copied\n");
+    write("hello/jolt.build", "task hello {\n  use rule.tool { from = \"in.txt\" }\n}\n");
+    compare({"hello"});
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/hello/out/msg.txt")), "copied\n");
+}
+
 TEST_F(ClusterTest, DSL015_AHostProgramsDirsAreReadableOnTheWorker) {
     // A host program of the workspace with a data directory beside it
     // (DSL-015), on the PATH of both the client and the worker. The job

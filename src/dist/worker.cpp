@@ -1117,6 +1117,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             h.name = name;
             h.file = "<description>";
             h.evaluated_dirs = it->dirs;
+            if (!it->path.empty()) h.evaluated_path = it->path;
             return h;
         },
         [&](const std::string& line) {

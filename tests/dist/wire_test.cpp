@@ -152,7 +152,7 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
                       {d(0x04), d(0x05), "linux-amd64-gcc/net/archive", 7}};
     e.task_dir = "lib";
     e.steps = {{"configure", 3}, {"build", 2}};
-    e.host_programs = {{"python3", {"../share/python3", "/opt/py*"}}};
+    e.host_programs = {{"python3", {"../share/python3", "/opt/py*"}}, {"sh", {}, "/bin/sh"}};
     e.tools = {"protoc"};
     engine::ToolFiles tf;
     tf.program = dsl::Value::Generated("protoc#0", "bin/protoc");

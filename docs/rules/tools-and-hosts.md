@@ -239,8 +239,10 @@ Finding the program:
   `dirs = ["../share/cmake-*"]` finds the data directory of a cmake
   installed in a Nix store path. A listed directory that doesn't exist on
   the machine fails the job, naming it.
-- A definition can choose its `dirs` with a switch on the configuration,
-  as above. The attributes it reads count as reads of the task instance.
+- `path` names a program by its absolute path instead; see
+  [A program at a fixed path](#a-program-at-a-fixed-path).
+- A definition can choose its `dirs` and its `path` with a switch on the
+  configuration, as above. The attributes it reads count as reads of the task instance.
 
 The fingerprint:
 
@@ -264,6 +266,53 @@ Where the lines may stand, and errors:
 - Using a host program that isn't defined is an error naming it and the
   use line.
 - Two definitions of one host program are an error naming both.
+
+### A program at a fixed path
+
+Some programs start another one by its absolute path, whatever `PATH` says.
+The most common case is the shell: `make` runs the commands of a makefile
+with `/bin/sh`, and so do Perl's pipes and C's `system()`. The file
+`/bin/sh` isn't in a job's sandbox unless the job has it as a host program,
+and `host sh` isn't enough: it gives the job the `sh` that is first on
+`PATH`, which may lie elsewhere, as in a Nix shell.
+
+`path` says where the program is:
+
+```jolt
+host sh { path = "/bin/sh" }
+
+host make
+
+rule project.make {
+  param srcdir: path
+  use host.sh
+  use host.make
+  job {
+    inputs  = [srcdir]
+    outputs = ["install/"]
+    run     = ["${host.make}", "-C", srcdir, "install", "DESTDIR=${out}/install"]
+  }
+  export tree { files = outputs("install/") }
+}
+```
+
+- The program is the file at that path on the machine that runs the job,
+  a cluster's worker included. It isn't looked up on `PATH`.
+- The job can start it by that path, also if a directory in it is a link,
+  as `/bin` is to `usr/bin` on many systems. It sees nothing else of the
+  directory: `/bin/ls` still doesn't exist for it.
+- `${host.sh}` is the path, `/bin/sh`.
+- The fingerprint of the rule's jobs has the path and the content hash of
+  the program, so the jobs run again when the machine gets another shell.
+- If the machine has no file there, the job fails, naming the program, the
+  path and the machine.
+- The path must be absolute, without `.` and `..` parts. Any other is an
+  error naming the line of the definition.
+- On Windows there is no `/bin/sh`, and Jolt puts no other program in its
+  place. A rule for several systems chooses with `switch config.os`.
+
+The builtin rules `rule.cmake`, `rule.meson` and `rule.autotools` give their
+jobs `/bin/sh` themselves.
 
 ### Granting a host program from a task
 

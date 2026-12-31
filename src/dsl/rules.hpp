@@ -42,7 +42,7 @@ struct RuleDef {
 // with from <address>, else <family>.<param>.
 std::string Address(const RuleDef& def, const std::string& param);
 
-// A host program definition (DSL-015): host <name> [{ dirs = [...] }].
+// A host program definition (DSL-015): host <name> [{ path = "..."  dirs = [...] }].
 struct HostDef {
     std::string name;
     std::string file;
@@ -53,7 +53,12 @@ struct HostDef {
     // as written, for the worker that runs a cluster job (DSL-015, DIST-001);
     // stmt isn't evaluated then.
     std::optional<std::vector<std::string>> evaluated_dirs;
+    // Its path, if it has one, as evaluated_dirs (DSL-046).
+    std::optional<std::string> evaluated_path;
 };
+
+// What is wrong with a host program's path (DSL-046 rule 7), if anything.
+std::optional<std::string> HostPathError(const std::string& name, const std::string& path);
 
 // A system library definition (DSL-018): syslib <name> { libs = [...] },
 // or syslib <name> { pkgconfig = "<module>" } (PKGCONFIG-002).

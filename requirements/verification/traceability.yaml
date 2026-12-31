@@ -4757,6 +4757,28 @@ requirements:
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL023
       - kind: unit
         ref: tests/dsl/toolchain_test.cpp#DSL023
+  # DSL-046: host programs at a fixed path. The evaluation checks the path
+  # (dsl::HostPathError); Executor::findHost takes the file there in place of
+  # findProgram's; a cluster job carries it (HostProgram.path).
+  - id: DSL-046
+    implementation:
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/dist/wire.cpp
+      - src/dist/worker.cpp
+      - docs/rules/tools-and-hosts.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/hosts_test.cpp#HostPathTest.DSL046
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.DSL046_AHostProgramAtAPathIsTheImages
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL046_AHostProgramAtAPathIsRunThereOnTheWorker
+      - kind: security
+        ref: tests/acceptance/hosts_test.cpp#HostPathTest.DSL046_S02_NothingElseOfTheDirectoryIsVisible
+      - kind: unit
+        ref: tests/dsl/host_grant_test.cpp#DSL046
   # DSL-024: remote includes. The entry is parsed in src/dsl/workspace.cpp;
   # session.cpp remoteInclude fetches the archive with download::Fetch
   # (unless the local cache holds it under a key made of its sha256),

@@ -246,6 +246,25 @@ TEST_F(RootTest, SANDBOX008_S01_AJobOfTheConfigurationRunsInsideTheImage) {
     EXPECT_EQ(ReadDirNames(Join(cache, "roots")).size(), 1u);
 }
 
+TEST_F(RootTest, DSL046_AHostProgramAtAPathIsTheImages) {
+    // Outside the image's PATH.
+    const std::string python = "host python3\n";
+    std::string rules = rulesText;
+    ASSERT_TRUE(rules.starts_with(python));
+    write("rules/py.rules", "host python3 { path = \"/opt/py/python3\" }\n" + rules.substr(python.size()));
+    std::string file = imageDockerfile;
+    file.replace(file.find("/usr/bin/python3"), std::string_view("/usr/bin/python3").size(), "/opt/py/python3");
+    write("image/Dockerfile", file);
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("run: /opt/py/python3 -m pytest "), std::string::npos) << report();
+    // An image without it.
+    write("image/Dockerfile", imageDockerfile);
+    r = run({"test"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the host program python3 isn't at its path /opt/py/python3 in the image "), std::string::npos) << errors(r);
+}
+
 TEST_F(RootTest, SANDBOX008_S02_AProgramBuiltInAnotherConfigurationIsUsedFromTheImage) {
     auto r = run({"test"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

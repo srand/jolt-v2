@@ -426,6 +426,10 @@ std::string renderDefinitions(const std::vector<engine::Definition>& defs) {
             if (d.values.empty()) o += "  none\n";
             for (const auto& v : d.values) o += std::format("  {} {} {}\n", v.name, v.op, v.text);
         } else if (d.kind == "host") {
+            if (!d.paths.empty()) {  // DSL-046
+                o += "\nPath\n";
+                for (const auto& x : d.paths) o += "  " + x + "\n";
+            }
             o += "\nDirs\n";
             if (d.dirs.empty()) o += "  none\n";
             for (const auto& x : d.dirs) o += "  " + x + "\n";

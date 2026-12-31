@@ -408,7 +408,7 @@ Execution ExecutionOf(const engine::RunRequest& in) {
     const dsl::DeclaredJob& job = *req.job;
     e.task_dir = req.task_dir;
     e.steps = job.steps;
-    for (const auto& h : job.hosts) e.host_programs.push_back(HostProgram{h, {}});
+    for (const auto& h : job.hosts) e.host_programs.push_back(HostProgram{h, {}, {}});
     e.tools = job.tools;
     e.tool_files = req.tools;
     e.fields = job.fields;
@@ -560,6 +560,7 @@ pb::JobExecution ToWire(const Execution& e) {
         pb::HostProgram hp;
         hp.Name = str(h.name);
         hp.Dirs = strings(h.dirs);
+        hp.Path = str(h.path);
         push(p.HostPrograms, std::move(hp));
     }
     p.Tools = strings(e.tools);
@@ -655,7 +656,7 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
         });
         e.task_dir = str(p.TaskDir);
         e.steps = each(p.Steps, [](const pb::Step& s) { return std::pair(str(s.Name), static_cast<std::size_t>(s.Args)); });
-        e.host_programs = each(p.HostPrograms, [](const pb::HostProgram& h) { return HostProgram{str(h.Name), strings(h.Dirs)}; });
+        e.host_programs = each(p.HostPrograms, [](const pb::HostProgram& h) { return HostProgram{str(h.Name), strings(h.Dirs), str(h.Path)}; });
         e.tools = strings(p.Tools);
         for (auto& [name, t] : each(p.ToolFiles, [](const pb::ToolFiles& tf) {
                  engine::ToolFiles t;

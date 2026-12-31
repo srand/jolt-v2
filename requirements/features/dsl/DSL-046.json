@@ -9,7 +9,7 @@
     "The machine that runs the job has the program at that path."
   ],
   "rules": [
-    "A host program's definition (DSL-015) may set path, a string with an absolute path: host sh { path = \"/bin/sh\" }. The program is then the file at that path on the machine that runs the job, and isn't looked up on PATH, neither on the client's or worker's nor on that of the build's Nix environment (DIST-005). The name of the program and the last part of path may differ. It may be any absolute path, not only /bin/sh.",
+    "A host program's definition (DSL-015) may set path, a string with an absolute path: host sh { path = \"/bin/sh\" }. The program is then the file at that path on the machine that runs the job, and isn't looked up on PATH, neither on the client's or worker's nor on that of the build's Nix environment (DIST-005). The name of the program and the last part of path may differ. It may be any absolute path, not only /bin/sh. Under jolt build --remote the worker finds it at the same path on its own machine (DIST-001).",
     "A job that uses such a host program can read and run the file at path itself, by that path, also where path or a directory above it is a symbolic link, as /bin is to usr/bin. It can read the file that path leads to, and the dynamic loader and shared libraries that file needs, as for any host program (SANDBOX-001 rule 2). It sees nothing else of the directories above path: no other program of /bin.",
     "${host.<name>} is path, and the directory of path is on the job's PATH like any host program's (SANDBOX-001 rule 9).",
     "The fingerprint of a job that uses it covers the program's name, path and the hash of the file that path leads to, or, where that file lies in a store path of the closure of the build's Nix environment, that store path's name and the file's path within it (DSL-015 rule 8).",
@@ -30,7 +30,9 @@
     "DSL-046-S05",
     "DSL-046-S06"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
   "decisions": [
     "ADR-0007",
     "ADR-0008"

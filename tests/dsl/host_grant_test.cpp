@@ -178,3 +178,11 @@ TEST(DSL015, UseHostInAClassIsAnError) {
     expectMisplacedIn(expand("class lib {\n  use host.sh\n\n  task ${name} {\n  }\n}\n", "component net {\n  use class.lib\n}\n"),
                       "rules/x.classes", 2);
 }
+
+TEST(DSL046, APathIsAbsoluteWithoutDotParts) {
+#if !defined(_WIN32)
+    for (const char* ok : {"/bin/sh", "/opt/a.b/..c/x", "/nix/store/x-1.0/bin/y"}) EXPECT_EQ(jolt::dsl::HostPathError("p", ok), std::nullopt) << ok;
+#endif
+    for (const char* bad : {"", "sh", "bin/sh", "./sh", "../sh", "/bin/../sh", "/bin/./sh", "/bin/.."}) EXPECT_TRUE(jolt::dsl::HostPathError("p", bad)) << bad;
+    EXPECT_EQ(jolt::dsl::HostPathError("p", "sh"), "the path \"sh\" of host.p isn't an absolute path without . and .. parts, as \"/bin/sh\"");
+}

@@ -617,6 +617,7 @@ struct Definition {
     std::vector<PresetValue> values;
     std::vector<std::string> uses;  // the presets a preset uses
     std::vector<std::string> dirs;  // a host program's dirs, as written (DSL-015)
+    std::vector<std::string> paths;  // a host program's path as written, one per switch case (DSL-046)
     std::vector<std::string> libs;  // a system library's (DSL-018)
     std::string pkgconfig;          // or its pkg-config module (PKGCONFIG-002)
 };

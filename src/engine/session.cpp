@@ -668,7 +668,9 @@ public:
                             for (const auto& c : st.cases) dirs(c.body.stmts);
                             continue;
                         }
-                        if (st.kind != dsl::Stmt::Kind::assign || st.target.size() != 1 || st.target[0] != "dirs") continue;
+                        if (st.kind != dsl::Stmt::Kind::assign || st.target.size() != 1) continue;
+                        if (st.target[0] == "path") d.paths.push_back(st.value->kind == dsl::Expr::Kind::string ? st.value->raw : dsl::FormatExpr(*st.value));
+                        if (st.target[0] != "dirs") continue;
                         if (st.value->kind != dsl::Expr::Kind::list) {
                             d.dirs.push_back(dsl::FormatExpr(*st.value));
                             continue;
@@ -3747,6 +3749,9 @@ private:
             auto dirs = executor_->HostDirs(req.workspace, h.name, *req.config);
             if (auto* e = std::get_if<std::string>(&dirs)) return std::format("{}: {}", req.name, *e);
             h.dirs = std::get<std::vector<std::string>>(std::move(dirs));
+            auto path = executor_->HostPath(req.workspace, h.name, *req.config);
+            if (path.index() == 1) return std::format("{}: {}", req.name, std::get<1>(path));
+            h.path = std::get<0>(path).value_or("");  // DSL-046
         }
         // The producers its influences name by job id (IDENT-002, CMAKE-002).
         desc.producers = dist::ProducersNamed(req, desc.influences);
