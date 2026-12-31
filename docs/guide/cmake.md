@@ -115,7 +115,16 @@ CMake yourself. Configure passes these cache entries, in order: `CMAKE_BUILD_TYP
 `BUILD_SHARED_LIBS`; the toolchain's C and C++ compilers and archiver;
 `CMAKE_SYSROOT` if the toolchain has a sysroot; `CMAKE_PREFIX_PATH`; the
 generator's program; deterministic archive commands;
-`CMAKE_PLATFORM_NO_VERSIONED_SONAME=ON`; and then your `cmake.options`.
+`CMAKE_PLATFORM_NO_VERSIONED_SONAME=ON`; in a configuration for macOS,
+`CMAKE_USER_MAKE_RULES_OVERRIDE`, a file that Jolt writes; and then your
+`cmake.options`.
+
+On macOS CMake turns rpaths off when it can't ask for the system's version,
+which a job can't. The file, one line that sets
+`CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG` to `-Wl,-rpath,`, turns them on again, so
+that a shared library's install name is `@rpath/lib<name>.dylib` and not a path
+in the job's build directory. If your `cmake.options` name a
+`CMAKE_USER_MAKE_RULES_OVERRIDE` of your own, set that variable in it too.
 
 A project whose `CMakeLists.txt` isn't at the top of a download names its
 directory with the [path operator](../language/types.md#the-path-operator)

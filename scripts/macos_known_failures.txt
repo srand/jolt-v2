@@ -17,11 +17,6 @@ AutotoolsTest.AUTOTOOLS001_S17_TheFallbackUtilitiesNeedNoGrantAndOtherProgramsDo
 # which no audit reports.
 CMakeTestsTest.CMAKE003_S12_ATestThatReadsASourceFileOutsideTestDataFailsWithTheSandboxsError
 
-# CMake turns rpaths off when it can't run sw_vers, which a job can't: a
-# shared library's install name is then its path in the job's temporary
-# directory, and a program linked to it doesn't find it.
-CMakeIntegrationTest.CMAKE001_ASharedLibraryHasAnUnversionedSoname
-
 # A generated build.ninja names the job's own directory, which on macOS is
 # another for each job (SANDBOX-001 rule 18): the next job doesn't have it.
 NinjaTest.DSL037_AnEdgeReadsTheRootOfADependencysLaidOutArtifact

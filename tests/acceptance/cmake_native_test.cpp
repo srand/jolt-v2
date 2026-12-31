@@ -725,6 +725,11 @@ install(TARGETS minishared minictl LIBRARY DESTINATION lib RUNTIME DESTINATION b
     EXPECT_EQ(Readlink(out(lib + plain)), so);
     EXPECT_EQ(Readlink(out(lib + so)), full);
     EXPECT_TRUE(IsRegular(out(lib + full)));
+    // Its install name isn't a path of the job that linked it.
+    if (OnMacOS) {
+        const std::string id = jolt::ident::Output({"/usr/bin/otool", "-D", out(lib + full)}).value_or("");
+        EXPECT_NE(id.find("\n@rpath/" + so + "\n"), std::string::npos) << id;
+    }
 }
 
 // ---- srcdir from a job of the same task (CMAKE-001 rule 23, DOWNLOAD-001

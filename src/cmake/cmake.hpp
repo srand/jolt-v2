@@ -37,6 +37,16 @@ std::variant<std::vector<dsl::Value>, std::string> SourceInputs(const cxx::Field
 // of CXX-001. make is the generator's host program.
 std::vector<dsl::Value> CacheEntries(const cxx::FieldValues& fields, const cxx::Context& ctx, const std::string& make, bool prefix_maps);
 
+// The file CacheEntries has CMake read on macOS after its own settings for
+// the platform, in the job's temp directory, with its lines; none elsewhere.
+// CMake asks sw_vers for macOS' version, which the job can't run (CMAKE-001
+// rule 26), and takes the empty answer for a macOS before 10.5, which had no
+// rpaths: a shared library's install name would be its path in the job's
+// build directory. The file sets what CMake sets for a later macOS; a cache
+// entry can't, as CMake sets an empty variable over it.
+inline constexpr const char* PlatformFile = "jolt-platform.cmake";
+std::vector<std::pair<std::string, std::vector<dsl::Value>>> PlatformFiles(const cxx::Context& ctx);
+
 // The outputs of the install step: install/, install/include/ and the files
 // of libs and programs; rule.meson's are the same (MESON-001).
 std::variant<std::vector<std::string>, std::string> InstallOutputs(const cxx::FieldValues& fields, const cxx::Context& ctx);

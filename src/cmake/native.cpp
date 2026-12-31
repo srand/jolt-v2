@@ -158,6 +158,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // Ninja runs try_compile's commands with /bin/sh.
         c.system_programs = {"/bin/sh"};
         c.files = PkgConfigFiles(getList(f, "pkgconfig_path"));
+        for (auto& pf : PlatformFiles(ctx)) c.files.push_back(std::move(pf));
         // The source and build directories at their fixed paths. The prefix
         // maps of CXX-001 aren't passed: they would name this job's own
         // directories in every command of the graph, and the fixed paths

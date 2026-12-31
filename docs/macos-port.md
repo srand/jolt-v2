@@ -123,7 +123,9 @@ Jolt names the paths as on Linux:
   `cxx.split_debug` and Apple's clang, which makes a dSYM (CXX-015).
 - **What CMake looks for** on a Mac (`sw_vers`, `xcrun`, `xcode-select`,
   `brew` and the directories above the project) is blocked, and an audit
-  doesn't report it (CMAKE-001 rule 26).
+  doesn't report it (CMAKE-001 rule 26). Without `sw_vers`' answer CMake
+  takes the machine for a Mac before 10.5 and turns rpaths off, so Jolt
+  passes it a file that turns them on (rule 5).
 - **Apple's LibreSSL**, which `cargo` loads, ends the program when it can't
   open `/etc/ssl/openssl.cnf`, so jobs may read it (SANDBOX-002 rule 13).
   Homebrew's OpenSSL, which its node loads, goes by `OPENSSL_CONF`.

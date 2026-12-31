@@ -109,6 +109,24 @@ TEST(CMAKE001, AProgramForWindowsIsAnExe) {
               (std::vector<std::string>{"install/", "install/include/", "install/bin/tool.exe", "install/bin/other.exe"}));
 }
 
+// Without sw_vers CMake takes macOS for one without rpaths, so that a file
+// that gives it the flag for them is passed, for macOS only.
+TEST(CMAKE001, OnMacOSCMakeIsToldOfRpaths) {
+    auto mac = context();
+    mac.target_os = "macos";
+    auto f = fields();
+    f["options"] = Value::List(strings({"X=1"}));
+    auto c = translate(f, mac);
+    const std::string run = steps(c)[0].second;
+    EXPECT_TRUE(run.ends_with("-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON -DCMAKE_USER_MAKE_RULES_OVERRIDE=<tmp>/jolt-platform.cmake -DX=1")) << run;
+    ASSERT_EQ(c.files.size(), 1u);
+    EXPECT_EQ(c.files[0].first, "jolt-platform.cmake");
+    EXPECT_EQ(c.files[0].second[0].Plain(), "set(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG \"-Wl,-rpath,\")");
+    auto other = translate(f);
+    EXPECT_TRUE(steps(other)[0].second.ends_with("-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON -DX=1"));
+    EXPECT_TRUE(other.files.empty());
+}
+
 TEST(CMAKE001, TargetsOptionsAndThePrefixPath) {
     auto f = fields();
     f["targets"] = Value::List(strings({"a", "b"}));

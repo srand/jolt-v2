@@ -121,8 +121,14 @@ std::vector<Value> CacheEntries(const FieldValues& f, const Context& ctx, const 
     }
     // Shared libraries named lib<name>.so, found beside executables (CXX-003).
     run.push_back(text("-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON"));
+    if (ctx.target_os == "macos") run.push_back(arg().text("-DCMAKE_USER_MAKE_RULES_OVERRIDE=").placeholder("tmp").text(std::string("/") + PlatformFile).v);
     for (const auto& o : getList(f, "options")) run.push_back(text("-D" + o.Plain()));
     return run;
+}
+
+std::vector<std::pair<std::string, std::vector<Value>>> PlatformFiles(const Context& ctx) {
+    if (ctx.target_os != "macos") return {};
+    return {{PlatformFile, {Value::String("set(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG \"-Wl,-rpath,\")")}}};
 }
 
 std::variant<std::vector<std::string>, std::string> InstallOutputs(const FieldValues& f, const Context& ctx) {
@@ -216,6 +222,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     c.files = PkgConfigFiles(getList(f, "pkgconfig_path"));
     // Its pkg-config modules, which name its libraries (CMAKE-001).
     for (auto& lf : LibrariesFiles(f, {}, /*paths=*/false)) c.files.push_back(std::move(lf));
+    for (auto& pf : PlatformFiles(ctx)) c.files.push_back(std::move(pf));
     auto cmake = [] { return arg().placeholder("host.cmake").v; };
     auto text = [](std::string s) { return Value::String(std::move(s)); };
     auto step = [&](const std::string& name, std::size_t before) { c.steps.emplace_back(name, c.run.size() - before); };
