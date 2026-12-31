@@ -106,11 +106,13 @@ protected:
         return printed;
     }
     static std::string job(const std::string& output) { return "unittests@linux-amd64-gcc job " + output; }
-    // The job's line, from its state to its end; "" if it has none.
+    // The job's line, from its state to its end; "" if it has none. Not that of
+    // its staging, "succeeded stage <job> (2.4 s)", which a slow one has too.
     std::string line(const std::string& output) {
         const std::string text = shown();
         const std::string name = " " + job(output) + " (";
         std::size_t at = text.find(name);
+        while (at != std::string::npos && text.substr(0, at).ends_with(" stage")) at = text.find(name, at + 1);
         if (at == std::string::npos) return "";
         std::size_t start = text.rfind('\n', at);
         start = start == std::string::npos ? 0 : start + 1;
