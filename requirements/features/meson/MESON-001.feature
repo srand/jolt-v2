@@ -156,3 +156,11 @@ Feature: Build and install a Meson project with rule.meson and use it from C/C++
     When the user runs "jolt build glib@linux-amd64-gcc"
     Then the meson job waits for the autotools artifact of "ffi"
     And dependency('libffi') finds it with the cflags and libs of the staged install of "ffi"
+
+  @MESON-001-S22
+  Scenario: A project links a shared library that needs another package's
+    Given the tasks "low" and "mid" build shared libraries with rule.cmake, and libmid.so needs liblow.so
+    And the files that "mid" installs for find_package and pkg-config don't name low
+    And the task "app" builds a project with rule.meson that finds mid with dependency() and links it, and requires "mid"
+    When the user runs "jolt build app"
+    Then the build succeeds

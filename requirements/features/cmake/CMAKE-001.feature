@@ -269,3 +269,11 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     When the user runs "jolt build --audit zlib@macos-arm64-gcc" for a task that uses rule.cmake
     Then the cmake job fails
     And the error names the path "/usr/bin/uuidgen" and the access "execute"
+
+  @CMAKE-001-S35
+  Scenario: A project links a shared library that needs another package's
+    Given the tasks "low" and "mid" build shared libraries with rule.cmake, and libmid.so needs liblow.so
+    And the files that "mid" installs for find_package and pkg-config don't name low
+    And the task "app" builds a project with rule.cmake that finds mid with find_package and links it, and requires "mid"
+    When the user runs "jolt build app"
+    Then the build succeeds
