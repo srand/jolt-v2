@@ -514,6 +514,48 @@ TEST_F(MesonNativeTest, MESON002_S13_AJobThatReadsAThinArchiveReadsItsMembers) {
     EXPECT_NE(readFile(out("foo/meson/install/bin/app")), before);
 }
 
+// The packages low and mid, where mid needs low and the C library's libm.
+namespace {
+
+void writeLowAndMid(const std::string& ws, bool shared) {
+    const std::string s = shared ? "true" : "false";
+    for (std::string name : {"low", "mid"}) {
+        const std::string dir = "third_party/" + name;
+        const std::string requires_ = name == "mid" ? "  requires     = [low]\n" : "";
+        WriteFile(Join(ws, dir + "/jolt.build"), "task " + name + " {\n  use rule.cmake\n" + requires_ + "  cmake.srcdir = \"src\"\n  cmake.shared = " + s +
+                                             "\n  cmake.libs   = [\"" + name + "\"]\n}\n");
+        const std::string find = name == "mid" ? "find_package(low REQUIRED)\n" : "", link = name == "mid" ? "target_link_libraries(mid PRIVATE low::low m)\n" : "";
+        const std::string libs = name == "mid" && !shared ? "-lmid -lm\\nRequires: low" : "-l" + name;
+        WriteFile(Join(ws, dir + "/src/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\nproject(" + name + " C)\n" + find + "add_library(" + name + " " + name + ".c)\n" +
+                                                     "target_include_directories(" + name + " PUBLIC $<INSTALL_INTERFACE:include>)\n" + link +
+                                                     "install(TARGETS " + name + " EXPORT " + name + "Targets)\ninstall(FILES " + name + ".h DESTINATION include)\n" +
+                                                     "install(EXPORT " + name + "Targets NAMESPACE " + name + ":: FILE " + name + "Config.cmake DESTINATION lib/cmake/" + name + ")\n" +
+                                                     "file(WRITE ${CMAKE_BINARY_DIR}/" + name + ".pc \"prefix=${CMAKE_INSTALL_PREFIX}\\nName: " + name +
+                                                     "\\nDescription: x\\nVersion: 1\\nLibs: -L\\${prefix}/lib " + libs + "\\nCflags: -I\\${prefix}/include\\n\")\n" +
+                                                     "install(FILES ${CMAKE_BINARY_DIR}/" + name + ".pc DESTINATION lib/pkgconfig)\n");
+        WriteFile(Join(ws, dir + "/src/" + name + ".h"), "double " + name + "(double x);\n");
+    }
+    WriteFile(Join(ws, "third_party/low/src/low.c"), "#include \"low.h\"\ndouble low(double x) { return x + 1; }\n");
+    WriteFile(Join(ws, "third_party/mid/src/mid.c"), "#include \"mid.h\"\n#include <low.h>\n#include <math.h>\ndouble mid(double x) { return low(floor(x)); }\n");
+}
+
+const char* midApp = "#include <mid.h>\nint main(int argc, char** argv) { (void)argv; return mid(argc + 0.5) != 2; }\n";
+
+}  // namespace
+
+// The C library's libm, which Meson names by its path for the -lm of a
+// pkg-config file, is the toolchain's (MESON-002 rule 7).
+TEST_F(MesonNativeTest, MESON002_AnEdgeThatNamesTheCLibrarysLibmByItsPath) {
+    if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
+    writeLowAndMid(ws, false);
+    write("app/src/meson.build", "project('app', 'c')\nexecutable('app', 'main.c', dependencies : dependency('mid', static : true), install : true)\n");
+    write("app/src/main.c", midApp);
+    write("app/jolt.build", "task app {\n  use rule.meson {\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n  requires = [mid]\n}\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(jolt::ident::Output({out("app/meson/install/bin/app")}));
+}
+
 // ---- srcdir from a job of the same task (MESON-001 rule 21, DSL-008): one
 // task downloads pix's sources with rule.http.get and builds them with
 // rule.meson.

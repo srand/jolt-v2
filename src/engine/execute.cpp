@@ -2944,6 +2944,21 @@ std::optional<std::string> stagedWhere(const RunRequest& req, const dsl::Value& 
 
 }  // namespace
 
+void Executor::allowToolchain(const Toolchain& t, cmake::ninja::ImportOptions& o) {
+    // A Nix toolchain's store paths; or the runtime files it links with, and
+    // the compiler's own library directories, but not the system's, whose
+    // other files a job doesn't read (SANDBOX-001 rule 3).
+    if (t.nix) {
+        o.allowed_dirs.insert(o.allowed_dirs.end(), t.nix->store_paths.begin(), t.nix->store_paths.end());
+        return;
+    }
+    o.allowed.insert(o.allowed.end(), t.spec.runtime_files.begin(), t.spec.runtime_files.end());
+    for (const auto& d : t.spec.library_dirs) {
+        const std::string real = filepath::IsAbs(d) ? canonical(d) : std::string();
+        if (!real.empty() && !systemLibraryDir(real)) o.allowed_dirs.push_back(real);
+    }
+}
+
 RunResult Executor::runImport(const RunRequest& req) {
     namespace native = cmake::native;
     RunResult res;
@@ -3088,6 +3103,14 @@ RunResult Executor::runImport(const RunRequest& req) {
         if (auto* e = std::get_if<std::string>(&tc)) return attempt.Failed(*e);
         for (const auto& d : std::get<Toolchain>(tc).spec.library_dirs) o.allowed_dirs.push_back(filepath::Clean(filepath::FromOS(d)).str());
         o.allowed = {systemProgramAt("/bin/sh"), slash(native::Seen(slash(JobDir, "launch")), "cmd.exe"), pc, pc + ".exe"};
+    }
+    // Elsewhere the toolchain's files that a job reads, which Meson names by
+    // their paths too, as the C library's libm for the -lm of a pkg-config
+    // file (CMAKE-002 rule 7, MESON-002 rule 7).
+    if (!windows) {
+        auto tc = toolchain(*req.config, req.own_toolchain);
+        if (auto* e = std::get_if<std::string>(&tc)) return attempt.Failed(*e);
+        allowToolchain(std::get<Toolchain>(tc), o);
     }
     o.dependencies = depRoots;
     o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
@@ -3264,6 +3287,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     for (const auto& hp : hostPaths) o.programs.push_back(hp);
     o.allowed = {"/bin/sh"};
     o.allowed_dirs = t.bin_dirs;
+    allowToolchain(t, o);
     // A /word that names no file or directory here is an option on a
     // deps = msvc edge and on Windows (rule 6).
     o.windows = windows;

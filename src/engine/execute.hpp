@@ -1328,6 +1328,9 @@ private:
     // of the workspace, of another job's output or of a dependency's
     // artifact.
     RunResult runNinjaImport(const RunRequest& req, const std::string& root);
+    // Lets the edges of a graph name the toolchain's files that a job reads
+    // (CMAKE-002 rule 7, MESON-002 rule 7, NINJA-001 rule 6).
+    static void allowToolchain(const Toolchain& t, cmake::ninja::ImportOptions& o);
     // A googletest.report job, which merges the reports of a program's
     // googletest.suite jobs without a command (CXX-008).
     RunResult runReport(const RunRequest& req);
