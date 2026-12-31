@@ -114,11 +114,18 @@ TEST_F(MachOTest, SANDBOX001_AFileThatIsntMachOLoadsNothing) {
 }
 
 #if defined(__APPLE__)
-TEST(MachO, SANDBOX001_ThisProgramsLibrariesAreListed) {
-    // The test program links Homebrew's OpenSSL.
-    bool ssl = false;
-    for (const auto& lib : jolt::ident::SharedLibraries(jolt::testing::HelperProgram())) ssl = ssl || lib.find("libssl") != std::string::npos;
+TEST(MachO, SANDBOX001_AnInstalledProgramsLibrariesAreListed) {
+    // Homebrew's openssl loads its libssl and libcrypto; this program links
+    // both statically (docs/macos-port.md, "Releases").
+    const std::string program = "/opt/homebrew/opt/openssl@3/bin/openssl";
+    if (!jolt::testing::Exists(program)) GTEST_SKIP() << "no Homebrew openssl@3";
+    bool ssl = false, crypto = false;
+    for (const auto& lib : jolt::ident::SharedLibraries(program)) {
+        ssl = ssl || lib.find("libssl") != std::string::npos;
+        crypto = crypto || lib.find("libcrypto") != std::string::npos;
+    }
     EXPECT_TRUE(ssl);
+    EXPECT_TRUE(crypto);
 }
 #endif
 
