@@ -1,0 +1,50 @@
+{
+  "id": "DSL-046",
+  "title": "Define a host program by its absolute path, such as /bin/sh, so that programs that a job starts find it there",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors can write a rule of their own for a project whose build starts /bin/sh by that path, as make, Perl and C's system() do, without waiting for a builtin rule. OpenSSL, whose makefile runs Perl and the compiler, and projects with a plain makefile are such projects.",
+  "preconditions": [
+    "The machine that runs the job has the program at that path."
+  ],
+  "rules": [
+    "A host program's definition (DSL-015) may set path, a string with an absolute path: host sh { path = \"/bin/sh\" }. The program is then the file at that path on the machine that runs the job, and isn't looked up on PATH, neither on the client's or worker's nor on that of the build's Nix environment (DIST-005). The name of the program and the last part of path may differ.",
+    "A job that uses such a host program can read and run the file at path itself, by that path, also where path or a directory above it is a symbolic link, as /bin is to usr/bin. It can read the file that path leads to, and the dynamic loader and shared libraries that file needs, as for any host program (SANDBOX-001 rule 2). It sees nothing else of the directories above path: no other program of /bin.",
+    "${host.<name>} is path, and the directory of path is on the job's PATH like any host program's (SANDBOX-001 rule 9).",
+    "The fingerprint of a job that uses it covers the program's name, path and the hash of the file that path leads to, or, where that file lies in a store path of the closure of the build's Nix environment, that store path's name and the file's path within it (DSL-015 rule 8).",
+    "If the machine has no file at path, the job fails with an error naming the program, path and the machine, as for a program that isn't on PATH (DSL-015 rule 5).",
+    "dirs may be set beside path; a relative entry is relative to the directory of the file that path leads to (DSL-015 rule 6). path may be chosen with switch on configuration attributes, as dirs may (DSL-015 rule 7).",
+    "A path that isn't absolute, that is empty, or that holds a . or .. part is an evaluation error naming the program, the value and its location.",
+    "In a configuration with an image root (SANDBOX-008) the program is the file at path in the image, identified as the image's programs are."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001"
+  ],
+  "scenarios": [
+    "DSL-046-S01",
+    "DSL-046-S02",
+    "DSL-046-S03",
+    "DSL-046-S04",
+    "DSL-046-S05",
+    "DSL-046-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "security"
+    ],
+    "notes": "Drafted 2026-12-31 from joltpkgs: a rule of its own that builds OpenSSL has the configuration's compiler on its jobs' PATH and Perl as ${toolchain.perl}, but Perl can't start the shell for its pipes. The builtin rules for CMake, Meson and autotools projects already give their jobs /bin/sh by its path (AUTOTOOLS-001 rule 14)."
+  },
+  "open_questions": [
+    "Is the setting named path, in the host block, or should Jolt ship a builtin host program for /bin/sh instead, such as host.system_sh, and offer no other fixed paths? The draft has path, which also covers /usr/bin/env and /usr/bin/file.",
+    "On Windows the builtin rules use cmd.exe where a job would use /bin/sh. The draft gives path = \"/bin/sh\" no special meaning there: a definition chooses with switch on config.os. Is that right?"
+  ]
+}
