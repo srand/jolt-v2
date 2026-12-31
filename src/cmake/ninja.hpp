@@ -121,6 +121,13 @@ struct ImportOptions {
     // paths that are the same on every machine: a path below one is a file
     // of that artifact (CMAKE-002, MESON-002).
     std::vector<std::string> dependencies;
+    // The other files of the dependencies' artifacts, as an index of
+    // dependencies and a path in it, that a file of one needs when a command
+    // runs it: the shared libraries that a program loads (CMAKE-002 rule 6),
+    // or, for a shared library, those that it needs. Set, an edge that reads
+    // a program of another edge also reads the dependencies' shared libraries
+    // that the program and the project's libraries in it are linked with.
+    std::function<std::vector<std::pair<std::size_t, std::string>>(std::size_t dependency, const std::string& path)> loads;
     // The targets built if targets is empty: CMake's all.
     std::vector<std::string> default_targets = {"all"};
     // Whether an edge also reads the outputs of the edges before it that its

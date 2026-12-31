@@ -95,6 +95,11 @@ struct CreatedJob {
     std::vector<std::pair<std::size_t, std::string>> files;
 };
 
+// The dependencies' install trees that an import job reads, if one of them is
+// shared (the field shared_deps): it finds the shared libraries that their
+// programs load (CMAKE-002 rule 6, MESON-002 rule 6).
+std::vector<dsl::Value> SharedDependencies(const cxx::FieldValues& fields);
+
 // The cmake.edge or meson.edge jobs of an import job, from its encoded
 // result: their files are srcdir's, outputs of the configure job or of each
 // other, or files of the dependencies' artifacts in its prefix_path, and

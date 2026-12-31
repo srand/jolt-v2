@@ -487,6 +487,21 @@ std::vector<std::string> ImportedDlls(const std::string& file) {
     return out;
 }
 
+std::vector<std::string> RunPath(const std::string& file) {
+    ElfReader elf(file);
+    auto paths = elf.Strings(29);                // DT_RUNPATH
+    if (paths.empty()) paths = elf.Strings(15);  // DT_RPATH
+    std::vector<std::string> out;
+    for (const auto& p : paths) {
+        for (std::size_t k = 0; k <= p.size();) {
+            std::size_t end = std::min(p.find(':', k), p.size());
+            if (end > k) out.push_back(p.substr(k, end - k));
+            k = end + 1;
+        }
+    }
+    return out;
+}
+
 std::optional<std::string> Soname(const std::string& file) { return ElfReader(file).Soname(); }
 
 }  // namespace jolt::ident

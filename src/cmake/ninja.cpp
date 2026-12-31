@@ -488,6 +488,13 @@ std::string schemeBefore(const std::string& t, std::size_t i) {
     return t.substr(s, i - 1 - s);
 }
 
+// Whether a file is a shared library by its name: libz.so or libz.so.1.3.
+bool isSharedLibrary(const std::string& p) {
+    const std::string name = p.substr(p.rfind('/') + 1);
+    const auto at = name.find(".so");
+    return at != std::string::npos && (at + 3 == name.size() || name[at + 3] == '.');
+}
+
 bool below(const std::string& p, const std::string& dir) { return p == dir || (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/'); }
 
 // A relative path of an edge, cleaned, with the ../ parts that leave the
@@ -808,8 +815,14 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
         auto fromDependency = [&](const std::string& abs) {
             auto d = dependency(abs);
             if (!d) return false;
-            FileRef ref{FileRef::Kind::dependency, d->second, d->first};
-            if (std::find(im.inputs.begin(), im.inputs.end(), ref) == im.inputs.end()) im.inputs.push_back(ref);
+            auto add = [&](FileRef ref) {
+                if (std::find(im.inputs.begin(), im.inputs.end(), ref) != im.inputs.end()) return false;
+                im.inputs.push_back(std::move(ref));
+                return true;
+            };
+            if (add(FileRef{FileRef::Kind::dependency, d->second, d->first}) && o.loads) {
+                for (const auto& [of, path] : o.loads(d->first, d->second)) add(FileRef{FileRef::Kind::dependency, path, of});
+            }
             return true;
         };
         std::function<std::optional<std::string>(const std::string&)> input = [&](const std::string& p) -> std::optional<std::string> {
@@ -826,6 +839,21 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     if (!x.inputs.empty() || !o.configured || !o.configured(inBuild(abs))) return std::nullopt;
                 } else if (!x.generator) {
                     im.inputs.push_back(FileRef{FileRef::Kind::edge, inBuild(abs), position.at(it->second)});
+                    // A program that the project builds is run with the
+                    // dependencies' shared libraries it is linked with, by
+                    // itself or through the project's own (CMAKE-002 rule 6).
+                    if (o.loads && !isSharedLibrary(abs)) {
+                        std::set<std::size_t> linked;
+                        std::function<void(const Edge&)> libraries = [&](const Edge& by) {
+                            for (const auto& in : by.inputs) {
+                                const std::string lib = absolute(in);
+                                if (!isSharedLibrary(lib)) continue;
+                                if (auto p = producer.find(lib); p == producer.end()) fromDependency(lib);
+                                else if (linked.insert(p->second).second) libraries(g.edges[p->second]);
+                            }
+                        };
+                        libraries(x);
+                    }
                     // What reads a thin archive reads its members, whose
                     // content the archive's doesn't tell.
                     if (thin.contains(it->second)) {

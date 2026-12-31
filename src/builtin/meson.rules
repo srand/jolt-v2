@@ -49,6 +49,8 @@ rule meson {
         srcdir      = srcdir
         targets     = targets
         prefix_path = deps.cmake.prefix + deps.meson.prefix
+        # Its edges may run a dependency's program, which loads these.
+        shared_deps = deps.shared.files == [] ? false : true
       }
       job meson.install {
         configured = outputs("build/")

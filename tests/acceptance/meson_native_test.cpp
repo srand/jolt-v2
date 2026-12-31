@@ -584,6 +584,84 @@ TEST_F(MesonNativeTest, MESON002_AnEdgeThatNamesTheCLibrarysLibmByItsPath) {
     EXPECT_TRUE(jolt::ident::Output({out("app/meson/install/bin/app")}));
 }
 
+// A dependency's program that an edge runs, whose shared libraries are in its
+// own install tree and in another dependency's (CMAKE-002 rule 6).
+namespace {
+
+void writeGenerator(const std::string& ws, const std::string& more) {
+    WriteFile(Join(ws, "third_party/words/jolt.build"), "task words {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.shared = true\n  cmake.libs   = [\"words\"]\n}\n");
+    WriteFile(Join(ws, "third_party/words/src/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\nproject(words C)\nadd_library(words words.c)\n"
+                                                                "install(TARGETS words EXPORT wordsTargets)\n"
+                                                                "install(EXPORT wordsTargets NAMESPACE words:: FILE wordsConfig.cmake DESTINATION lib/cmake/words)\n");
+    WriteFile(Join(ws, "third_party/words/src/words.c"), "const char* words(void) { return \"int answer(void) { return 42; }\\n\"; }\n");
+    WriteFile(Join(ws, "third_party/gen/jolt.build"),
+              "task gen {\n  use rule.cmake\n  requires       = [words]\n  cmake.srcdir   = \"src\"\n  cmake.shared   = true\n  cmake.libs     = [\"text\"]\n"
+              "  cmake.programs = [\"gen\"]\n  cmake.options  = [\"CMAKE_INSTALL_RPATH=$ORIGIN/../lib" + more + "\"]\n}\n");
+    WriteFile(Join(ws, "third_party/gen/src/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.20)\nproject(gen C)\nfind_package(words REQUIRED)\nadd_library(text text.c)\n"
+                                                              "target_link_libraries(text PRIVATE words::words)\nadd_executable(gen gen.c)\ntarget_link_libraries(gen PRIVATE text)\n"
+                                                              "install(TARGETS text gen EXPORT genTargets)\n"
+                                                              "install(EXPORT genTargets NAMESPACE gen:: FILE genConfig.cmake DESTINATION lib/cmake/gen)\n");
+    WriteFile(Join(ws, "third_party/gen/src/text.c"), "const char* words(void);\nconst char* text(void) { return words(); }\n");
+    WriteFile(Join(ws, "third_party/gen/src/gen.c"), "#include <stdio.h>\nconst char* text(void);\nint main(int argc, char** argv) {\n  FILE* f = argc > 1 ? fopen(argv[1], \"w\") : 0;\n"
+                                                     "  if (!f) return 1;\n  fputs(text(), f);\n  return fclose(f);\n}\n");
+}
+
+}  // namespace
+
+TEST_F(MesonNativeTest, CMAKE002_S18_AnEdgeRunsADependencysProgramWithItsSharedLibraries) {
+    if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
+    writeGenerator(ws, ":$ORIGIN/../../../../words/cmake/install/lib");
+    write("app/jolt.build", "task app {\n  requires = [gen]\n  use rule.cmake {\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n}\n");
+    write("app/src/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(app C)\nfind_package(gen REQUIRED)\n"
+                                    "add_custom_command(OUTPUT a.c COMMAND gen::gen a.c DEPENDS gen::gen)\nadd_executable(app main.c a.c)\ninstall(TARGETS app)\n");
+    write("app/src/main.c", "int answer(void);\nint main(void) { return answer() - 42; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The edge reads the libraries, so that it runs again when one changes;
+    // the others don't.
+    auto reads = [&](const jolt::dsl::DeclaredJob& j, const std::string& lib) {
+        return std::any_of(j.inputs.begin(), j.inputs.end(), [&](const auto& in) { return in.text.ends_with("/" + lib); });
+    };
+    const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    bool found = false;
+    for (const auto& j : i->jobs) {
+        if (j.kind != "cmake.edge") continue;
+        const bool runs = j.outputs.front() == "build/a.c";
+        found |= runs;
+        EXPECT_EQ(reads(j, "libtext.so"), runs) << j.id;
+        EXPECT_EQ(reads(j, "libwords.so"), runs) << j.id;
+    }
+    EXPECT_TRUE(found) << printed;
+}
+
+TEST_F(MesonNativeTest, CMAKE002_AnEdgeRunsAProgramOfTheProjectWithADependencysSharedLibraries) {
+    if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
+    writeGenerator(ws, "");
+    // own is linked with a library of the project, which words is in.
+    write("app/jolt.build", "task app {\n  requires = [words]\n  use rule.cmake {\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n}\n");
+    write("app/src/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(app C)\nfind_package(words REQUIRED)\nadd_library(text SHARED text.c)\n"
+                                    "target_link_libraries(text PRIVATE words::words)\nadd_executable(own gen.c)\ntarget_link_libraries(own PRIVATE text)\n"
+                                    "add_custom_command(OUTPUT a.c COMMAND own a.c DEPENDS own)\nadd_executable(app main.c a.c)\ninstall(TARGETS app)\n");
+    for (const char* f : {"text.c", "gen.c"}) write(std::string("app/src/") + f, ReadFile(Join(ws, std::string("third_party/gen/src/") + f)));
+    write("app/src/main.c", "int answer(void);\nint main(void) { return answer() - 42; }\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+}
+
+TEST_F(MesonNativeTest, MESON002_AnEdgeRunsADependencysProgramWithItsSharedLibraries) {
+    if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
+    writeGenerator(ws, ":$ORIGIN/../../../../words/cmake/install/lib");
+    write("app/jolt.build", "task app {\n  requires = [gen]\n  use rule.meson {\n    use host.cmake\n    srcdir   = \"src\"\n    programs = [\"app\"]\n"
+                            "    options  = [\"gen=/jolt/deps/linux-amd64-gcc/gen/cmake/install/bin/gen\"]\n  }\n}\n");
+    write("app/src/meson_options.txt", "option('gen', type : 'string')\n");
+    write("app/src/meson.build", "project('app', 'c')\na = custom_target('a', output : 'a.c', command : [get_option('gen'), '@OUTPUT@'])\n"
+                                 "executable('app', 'main.c', a, install : true)\n");
+    write("app/src/main.c", "int answer(void);\nint main(void) { return answer() - 42; }\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+}
+
 // ---- srcdir from a job of the same task (MESON-001 rule 21, DSL-008): one
 // task downloads pix's sources with rule.http.get and builds them with
 // rule.meson.

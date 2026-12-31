@@ -103,6 +103,11 @@ std::vector<std::string> NeededLibraries(const std::string& file);
 // (libwinpthread-1.dll, KERNEL32.dll); nothing for a file that isn't PE.
 std::vector<std::string> ImportedDlls(const std::string& file);
 
+// The directories in which an ELF executable or library has the loader look
+// for the libraries it needs, as written ($ORIGIN/../lib): its DT_RUNPATH, or
+// without one its DT_RPATH; nothing for a file that isn't ELF.
+std::vector<std::string> RunPath(const std::string& file);
+
 // The DT_SONAME of an ELF shared library, if it has one (AUTOTOOLS-001
 // rule 9); nothing for a file that isn't ELF.
 std::optional<std::string> Soname(const std::string& file);

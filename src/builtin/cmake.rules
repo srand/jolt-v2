@@ -61,6 +61,8 @@ rule cmake {
         # Paths below these in the graph, as find_package and pkg-config
         # gave them, are files of the dependencies' artifacts.
         prefix_path = deps.cmake.prefix + deps.meson.prefix
+        # Its edges may run a dependency's program, which loads these.
+        shared_deps = deps.shared.files == [] ? false : true
       }
       job cmake.install {
         configured = outputs("build/")

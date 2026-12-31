@@ -46,6 +46,7 @@ const std::vector<FieldDecl> importFields = {
     // The dependencies' install trees that configure saw: paths below them
     // in the graph are files of their artifacts.
     field("prefix_path", ValueType::ListOf(path())),
+    field("shared_deps", ValueType::Of(ValueType::Kind::boolean)),
 };
 
 const std::vector<FieldDecl> installFields = {
@@ -145,6 +146,11 @@ std::optional<FieldError> Check(const std::string& kind, const FieldValues& f, c
                                                task, names ? names("generator") : std::string("generator"), it->second.String())};
 }
 
+std::vector<Value> SharedDependencies(const FieldValues& f) {
+    if (!f.contains("shared_deps") || !f.at("shared_deps").b) return {};
+    return getList(f, "prefix_path");
+}
+
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& f, const Context& ctx) {
     Command c;
     if (kind == "cmake.configure") {
@@ -173,6 +179,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // Runs no command: Jolt reads the graph and creates its jobs.
         c.inputs = getList(f, "configured");
         if (c.inputs.empty()) return std::string("cmake.import needs the configure job's build directory in configured");
+        for (auto& v : SharedDependencies(f)) c.inputs.push_back(std::move(v));
         c.outputs = {EdgesFile};
         // The programs the imported jobs run (DSL-015).
         c.hosts = {"cmake", "ninja"};

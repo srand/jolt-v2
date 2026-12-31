@@ -57,6 +57,7 @@ const std::vector<FieldDecl> importFields = {
     srcdirField(),
     field("targets", ValueType::ListOf(str())),
     field("prefix_path", ValueType::ListOf(path())),
+    field("shared_deps", boolean()),
 };
 
 const std::vector<FieldDecl> installFields = {
@@ -304,6 +305,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // Runs no command: Jolt reads the graph and creates its jobs.
         c.inputs = getList(f, "configured");
         if (c.inputs.empty()) return std::string("meson.import needs the configure job's build directory in configured");
+        for (auto& v : native::SharedDependencies(f)) c.inputs.push_back(std::move(v));
         c.outputs = {native::EdgesFileOf(kind)};
         // The programs the imported jobs run (DSL-015).
         c.hosts = {"meson", "ninja"};

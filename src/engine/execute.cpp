@@ -2959,6 +2959,73 @@ void Executor::allowToolchain(const Toolchain& t, cmake::ninja::ImportOptions& o
     }
 }
 
+namespace {
+
+// The shared libraries, among the files of the dependencies' install trees,
+// that the program or shared library at path of tree of loads, directly or
+// through others, with the file that path links to if it is a library
+// (CMAKE-002 rule 6), as an index of a tree and a path in it: each where the
+// search path of what needs it leads, with the file it links to. roots are
+// where jobs see the trees, which $ORIGIN is below, and files where they are.
+// Nothing for a file that is neither a shared library nor a dynamically linked
+// program.
+std::vector<std::pair<std::size_t, std::string>> librariesLoaded(const std::vector<std::string>& roots, const std::vector<std::string>& files,
+                                                                 std::size_t of, const std::string& path) {
+    std::vector<std::pair<std::size_t, std::string>> out;
+    // The tree that holds a path as jobs see it, and the path in it.
+    auto locate = [&](const std::string& p) -> std::optional<std::pair<std::size_t, std::string>> {
+        for (std::size_t k = 0; k < roots.size(); ++k) {
+            if (p.starts_with(roots[k] + "/")) return std::pair{k, p.substr(roots[k].size() + 1)};
+        }
+        return std::nullopt;
+    };
+    // The file that a link leads to in its tree; the path itself if it is none.
+    auto resolved = [&](std::pair<std::size_t, std::string> at) {
+        for (int depth = 0; depth < 40; ++depth) {
+            auto [target, err] = os::Readlink(slash(files[at.first], at.second));
+            if (err) break;
+            auto next = filepath::IsAbs(target) ? std::nullopt : locate(normal(slash(parentPath(slash(roots[at.first], at.second)), target.str())));
+            if (!next) break;
+            at = *next;
+        }
+        return at;
+    };
+    const auto program = resolved({of, path});
+    const std::string itself = slash(files[program.first], program.second);
+    const bool library = !ident::Interpreter(itself);
+    if (library && !ident::Soname(itself)) return out;
+    std::set<std::pair<std::size_t, std::string>> seen = {{of, path}};
+    if (library && seen.insert(program).second) out.push_back(program);
+    // What is still to be read: a file, and the directory that is its $ORIGIN.
+    std::vector<std::pair<std::string, std::string>> todo = {{slash(files[program.first], program.second), parentPath(slash(roots[program.first], program.second))}};
+    while (!todo.empty()) {
+        const auto [file, origin] = todo.back();
+        todo.pop_back();
+        std::vector<std::string> dirs = ident::RunPath(file);
+        for (auto& d : dirs) {
+            for (const std::string name : {"${ORIGIN}", "$ORIGIN"}) {
+                for (std::size_t at = d.find(name); at != std::string::npos; at = d.find(name, at + origin.size())) d.replace(at, name.size(), origin);
+            }
+        }
+        for (const auto& lib : ident::NeededLibraries(file)) {
+            for (const auto& d : dirs) {
+                auto at = locate(normal(slash(d, lib)));
+                if (!at || !util::IsRegularFile(slash(files[at->first], at->second))) continue;
+                if (seen.insert(*at).second) {
+                    out.push_back(*at);
+                    const auto target = resolved(*at);
+                    if (target != *at && seen.insert(target).second) out.push_back(target);
+                    todo.emplace_back(slash(files[at->first], at->second), parentPath(slash(roots[at->first], at->second)));
+                }
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
 RunResult Executor::runImport(const RunRequest& req) {
     namespace native = cmake::native;
     RunResult res;
@@ -2989,6 +3056,10 @@ RunResult Executor::runImport(const RunRequest& req) {
     // fixed paths: paths below them are files of their artifacts
     // (CMAKE-002, MESON-002).
     std::vector<std::string> depRoots;
+    // Their files in the local cache, which the job reads if one is shared.
+    std::vector<std::string> depFiles;
+    const auto sd = job.fields.find("shared_deps");
+    const bool sharedDeps = sd != job.fields.end() && sd->second.b;
     if (auto pp = job.fields.find("prefix_path"); pp != job.fields.end()) {
         for (const auto& v : pp->second.items) {
             const std::string* st = req.staged.Find(StagedKey(v.producer, v.text));
@@ -2996,6 +3067,7 @@ RunResult Executor::runImport(const RunRequest& req) {
             std::string root = normal(slash(native::Seen(native::DepsDir), *st));
             while (root.size() > 1 && root.ends_with("/")) root.pop_back();
             depRoots.push_back(root);
+            if (sharedDeps) depFiles.push_back(normal(slash(cache_.FilesDir(ident::Hex(req.producers.at(v.producer))), v.text)));
         }
     }
 
@@ -3010,8 +3082,9 @@ RunResult Executor::runImport(const RunRequest& req) {
     }
     inf.run.push_back(std::move(targets));
     // What its result holds: since 3, an edge that reads a thin archive
-    // reads the archive's members.
-    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, "3", {}}});
+    // reads the archive's members; 5 with a shared dependency, an edge that
+    // runs a program reads the dependencies' shared libraries it loads.
+    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, sharedDeps ? "5" : "3", {}}});
     for (const auto& name : job.hosts) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "host", {}}, {ident::ArgPart::Kind::text, name, {}}});
     for (const auto& [path, placeholder] : hostPaths) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});
@@ -3111,6 +3184,9 @@ RunResult Executor::runImport(const RunRequest& req) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) return attempt.Failed(*e);
         allowToolchain(std::get<Toolchain>(tc), o);
+    }
+    if (sharedDeps) {
+        o.loads = [&](std::size_t of, const std::string& path) { return librariesLoaded(depRoots, depFiles, of, path); };
     }
     o.dependencies = depRoots;
     o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
