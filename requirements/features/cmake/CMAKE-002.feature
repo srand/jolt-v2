@@ -149,3 +149,12 @@ Feature: Build a CMake project as one job per edge of its Ninja graph, rule.cmak
     Then both builds succeed
     And the jobs have the same fingerprints in both workspaces, and their artifacts are byte-identical
     And the installed "app" runs, and prints "/private/tmp/jolt-job-000000000000/src/data"
+
+  @CMAKE-002-S18
+  Scenario: An edge runs a dependency's program that needs shared libraries
+    Given the task "gen" installs the program "gen", which loads libtext.so of its own install tree, which loads libwords.so of the task "words"
+    And the search paths written in them lead to both libraries
+    And the project of "app", which requires "gen", generates a source file with "gen"
+    When the user runs "jolt build app"
+    Then the edge that runs "gen" succeeds
+    And it reads both libraries, and the other edges read neither
