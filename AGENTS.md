@@ -309,6 +309,7 @@ runner downloads from Microsoft itself, as building the shell does.
 scripts/ci-shell.sh                              # export the shell, upload it, name it in ci/shell (needs gh, zstd, 3 GB under build/)
 gh workflow run release.yml                      # release <year>.<month>.<patch>, the month's next patch
 gh workflow run release.yml -f version=2026.12.3 # release that version
+gh workflow run release.yml -f publish=false     # a rehearsal: build, check and package, publish nothing
 ```
 
 `build.yml` bootstraps a client with CMake, builds `jolt.cli`, `jolt.check`,

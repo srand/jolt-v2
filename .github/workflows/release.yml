@@ -16,6 +16,10 @@
 # zero, so that a version is also a semantic version, as the image's and
 # the chart's must be (DIST-009, DIST-010).
 #
+# With publish off it is a rehearsal: everything is built, checked and
+# packaged, and the files are kept as the run's artifact release-rehearsal.
+# Nothing is published, tagged or pushed.
+#
 # Once the release is published, the workflow Image pushes its container
 # image, ghcr.io/srand/jolt:<version> (DIST-009).
 #
@@ -30,6 +34,10 @@ on:
       version:
         description: "Version (default: <year>.<month>.<patch>, the month's next patch)"
         required: false
+      publish:
+        description: "Publish the release (without: a rehearsal, whose files are the run's artifact)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -175,6 +183,7 @@ jobs:
       # GitHub's choice when the newest release is one of a Nix shell
       # (scripts/ci-shell.sh).
       - name: Publish the release
+        if: ${{ inputs.publish }}
         working-directory: build/release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -186,9 +195,20 @@ jobs:
             "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" \
             "jolt-$VERSION-macos-arm64.tar.gz" SHA256SUMS
 
+      - name: Keep the files of a rehearsal
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-rehearsal
+          path: |
+            build/release/jolt-*
+            build/release/SHA256SUMS
+          if-no-files-found: error
+
   image:
     name: Image
     needs: release
+    if: ${{ inputs.publish }}
     permissions:
       contents: read
       packages: write
