@@ -135,6 +135,31 @@ TEST_F(PcFileTest, PKGCONFIG001_S01_ThePrefixIsTheStagedInstallDirectory) {
     EXPECT_EQ(run({"--cflags", "zlib"}, {"zlib/install/lib/pkgconfig"}, false).out, "-I/install/include\n");
 }
 
+TEST_F(PcFileTest, PKGCONFIG001_S09_PathsThatAFileWritesOutAreInTheStagedInstallDirectory) {
+    // exec_prefix is the prefix itself; the flags name directories too.
+    write("a/install/lib/pkgconfig/a.pc", "prefix=/install\nexec_prefix=/install\nlibdir=${exec_prefix}/lib\nVersion: 1\nCflags: -I/install/include/a -DDIR=/install/x\n"
+                                          "Libs: -L${libdir} -L/installed -la\n");
+    EXPECT_EQ(run({"--cflags", "--libs", "a"}, {"a/install/lib/pkgconfig"}).out,
+              "-I" + inc("a") + "/include/a -DDIR=/install/x -L" + inc("a") + "/lib -L/installed -la\n");
+    // A file that defines no prefix.
+    write("b/install/lib/pkgconfig/b.pc", "libdir=/install/lib\nincludedir=/install/include\nVersion: 1\nCflags: -I${includedir}\nLibs: -L${libdir} -lb\n");
+    EXPECT_EQ(run({"--cflags", "--libs", "b"}, {"b/install/lib/pkgconfig"}).out, "-I" + inc("b") + "/include -L" + inc("b") + "/lib -lb\n");
+    // rule.autotools installs to /.
+    write("c/install/lib/pkgconfig/c.pc", "prefix=/\nexec_prefix=/\nlibdir=${exec_prefix}/lib\nVersion: 1\nCflags: -I//include -I/opt/c\nLibs: -L${libdir} -lc1\n");
+    EXPECT_EQ(run({"--cflags", "--libs", "c"}, {"c/install/lib/pkgconfig"}).out, "-I" + inc("c") + "/include -I/opt/c -L" + inc("c") + "/lib -lc1\n");
+    // A system library's file is read as it is.
+    EXPECT_EQ(run({"--cflags", "b"}, {"b/install/lib/pkgconfig"}, false).out, "-I/install/include\n");
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_S10_TheHeadersOfPrivateRequirementsAreFound) {
+    write("v/install/lib/pkgconfig/v.pc", "prefix=/install\nVersion: 1\nRequires.private: o, gone\nCflags: -I${prefix}/include\nLibs: -lv\n");
+    write("o/install/lib/pkgconfig/o.pc", "prefix=/install\nVersion: 1\nCflags: -I${prefix}/include\nLibs: -lo\n");
+    const std::vector<std::string> dirs = {"v/install/lib/pkgconfig", "o/install/lib/pkgconfig"};
+    EXPECT_EQ(run({"--cflags", "v"}, dirs).out, "-I" + inc("v") + "/include -I" + inc("o") + "/include\n");
+    EXPECT_EQ(run({"--libs", "v"}, dirs).out, "-lv\n");
+    EXPECT_EQ(run({"--static", "--cflags", "v"}, dirs).code, 1);  // gone
+}
+
 TEST_F(PcFileTest, PKGCONFIG001_S03_AModuleThatIsntInTheSearchPathIsntFound) {
     zlib();
     write("machine/png.pc", "Version: 1.6\nCflags: -I/usr/include/libpng16\n");

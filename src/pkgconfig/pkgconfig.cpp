@@ -215,14 +215,36 @@ std::optional<std::string> Module::Variable(const std::string& n) const {
     return std::nullopt;
 }
 
+namespace {
+
+// Where the rules install to, in the files they install: rule.cmake and
+// rule.meson (CMAKE-001 rule 5, MESON-001 rule 4).
+constexpr std::string_view installPrefix = "/install";
+
+// A path of a dependency's .pc file, below the file's own prefix or the
+// fixed path the rules install to, below its staged install tree
+// (PKGCONFIG-001 rule 5). rule.autotools installs to /, so that a path that
+// begins with "//" is below that. Nothing for any other path.
+std::optional<std::string> staged(std::string_view path, std::string_view prefix, const std::string& tree) {
+    for (std::string_view from : {prefix, installPrefix}) {
+        if (from.empty() || !path.starts_with(from)) continue;
+        const std::string_view rest = path.substr(from.size());
+        if (rest.empty() || rest.front() == '/') return tree + std::string(rest);
+    }
+    if (path.starts_with("//")) return tree + std::string(path.substr(1));
+    return std::nullopt;
+}
+
+}  // namespace
+
 std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const std::string& file, bool relocate) {
     Module m;
     m.name = name;
     m.file = file;
     const std::string where = file;
     std::map<std::string, std::string> vars = {{"pcfiledir", parentPath(file)}, {"pc_sysrootdir", "/"}};
-    std::optional<std::string> origPrefix;
-    std::string newPrefix;
+    std::string origPrefix;
+    if (relocate && filepath::Base(parentPath(file)) == "pkgconfig") m.tree = filepath::Clean(parentPath(parentPath(parentPath(file)))).str();
     // Expands ${name}, and $$ to $.
     auto expand = [&](const std::string& s, std::string& out) -> std::optional<std::string> {
         out.clear();
@@ -283,18 +305,13 @@ std::variant<Module, std::string> Parse(const std::string& text, const std::stri
             if (std::any_of(m.variables.begin(), m.variables.end(), [&](const auto& v) { return v.first == tag; })) {
                 return std::format("Duplicate definition of variable '{}' in '{}'", tag, where);
             }
-            if (relocate && tag == "prefix" && filepath::Base(parentPath(file)) == "pkgconfig") {
+            if (!m.tree.empty() && tag == "prefix") {
                 origPrefix = value;
-                newPrefix = parentPath(parentPath(parentPath(file)));
-                if (!newPrefix.empty()) newPrefix = filepath::Clean(newPrefix).str();
-                vars[tag] = newPrefix;
-                m.variables.emplace_back(tag, newPrefix);
+                vars[tag] = m.tree;
+                m.variables.emplace_back(tag, m.tree);
                 continue;
             }
-            if (origPrefix && !origPrefix->empty() && value.starts_with(*origPrefix) && value.size() > origPrefix->size() &&
-                value[origPrefix->size()] == '/') {
-                value = newPrefix + value.substr(origPrefix->size());
-            }
+            if (!m.tree.empty()) value = staged(value, origPrefix, m.tree).value_or(value);
             std::string expanded;
             if (auto e = expand(value, expanded)) return *e;
             vars[tag] = expanded;
@@ -390,13 +407,19 @@ std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constrai
         if (!Satisfies(m->Field("Version"), c)) return std::format("Requested '{}' but version of {} is {}", c.String(), c.name, m->Field("Version"));
         roots.push_back(m);
     }
+    // With private_, those of Requires.private too. Without --static they
+    // give only their cflags, as a module's headers may include theirs, and
+    // one that isn't found is left out (PKGCONFIG-001 rule 6).
+    bool private_ = static_;
     std::vector<const Module*> order;  // built back to front
     std::set<std::string> visited;
     std::function<std::optional<std::string>(const Module*)> visit = [&](const Module* m) -> std::optional<std::string> {
         if (!visited.insert(m->name).second) return std::nullopt;
-        std::string reqs = m->Field("Requires");
-        if (static_) reqs += ", " + m->Field("Requires.private");
-        auto cs = ParseConstraints(reqs);
+        const std::string public_ = m->Field("Requires");
+        const std::string hidden = private_ ? m->Field("Requires.private") : std::string();
+        auto own = ParseConstraints(public_);
+        const std::size_t required = std::holds_alternative<std::string>(own) ? 0 : std::get<std::vector<Constraint>>(own).size();
+        auto cs = ParseConstraints(public_ + ", " + hidden);
         if (auto* e = std::get_if<std::string>(&cs)) return std::format("{}: {}", m->file, *e);
         // In reverse, as order is built back to front: the modules a
         // Requires line lists come out in its order, as pkg-config gives
@@ -406,9 +429,14 @@ std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constrai
             const Constraint& c = *ci;
             auto f = r.Find(c.name);
             if (auto* e = std::get_if<std::string>(&f)) return *e;
-            if (std::holds_alternative<std::monostate>(f)) return std::format("Package '{}', required by '{}', not found", c.name, m->name);
+            const bool optional = !static_ && static_cast<std::size_t>(&c - constraints.data()) >= required;
+            if (std::holds_alternative<std::monostate>(f)) {
+                if (optional) continue;
+                return std::format("Package '{}', required by '{}', not found", c.name, m->name);
+            }
             const Module* dep = std::get<const Module*>(f);
             if (!Satisfies(dep->Field("Version"), c)) {
+                if (optional) continue;
                 return std::format("Package '{}' requires '{}' but version of {} is {}", m->name, c.String(), c.name, dep->Field("Version"));
             }
             if (auto e = visit(dep)) return e;
@@ -421,17 +449,28 @@ std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constrai
     }
     Flags out;
     out.modules.assign(order.rbegin(), order.rend());
-    std::vector<std::string> cflags, libs;
-    for (const Module* m : out.modules) {
-        for (auto& f : joinedFlags(SplitFlags(m->Field("Cflags")))) {
-            if (!systemFlag(f)) cflags.push_back(std::move(f));
+    std::vector<const Module*> headers = out.modules;
+    if (!static_) {
+        private_ = true;
+        order.clear();
+        visited.clear();
+        for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
+            if (auto e = visit(*it)) return *e;
         }
-        std::string l = m->Field("Libs");
-        if (static_) l += " " + m->Field("Libs.private");
-        for (auto& f : joinedFlags(SplitFlags(l))) {
-            if (!systemFlag(f)) libs.push_back(std::move(f));
-        }
+        headers.assign(order.rbegin(), order.rend());
     }
+    // A -I or -L that a field writes out, below the module's install tree.
+    auto add = [](const Module* m, const std::string& field, std::vector<std::string>& to) {
+        for (auto& f : joinedFlags(SplitFlags(field))) {
+            if (!m->tree.empty() && (f.starts_with("-I") || f.starts_with("-L"))) {
+                if (auto at = staged(std::string_view(f).substr(2), {}, m->tree)) f = f.substr(0, 2) + *at;
+            }
+            if (!systemFlag(f)) to.push_back(std::move(f));
+        }
+    };
+    std::vector<std::string> cflags, libs;
+    for (const Module* m : headers) add(m, m->Field("Cflags"), cflags);
+    for (const Module* m : out.modules) add(m, m->Field("Libs") + (static_ ? " " + m->Field("Libs.private") : std::string()), libs);
     out.cflags = withoutRepeats(cflags);
     out.libs = withoutRepeats(libs);
     return out;

@@ -29,6 +29,10 @@ inline constexpr const char* JobDir = "/jolt/pkgconfig";
 // The name, among a job's files (dsl::DeclaredJob::files), of the list of
 // directories its pkg-config searches: Jolt writes it as JobDir/path.
 inline constexpr const char* PathFile = "jolt-pkgconfig-path";
+
+// Changed whenever pkg-config answers something else for the same .pc files:
+// the fingerprints of the jobs that ask it cover it (PKGCONFIG-001 rule 7).
+inline constexpr int AnswersVersion = 2;
 // The name, among the files of the job of rule.cmake or rule.meson that
 // installs a task's tree, of the list of the modules that name its
 // libraries, which Jolt resolves after the install step (TaskLibraries,
@@ -61,6 +65,9 @@ std::string QuoteFlag(const std::string& flag);
 
 // A parsed .pc file, its variables and fields expanded.
 struct Module {
+    // The staged install tree of a dependency's module (Parse with relocate),
+    // which the paths it installed to are below; empty for others.
+    std::string tree;
     std::string name;  // the file's name without .pc
     std::string file;
     std::vector<std::pair<std::string, std::string>> variables;  // in order
@@ -72,8 +79,9 @@ struct Module {
 // Parses the text of file, the module name. With relocate, as pkg-config's
 // --define-prefix: if the file is in a directory named pkgconfig, prefix is
 // the directory two levels above it, whatever the file says, and the value
-// of each later variable that starts with the prefix the file gave starts
-// with that directory instead (PKGCONFIG-001).
+// of each later variable that is the prefix the file gave, or /install, where
+// the rules install to, or a path below one of them starts with that
+// directory instead (PKGCONFIG-001 rule 5).
 std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const std::string& file, bool relocate);
 
 // A directory of .pc files, and whether the prefix of the files in it is

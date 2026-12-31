@@ -270,6 +270,8 @@ files are:
   staged dependency's `include/`, at the fixed path
   `/jolt/deps/<config>/<task>/<artifact>/install/include` with one job per
   edge, and an edge that compiles with it reads the dependency's artifact.
+  This also holds for a path that the file writes out, as
+  `includedir=/install/include` in a file that defines no `prefix`.
 - **Only the dependencies.** It searches the dependencies' `.pc` files in
   dependency order, then the modules of the
   [system libraries](system-libraries.md#libraries-described-by-pkg-config)
@@ -278,7 +280,9 @@ files are:
   message "Package png was not found in the pkg-config search path", and
   Meson's own fallback or error applies.
 - **Requires.** `Requires`, and with `--static` `Requires.private`, are
-  resolved through the same search path, transitively.
+  resolved through the same search path, transitively. `--cflags` gives the
+  flags of `Requires.private` modules without `--static` too, as pkg-config
+  does: the headers of `vorbis` include those of `ogg`.
 - **Options.** It answers `--exists`, `--modversion`, `--cflags`,
   `--cflags-only-I`, `--cflags-only-other`, `--libs`, `--libs-only-l`,
   `--libs-only-L`, `--libs-only-other`, `--static`, `--variable=<name>`,

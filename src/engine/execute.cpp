@@ -9120,6 +9120,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // and the files its -l names resolve to; the jobs of rule.cmake and
     // rule.meson both.
     const bool pkgconfigJob = RunsPkgConfig(job.kind);
+    // What Jolt's pkg-config answers for the .pc files of the dependencies
+    // (PKGCONFIG-001 rule 7), which configure writes into its result: a
+    // cached result of a Jolt that answered otherwise isn't used.
+    if (pkgconfigJob && std::any_of(job.files.begin(), job.files.end(), [](const auto& f) { return f.first == pkgconfig::PathFile && !f.second.empty(); })) {
+        inf.hosts.emplace_back("pkg-config", ident::HashBytes(std::format("jolt pkg-config {}", pkgconfig::AnswersVersion)));
+    }
     // A job that resolves its task's libraries from its installed modules
     // searches the modules of its system libraries too (CMAKE-001,
     // MESON-001), like a job that runs Jolt's pkg-config.

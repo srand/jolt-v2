@@ -59,3 +59,16 @@ Feature: Meson and CMake projects find their dependencies' pkg-config modules th
     When the user runs "jolt build pix" in the workspaces "/home/a/ws" and "/srv/b/ws", which hold the same files
     Then the import job succeeds, and the compile edges that include "zlib.h" wait for the job of "zlib" that produces it
     And each meson.edge job has the same fingerprint in both workspaces
+
+  @PKGCONFIG-001-S09
+  Scenario: A file that writes out where it was installed
+    Given "zlib" installs a zlib.pc without a prefix variable, whose includedir is "/install/include"
+    When a job of "pix" runs "pkg-config --cflags zlib"
+    Then it prints -I with the include directory of the staged install tree of "zlib"
+
+  @PKGCONFIG-001-S10
+  Scenario: Headers that a library's own headers include
+    Given the vorbis.pc of "vorbis" has "Requires.private: ogg", and "ogg" is another task
+    When a job of "pix" runs "pkg-config --cflags vorbis"
+    Then it prints the -I of vorbis and that of ogg
+    And "pkg-config --libs vorbis" doesn't print the libraries of ogg
