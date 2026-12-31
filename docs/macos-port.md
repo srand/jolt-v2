@@ -3,9 +3,9 @@
 Status: milestone 1 (building `jolt` and the test program on Apple silicon,
 running the tests) is done: the tests that need neither a sandbox nor a
 Linux toolchain pass. Milestone 2 (the sandbox) is done: jobs run in a
-Seatbelt sandbox. Milestones 3 (the toolchains) and 4 (the client and the
-worker against a Linux scheduler and cache) are done too; 5 (releases) is
-not. The client and workers run on Linux, macOS and Windows
+Seatbelt sandbox. Milestones 3 (the toolchains), 4 (the client and the
+worker against a Linux scheduler and cache) and 5 (releases) are done too;
+no release has been published yet. The client and workers run on Linux, macOS and Windows
 (`requirements/product/vision.md`); the scheduler and the shared cache
 run on Linux only. go++ (`third_party/go++`) runs on Apple silicon
 since its own port (`third_party/go++/docs/macos-port.md`), which needs
