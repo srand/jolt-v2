@@ -1,0 +1,121 @@
+# Builds Jolt's client on a GitHub-hosted Mac with Apple silicon, as build/cmake/jolt,
+# with CMake (ADR-0026) and Homebrew's GCC 16. The workflow macOS tests what
+# this builds, and the workflow Release publishes it.
+#
+# The client runs on a Mac without Homebrew: OpenSSL, the codecs, googletest,
+# libbacktrace and GCC's runtime are linked statically, from a directory that
+# holds nothing but static libraries, and it loads only libraries that are
+# part of macOS. The checkout, with its submodule, comes first.
+#
+# Later steps find the compiler and ccache in the environment, and the static
+# libraries in $RUNNER_TEMP/static.
+name: Jolt's client for macOS
+description: Build the client for macOS and check that it needs only macOS
+
+inputs:
+  tests:
+    description: ON to configure the test program jolt.tests too
+    default: 'OFF'
+
+runs:
+  using: composite
+  steps:
+    - name: Set the environment
+      shell: bash
+      run: |
+        cat >> "$GITHUB_ENV" <<E
+        HOMEBREW_NO_AUTO_UPDATE=1
+        HOMEBREW_NO_INSTALL_CLEANUP=1
+        CCACHE_DIR=$GITHUB_WORKSPACE/.ccache
+        CCACHE_MAXSIZE=2G
+        CC=gcc-16
+        CXX=g++-16
+        E
+
+    - name: Install Homebrew's GCC, OpenSSL, codecs and protoc
+      shell: bash
+      run: |
+        for f in gcc openssl@3 zstd lz4 xz pkgconf protobuf; do
+          brew list --versions "$f" || brew install "$f"
+        done
+
+    # The images have CMake and ninja.
+    - name: Install ccache
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        CCACHE_VERSION: 4.14.4
+        CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
+      run: |
+        name="ccache-$CCACHE_VERSION-darwin"
+        curl -fsSL --retry 5 -O "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/$name.tar.gz"
+        echo "$CCACHE_SHA256  $name.tar.gz" | shasum -a 256 -c -
+        mkdir -p ccache && tar xzf "$name.tar.gz" -C ccache --strip-components 1
+        echo "$PWD/ccache" >> "$GITHUB_PATH"
+
+    - name: Versions
+      shell: bash
+      run: |
+        sw_vers; uname -m; g++-16 --version; cmake --version; ninja --version; ccache --version | head -1
+
+    - name: Restore the compiler cache
+      uses: actions/cache/restore@v6
+      with:
+        path: .ccache
+        key: ccache-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ccache-macos-arm64-
+
+    # Homebrew's googletest is compiled for Apple's libc++.
+    - name: Build googletest
+      if: inputs.tests == 'ON'
+      shell: bash
+      env:
+        GTEST_VERSION: 1.17.0
+      run: |
+        git clone -q --depth 1 --branch "v$GTEST_VERSION" https://github.com/google/googletest.git "$RUNNER_TEMP/googletest"
+        cmake -S "$RUNNER_TEMP/googletest" -B "$RUNNER_TEMP/gtest-build" -G Ninja \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_GMOCK=OFF \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/deps"
+        cmake --build "$RUNNER_TEMP/gtest-build" --target install
+
+    - name: Build libbacktrace
+      shell: bash
+      env:
+        LIBBACKTRACE: 0b9b49cf4a2c9229fc052d6716e1528b2f23e91a
+      run: |
+        git init -q "$RUNNER_TEMP/libbacktrace" && cd "$RUNNER_TEMP/libbacktrace"
+        git fetch -q --depth 1 https://github.com/ianlancetaylor/libbacktrace.git "$LIBBACKTRACE"
+        git checkout -q FETCH_HEAD
+        ./configure --prefix="$RUNNER_TEMP/deps" --disable-shared > configure.log || { tail -40 configure.log; exit 1; }
+        make -j3 > make.log 2>&1 && make install > install.log || { tail -40 make.log; exit 1; }
+
+    # Homebrew's directories hold a .dylib beside each .a, which the linker
+    # would take. A directory of the .a files alone, on the compiler's own
+    # search paths, which CMake asks first (GoppSystemLibrary.cmake).
+    - name: Gather the static libraries
+      shell: bash
+      run: |
+        static="$RUNNER_TEMP/static"
+        mkdir -p "$static/include" "$static/lib"
+        for f in openssl@3:libssl.a:libcrypto.a zstd:libzstd.a lz4:liblz4.a xz:liblzma.a; do
+          prefix="$(brew --prefix "${f%%:*}")"
+          cp -RL "$prefix/include/." "$static/include/"
+          for a in $(echo "${f#*:}" | tr ':' ' '); do cp "$prefix/lib/$a" "$static/lib/"; done
+        done
+        ls -l "$static/lib"
+
+    # The oldest macOS it runs on is the one it is built and tested on.
+    - name: Build
+      shell: bash
+      env:
+        MACOSX_DEPLOYMENT_TARGET: '15.0'
+        TESTS: ${{ inputs.tests }}
+      run: |
+        export C_INCLUDE_PATH="$RUNNER_TEMP/static/include" CPLUS_INCLUDE_PATH="$RUNNER_TEMP/static/include" LIBRARY_PATH="$RUNNER_TEMP/static/lib"
+        cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS="$TESTS" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/deps"
+        cmake --build build/cmake --target jolt -- -k 0
+
+    - name: Check that the client needs only macOS
+      shell: bash
+      run: scripts/macos_standalone.sh build/cmake/jolt 15.0

@@ -253,7 +253,11 @@ them within the test program, and their commands refuse. The workflow also
 runs `scripts/macos_cluster.sh`, a cluster of a Linux virtual machine and the
 Mac, with the newest Linux client `build.yml` made of the branch, or else of
 master. `gh workflow run macos.yml --ref <branch> -f filter='ClusterTest.*'`
-runs a part of the tests, and
+runs a part of the tests, and each run offers its client for download as
+`jolt-macos-arm64`. `.github/actions/macos-client` builds that client, which
+`release.yml` publishes too, with every library that isn't macOS' own linked
+statically, and checks it with `scripts/macos_standalone.sh`, which moves
+Homebrew aside: run that script on a runner only. And
 `JOLT_VM_ACCEL=kvm JOLT_HERE=linux scripts/macos_cluster.sh <jolt> <jolt> <dir>`
 tries the script on Linux (with QEMU, about a minute).
 
@@ -287,8 +291,8 @@ prefix `cmake --install build/cmake-gopp --prefix <dir>` makes.
 
 GitHub Actions (`.github/workflows`) build and test every push (`build.yml`),
 publish the documentation (`docs.yml`) and the container image (`image.yml`),
-and release the client as static binaries for Linux and Windows
-(`release.yml`). They run on GitHub-hosted runners, which can't build the Nix
+and release the client as static binaries for Linux and Windows, and for
+macOS as one that needs only macOS (`release.yml`). They run on GitHub-hosted runners, which can't build the Nix
 shell (GCC 16 from source takes more than the six hours a job gets), so
 they import it (`.github/actions/ci-shell`): `scripts/ci-shell.sh` exports
 the shell, with and without `JOLT_WINDOWS=1`, from the Nix store of a
@@ -336,7 +340,8 @@ place that runs `jolt.image.release`; nothing publishes the chart yet.
 `jolt.cli@windows-amd64-gcc`, checks that both are static (the Windows
 binary imports system DLLs only) and publishes the GitHub release
 `v<version>` of the commit with `jolt-<version>-linux-amd64.tar.gz`,
-`jolt-<version>-windows-amd64.zip` and `SHA256SUMS`. A version is
+`jolt-<version>-windows-amd64.zip`, `jolt-<version>-macos-arm64.tar.gz`,
+which a job on a Mac builds first, and `SHA256SUMS`. A version is
 `<year>.<month>.<patch>`, `2026.12.0`: the release's year and month (UTC,
 the month without a leading zero) and a patch that counts the month's
 releases from 0. The binaries don't carry it: `JoltVersion`

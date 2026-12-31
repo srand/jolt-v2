@@ -23,14 +23,6 @@ permissions:
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
-  GTEST_VERSION: 1.17.0
-  LIBBACKTRACE: 0b9b49cf4a2c9229fc052d6716e1528b2f23e91a
-  CCACHE_VERSION: 4.14.4
-  CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 2G
-  CC: gcc-16
-  CXX: g++-16
 
 jobs:
   test:
@@ -42,61 +34,31 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Homebrew's GCC, OpenSSL, codecs, protoc, helm and kustomize
-        run: |
-          for f in gcc openssl@3 zstd lz4 xz pkgconf protobuf helm kustomize; do
-            brew list --versions "$f" || brew install "$f"
-          done
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-
-      # The images have CMake and ninja.
-      - name: Install ccache
-        working-directory: ${{ runner.temp }}
-        run: |
-          name="ccache-$CCACHE_VERSION-darwin"
-          curl -fsSL --retry 5 -O "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/$name.tar.gz"
-          echo "$CCACHE_SHA256  $name.tar.gz" | shasum -a 256 -c -
-          mkdir -p ccache && tar xzf "$name.tar.gz" -C ccache --strip-components 1
-          echo "$PWD/ccache" >> "$GITHUB_PATH"
-
-      - name: Versions
-        run: |
-          sw_vers; uname -m; g++-16 --version; cmake --version; ninja --version; ccache --version | head -1
-
-      - name: Restore the compiler cache
-        uses: actions/cache/restore@v6
-        with:
-          path: .ccache
-          key: ccache-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-macos-arm64-
-
-      - name: Build googletest
-        run: |
-          git clone -q --depth 1 --branch "v$GTEST_VERSION" https://github.com/google/googletest.git "$RUNNER_TEMP/googletest"
-          cmake -S "$RUNNER_TEMP/googletest" -B "$RUNNER_TEMP/gtest-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_GMOCK=OFF \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/deps"
-          cmake --build "$RUNNER_TEMP/gtest-build" --target install
-
-      - name: Build libbacktrace
-        run: |
-          git init -q "$RUNNER_TEMP/libbacktrace" && cd "$RUNNER_TEMP/libbacktrace"
-          git fetch -q --depth 1 https://github.com/ianlancetaylor/libbacktrace.git "$LIBBACKTRACE"
-          git checkout -q FETCH_HEAD
-          ./configure --prefix="$RUNNER_TEMP/deps" --disable-shared > configure.log || { tail -40 configure.log; exit 1; }
-          make -j3 > make.log 2>&1 && make install > install.log || { tail -40 make.log; exit 1; }
-
-      - name: Configure
-        run: |
-          cmake -S . -B build/cmake -G Ninja \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/deps"
-
-      # -k 0: every file's errors, not the first's.
+      # The client as a release has it: it is what the tests below link too.
       - name: Build the client
-        run: cmake --build build/cmake --target jolt -- -k 0
+        uses: ./.github/actions/macos-client
+        with:
+          tests: 'ON'
+
+      - name: Offer the client for download
+        uses: actions/upload-artifact@v7
+        with:
+          name: jolt-macos-arm64
+          path: build/cmake/jolt
+          if-no-files-found: error
+
+      - name: Install helm and kustomize
+        if: ${{ !cancelled() }}
+        run: |
+          for f in helm kustomize; do brew list --versions "$f" || brew install "$f"; done
 
       - name: Build the test program
         if: ${{ !cancelled() }}
+        env:
+          C_INCLUDE_PATH: ${{ runner.temp }}/static/include
+          CPLUS_INCLUDE_PATH: ${{ runner.temp }}/static/include
+          LIBRARY_PATH: ${{ runner.temp }}/static/lib
+        # -k 0: every file's errors, not the first's.
         run: cmake --build build/cmake --target jolt.tests -- -k 0
 
       - name: Save the compiler cache
@@ -105,11 +67,6 @@ jobs:
         with:
           path: .ccache
           key: ccache-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Run the client
-        run: |
-          otool -L build/cmake/jolt
-          build/cmake/jolt --help
 
       # On its own: the image's dotnet has later versions too, and is the latest.
       - name: Install the .NET 8 SDK

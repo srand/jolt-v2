@@ -1,10 +1,13 @@
-# Releases Jolt's client as static binaries for Linux and Windows (x86-64):
-# builds jolt.cli for linux-amd64-gcc and, cross-compiled, for
-# windows-amd64-gcc (docs/windows-port.md), and publishes them as a GitHub
-# release of the commit, tagged v<version>:
+# Releases Jolt's client: static binaries for Linux and Windows (x86-64) and
+# one for macOS (Apple silicon) that needs only macOS. Builds jolt.cli for
+# linux-amd64-gcc and, cross-compiled, for windows-amd64-gcc
+# (docs/windows-port.md), and the macOS client on a Mac with CMake
+# (docs/macos-port.md), and publishes them as a GitHub release of the commit,
+# tagged v<version>:
 #
 #   jolt-<version>-linux-amd64.tar.gz    jolt
 #   jolt-<version>-windows-amd64.zip     jolt.exe
+#   jolt-<version>-macos-arm64.tar.gz    jolt
 #   SHA256SUMS
 #
 # A version is <year>.<month>.<patch>, 2026.12.0: the year and month of the
@@ -42,8 +45,35 @@ env:
   CCACHE_MAXSIZE: 2G
 
 jobs:
+  macos:
+    name: Build the client for macOS
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Build the client
+        uses: ./.github/actions/macos-client
+
+      # In a tar archive, as an artifact doesn't keep a file's mode.
+      - name: Package
+        run: tar -czf jolt-macos-arm64.tar.gz -C build/cmake jolt
+
+      - name: Hand it to the release
+        uses: actions/upload-artifact@v7
+        with:
+          name: jolt-macos-arm64
+          path: jolt-macos-arm64.tar.gz
+          if-no-files-found: error
+
   release:
     name: Release
+    needs: macos
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     outputs:
@@ -123,6 +153,12 @@ jobs:
           fi
           ./jolt --help > /dev/null
 
+      - name: Fetch the client for macOS
+        uses: actions/download-artifact@v8
+        with:
+          name: jolt-macos-arm64
+          path: build/release
+
       - name: Package
         id: package
         working-directory: build/release
@@ -131,7 +167,8 @@ jobs:
         run: |
           tar -czf "jolt-$VERSION-linux-amd64.tar.gz" jolt
           zip -q "jolt-$VERSION-windows-amd64.zip" jolt.exe
-          sha256sum "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" > SHA256SUMS
+          mv jolt-macos-arm64.tar.gz "jolt-$VERSION-macos-arm64.tar.gz"
+          sha256sum "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" "jolt-$VERSION-macos-arm64.tar.gz" > SHA256SUMS
           cat SHA256SUMS
 
       # The notes list what changed since the last version, which isn't
@@ -146,7 +183,8 @@ jobs:
           last=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -n 1)
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Jolt $VERSION" --generate-notes ${last:+--notes-start-tag "$last"} \
-            "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" SHA256SUMS
+            "jolt-$VERSION-linux-amd64.tar.gz" "jolt-$VERSION-windows-amd64.zip" \
+            "jolt-$VERSION-macos-arm64.tar.gz" SHA256SUMS
 
   image:
     name: Image

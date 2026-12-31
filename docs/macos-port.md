@@ -23,7 +23,9 @@ protoc; googletest must be compiled with GCC too, as
 runners, is where the port is built and tested. It isn't a gate.
 
 The programs keep macOS' malloc, as ADR-0016's mimalloc replaces musl's,
-and link libSystem and Homebrew's libraries dynamically.
+and link libSystem dynamically, as macOS has no other way. A plain CMake
+build links Homebrew's OpenSSL and codecs dynamically too; the client that
+the workflows build doesn't, see "Releases".
 
 ## Source layout
 
@@ -139,6 +141,39 @@ Jolt names the paths as on Linux:
    dSYM bundles (CXX-015 S08), `compdb`.
 4. The worker and the client against a Linux scheduler and cache.
 5. Releases for macOS.
+
+## Releases
+
+A release holds `jolt-<version>-macos-arm64.tar.gz`, with the client `jolt`
+for Macs with Apple silicon and macOS 15 or later. It needs nothing but
+macOS: Homebrew isn't needed on the machine it runs on.
+`.github/actions/macos-client` builds it, for the workflow Release and for
+the workflow macOS alike, which runs the tests on what it built and offers
+the client of each run for download as `jolt-macos-arm64`.
+
+- **Libraries.** OpenSSL, zstd, lz4, xz, libbacktrace and GCC's runtime are
+  linked statically. The action copies Homebrew's static libraries into a
+  directory of their own, because the linker takes a `.dylib` where one lies
+  beside the `.a`. What stays dynamic is part of macOS (`/usr/lib`).
+- **The oldest macOS** is the one the runner has, 15. go++ itself needs
+  14.4, but Homebrew's static libraries are compiled for the runner's macOS,
+  and nothing would test an older one.
+- **The check.** `scripts/macos_standalone.sh` looks at the libraries the
+  client loads, the macOS it is built for and its signature. Then it moves
+  `/opt/homebrew` aside, and the client fetches a file over https and builds
+  a C++ program with Apple's clang.
+- **The signature** is the ad hoc one the linker makes, which Apple silicon
+  requires of every program. It names no developer. macOS therefore refuses
+  to start a copy that a browser downloaded, which the browser marks as
+  quarantined, until the mark is removed:
+
+  ```sh
+  xattr -d com.apple.quarantine jolt
+  ```
+
+  A copy that `curl` downloaded has no such mark. Doing without this step
+  takes a Developer ID certificate, from Apple's paid developer program, and
+  Apple's notarization of each release.
 
 ## The cluster (milestone 4)
 
