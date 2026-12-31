@@ -297,6 +297,17 @@ dependency's artifact: the edge job waits for the job that installs it,
 and its fingerprint covers that job's fingerprint rather than where a
 machine staged it, so the edge hits the cache on every machine.
 
+A shared library may itself need the shared library of another package, as
+`libpng.so` needs `libz.so`. When a dependency's library is shared, the rule
+passes the linker option `-Wl,-rpath-link` with the `lib` directory of each
+installed tree, so that the linker finds the second library when the project
+links the first. It does so with `CMAKE_EXE_LINKER_FLAGS`,
+`CMAKE_SHARED_LINKER_FLAGS` and `CMAKE_MODULE_LINKER_FLAGS`. An entry of
+`cmake.options` for one of these replaces the rule's value, so add the option
+to it yourself if the project then doesn't link. Nothing of this is written
+into the program: where it finds its libraries when it runs is still the
+project's own concern (`CMAKE_INSTALL_RPATH`).
+
 ### pkg-config
 
 Projects also look for libraries with pkg-config.

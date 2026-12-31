@@ -40,6 +40,9 @@ rule meson {
         buildtype   = buildtype
         shared      = shared
         prefix_path = deps.cmake.prefix + deps.meson.prefix
+        # Whether a dependency's library is shared: links then get the
+        # directories where the libraries that it needs are (MESON-001).
+        shared_deps = deps.shared.files == [] ? false : true
       }
       job meson.import {
         configured  = outputs("build/")
@@ -74,6 +77,7 @@ rule meson {
         pkgconfig   = pkgconfig
         programs    = programs
         prefix_path = deps.cmake.prefix + deps.meson.prefix
+        shared_deps = deps.shared.files == [] ? false : true
       }
     }
   }

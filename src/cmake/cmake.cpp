@@ -34,6 +34,7 @@ const std::vector<FieldDecl> fields = {
     field("programs", ValueType::ListOf(str())),
     // The install trees of its dependencies, for find_package.
     field("prefix_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
+    field("shared_deps", ValueType::Of(ValueType::Kind::boolean)),
     // Those whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001).
     field("pkgconfig_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
 };
@@ -85,6 +86,12 @@ std::variant<std::vector<Value>, std::string> SourceInputs(const FieldValues& f,
     return inputs;
 }
 
+std::vector<Value> LinkDirs(const FieldValues& f, const std::string& target_os) {
+    if (!f.contains("shared_deps") || !f.at("shared_deps").b || target_os == "windows" || target_os == "macos") return {};
+    auto prefixes = getList(f, "pkgconfig_path");
+    return prefixes.empty() ? getList(f, "prefix_path") : prefixes;
+}
+
 std::vector<Value> CacheEntries(const FieldValues& f, const Context& ctx, const std::string& make, bool prefix_maps) {
     std::vector<Value> run;
     auto text = [](std::string s) { return Value::String(std::move(s)); };
@@ -107,6 +114,14 @@ std::vector<Value> CacheEntries(const FieldValues& f, const Context& ctx, const 
         run.push_back(a.v);
     }
     run.push_back(arg().text("-DCMAKE_MAKE_PROGRAM=").placeholder("host." + make).v);
+    if (auto dirs = LinkDirs(f, ctx.target_os); !dirs.empty()) {
+        for (const char* what : {"EXE", "SHARED", "MODULE"}) {
+            arg a;
+            a.text(std::format("-DCMAKE_{}_LINKER_FLAGS=", what));
+            for (std::size_t k = 0; k < dirs.size(); ++k) a.text(std::string(k ? " " : "") + LinkDirOption).path(dirs[k]).text("/lib");
+            run.push_back(a.v);
+        }
+    }
     if (prefix_maps) {
         run.push_back(prefixMapFlags("C"));
         run.push_back(prefixMapFlags("CXX"));

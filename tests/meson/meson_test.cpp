@@ -526,5 +526,5 @@ TEST(MESON002, ConfiguredProgramsOfAGraphMadeOnWindows) {
                                                                    {"C:\\Program Files\\Python\\python.exe", meson::InterpreterPlaceholder},
                                                                    {"C:\\tools\\meson.py", "host.meson"}}));
     cxx::FieldValues f = pix();
-    EXPECT_NE(joined(meson::Settings(f, Value::String("/n.ini"), false, true)).find("-Dprefix=J:/install"), std::string::npos);
+    EXPECT_NE(joined(meson::Settings(f, Value::String("/n.ini"), false, "windows")).find("-Dprefix=J:/install"), std::string::npos);
 }

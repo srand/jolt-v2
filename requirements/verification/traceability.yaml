@@ -4378,6 +4378,8 @@ requirements:
       # (macos.yml).
       - kind: unit
         ref: tests/cmake/native_test.cpp#CMAKE001
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.CMAKE001_S35_AProjectLinksASharedLibraryThatNeedsAnotherPackages
   - id: CMAKE-002
     implementation:
       - src/cmake/native.hpp
@@ -4447,6 +4449,8 @@ requirements:
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduces
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON001_S22_AProjectLinksASharedLibraryThatNeedsAnotherPackages
   - id: AUTOTOOLS-001
     implementation:
       - src/autotools/autotools.hpp

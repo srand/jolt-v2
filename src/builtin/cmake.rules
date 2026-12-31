@@ -47,6 +47,9 @@ rule cmake {
         generator   = generator
         shared      = shared
         prefix_path = deps.cmake.prefix
+        # Whether a dependency's library is shared: links then get the
+        # directories where the libraries that it needs are (CMAKE-001).
+        shared_deps = deps.shared.files == [] ? false : true
         # Jolt's pkg-config finds the pkg-config files of rule.cmake and
         # rule.meson dependencies (PKGCONFIG-001).
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
@@ -87,6 +90,7 @@ rule cmake {
         pkgconfig      = pkgconfig
         programs       = programs
         prefix_path    = deps.cmake.prefix
+        shared_deps    = deps.shared.files == [] ? false : true
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }
     }

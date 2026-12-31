@@ -227,6 +227,12 @@ The configure job sees those trees at fixed paths, and an edge that
 compiles with their headers or links their libraries reads them from the
 dependency's artifact, so it hits the cache on every machine.
 
+When a dependency's library is shared, the rule sets `c_link_args` and
+`cpp_link_args` to the linker option `-Wl,-rpath-link` with the `lib` directory
+of each installed tree. The linker then finds the shared libraries that the
+dependency's own library needs. An entry of `meson.options` for one of these
+replaces the rule's value.
+
 ### pkg-config
 
 `dependency('zlib')` finds the pkg-config files (`.pc` files) that the

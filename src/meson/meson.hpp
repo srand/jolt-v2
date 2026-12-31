@@ -43,7 +43,7 @@ std::optional<std::string> CheckPlatform(const cxx::Context& ctx);
 // native_file is where configure finds NativeFile. windows: the prefix is on a
 // drive, as a path must be there to be absolute (Python since 3.13); what is
 // installed is below ${out}/install all the same.
-std::vector<dsl::Value> Settings(const cxx::FieldValues& fields, const dsl::Value& native_file, bool prefix_maps, bool windows = false);
+std::vector<dsl::Value> Settings(const cxx::FieldValues& fields, const dsl::Value& native_file, bool prefix_maps, const std::string& target_os = "linux");
 
 // The lines of NativeFile.
 std::vector<dsl::Value> NativeFileLines(const cxx::Context& ctx);

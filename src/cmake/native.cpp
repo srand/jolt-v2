@@ -34,6 +34,7 @@ const std::vector<FieldDecl> configureFields = {
     field("generator", str(), {"Ninja", "Unix Makefiles"}),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("prefix_path", ValueType::ListOf(path())),
+    field("shared_deps", ValueType::Of(ValueType::Kind::boolean)),
     // Those whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001).
     field("pkgconfig_path", ValueType::ListOf(path())),
 };

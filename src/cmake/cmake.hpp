@@ -35,6 +35,14 @@ std::variant<std::vector<dsl::Value>, std::string> SourceInputs(const cxx::Field
 // The cache entries configure passes, in order, then -D and each of options;
 // with prefix_maps, CMAKE_C_FLAGS and CMAKE_CXX_FLAGS hold the prefix maps
 // of CXX-001. make is the generator's host program.
+// The dependencies' install trees whose lib directories links get with
+// LinkDirOption, so that the linker finds the shared libraries that a
+// dependency's shared library needs: those the project finds packages in, if
+// a dependency is shared (the field shared_deps) and the target has ELF files
+// (CMAKE-001 rule 27, MESON-001 rule 24). What is linked doesn't hold them.
+inline constexpr const char* LinkDirOption = "-Wl,-rpath-link,";
+std::vector<dsl::Value> LinkDirs(const cxx::FieldValues& fields, const std::string& target_os);
+
 std::vector<dsl::Value> CacheEntries(const cxx::FieldValues& fields, const cxx::Context& ctx, const std::string& make, bool prefix_maps);
 
 // The file CacheEntries has CMake read on macOS after its own settings for

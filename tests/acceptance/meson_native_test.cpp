@@ -514,7 +514,10 @@ TEST_F(MesonNativeTest, MESON002_S13_AJobThatReadsAThinArchiveReadsItsMembers) {
     EXPECT_NE(readFile(out("foo/meson/install/bin/app")), before);
 }
 
-// The packages low and mid, where mid needs low and the C library's libm.
+// A shared library that needs another package's shared library: the linker
+// finds the second one when a project links the first (MESON-001 rule 24,
+// CMAKE-001 rule 27). mid's files for find_package and pkg-config name only
+// mid, as a project's do that links low privately.
 namespace {
 
 void writeLowAndMid(const std::string& ws, bool shared) {
@@ -542,6 +545,31 @@ void writeLowAndMid(const std::string& ws, bool shared) {
 const char* midApp = "#include <mid.h>\nint main(int argc, char** argv) { (void)argv; return mid(argc + 0.5) != 2; }\n";
 
 }  // namespace
+
+TEST_F(MesonNativeTest, MESON001_S22_AProjectLinksASharedLibraryThatNeedsAnotherPackages) {
+    if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
+    writeLowAndMid(ws, true);
+    write("app/src/meson.build", "project('app', 'c')\nexecutable('app', 'main.c', dependencies : dependency('mid'), install : true)\n");
+    write("app/src/main.c", midApp);
+    for (const char* opaque : {"false", "true"}) {
+        write("app/jolt.build", std::string("task app {\n  use rule.meson {\n    opaque   = ") + opaque + "\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n  requires = [mid]\n}\n");
+        auto r = run({"app"});
+        EXPECT_EQ(r.exit_code, 0) << opaque << errors(r) << printed;
+    }
+}
+
+TEST_F(MesonNativeTest, CMAKE001_S35_AProjectLinksASharedLibraryThatNeedsAnotherPackages) {
+    if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
+    writeLowAndMid(ws, true);
+    write("app/src/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(app C)\nfind_package(mid REQUIRED)\nadd_executable(app main.c)\n"
+                                    "target_link_libraries(app mid::mid)\ninstall(TARGETS app)\n");
+    write("app/src/main.c", midApp);
+    for (const char* opaque : {"false", "true"}) {
+        write("app/jolt.build", std::string("task app {\n  use rule.cmake {\n    opaque   = ") + opaque + "\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n  requires = [mid]\n}\n");
+        auto r = run({"app"});
+        EXPECT_EQ(r.exit_code, 0) << opaque << errors(r) << printed;
+    }
+}
 
 // The C library's libm, which Meson names by its path for the -lm of a
 // pkg-config file, is the toolchain's (MESON-002 rule 7).

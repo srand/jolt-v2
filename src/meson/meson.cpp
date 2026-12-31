@@ -40,6 +40,7 @@ const std::vector<FieldDecl> mesonFields = {
     field("programs", ValueType::ListOf(str())),
     // The install trees of its dependencies, for dependency(..., method : 'cmake').
     field("prefix_path", ValueType::ListOf(path())),
+    field("shared_deps", boolean()),
 };
 
 const std::vector<FieldDecl> configureFields = {
@@ -48,6 +49,7 @@ const std::vector<FieldDecl> configureFields = {
     field("buildtype", ValueType::EnumOf(buildtypes)),
     field("shared", boolean()),
     field("prefix_path", ValueType::ListOf(path())),
+    field("shared_deps", boolean()),
 };
 
 const std::vector<FieldDecl> importFields = {
@@ -150,7 +152,8 @@ std::optional<std::string> CheckPlatform(const Context& ctx) {
                        ctx.task_name, ctx.config_name, ctx.target_os, ctx.target_arch, ctx.exec_os, ctx.exec_arch);
 }
 
-std::vector<Value> Settings(const FieldValues& f, const Value& native_file, bool prefix_maps, bool windows) {
+std::vector<Value> Settings(const FieldValues& f, const Value& native_file, bool prefix_maps, const std::string& target_os) {
+    const bool windows = target_os == "windows";
     // The rule's settings, by name, in order (MESON-001).
     std::vector<std::pair<std::string, Value>> settings;
     auto buildtype = f.find("buildtype");
@@ -173,6 +176,15 @@ std::vector<Value> Settings(const FieldValues& f, const Value& native_file, bool
     if (prefix_maps) {
         settings.emplace_back("c_args", prefixMapArgs("c"));
         settings.emplace_back("cpp_args", prefixMapArgs("cpp"));
+    }
+    if (auto dirs = cmake::LinkDirs(f, target_os); !dirs.empty()) {
+        for (const char* name : {"c_link_args", "cpp_link_args"}) {
+            arg a;
+            a.text(std::format("-D{}=[", name));
+            for (std::size_t k = 0; k < dirs.size(); ++k) a.text(std::string(k ? ", '" : "'") + cmake::LinkDirOption).path(dirs[k]).text("/lib'");
+            a.text("]");
+            settings.emplace_back(name, a.v);
+        }
     }
     // An entry of options for one of them replaces it, so that each setting
     // reaches Meson once; the others follow.
@@ -258,7 +270,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         };
         // configure: the rule's settings, which options may replace.
         std::vector<Value> configure = {arg().placeholder("host.meson").v, text("setup"), text("--backend=ninja"), arg().path(f.at("srcdir")).v, build()};
-        for (auto& v : Settings(f, arg().placeholder("tmp").text(std::string("/") + NativeFile).v, /*prefix_maps=*/true, ctx.target_os == "windows")) configure.push_back(std::move(v));
+        for (auto& v : Settings(f, arg().placeholder("tmp").text(std::string("/") + NativeFile).v, /*prefix_maps=*/true, ctx.target_os)) configure.push_back(std::move(v));
         step("configure", std::move(configure));
         // build, on the job's CPUs (DSL-014).
         std::vector<Value> compile = {arg().placeholder("host.meson").v, text("compile"), text("-C"), build(), text("-j"), arg().placeholder("cpus").v};
@@ -285,7 +297,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // directories in every command of the graph, and the fixed paths
         // already make what is built the same on every machine.
         c.run = {arg().placeholder("host.meson").v, text("setup"), text("--backend=ninja"), text(native::SourceDir), text(native::BuildDir)};
-        for (auto& v : Settings(f, text(std::string(native::BuildDir) + "/" + NativeFile), /*prefix_maps=*/false, ctx.target_os == "windows")) c.run.push_back(std::move(v));
+        for (auto& v : Settings(f, text(std::string(native::BuildDir) + "/" + NativeFile), /*prefix_maps=*/false, ctx.target_os)) c.run.push_back(std::move(v));
         return c;
     }
     if (kind == "meson.import") {
