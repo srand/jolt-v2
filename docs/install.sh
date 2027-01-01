@@ -129,7 +129,7 @@ install_program() {
 
 check_path() {
   first=$(command -v jolt) || first=
-  if [ -n "$first" ] && ! [ "$first" -ef "$program" ]; then
+  if [ -n "$first" ] && [ "$(readlink -f "$first")" != "$(readlink -f "$program")" ]; then
     warn "another jolt comes first on PATH: $first"
   fi
   case :$PATH: in
