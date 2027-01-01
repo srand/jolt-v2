@@ -7,7 +7,7 @@
   "intent": "Cluster operators can run workers from one configuration file, see which toolchains each offers, and take a worker down for maintenance without failing anyone's build.",
   "preconditions": [],
   "rules": [
-    "jolt worker starts a worker. It reads its configuration file, /etc/jolt/worker.conf on Linux and macOS and %ProgramData%\\jolt\\worker.conf on Windows, or the file named with --config. Command-line options override the file's values of the same name.",
+    "jolt worker starts a worker. It reads its configuration file, /etc/jolt/worker.conf on Linux and macOS and %ProgramData%\\jolt\\worker.conf on Windows, or the file named with --config. On Linux and macOS, a user other than root may have a worker.conf of their own, $XDG_CONFIG_HOME/jolt/worker/worker.conf, by default ~/.config/jolt/worker/worker.conf, which is read instead of /etc/jolt/worker.conf if it exists; if neither exists, the error names the one jolt cluster join would write (DIST-008). Command-line options override the file's values of the same name.",
     "The file uses the block syntax of jolt.workspace (DSL-001) and holds: the scheduler url and the shared cache url (https only, SEC-INV-001); an optional CA file (SEC-001); the token file, unless JOLT_TOKEN is set (SEC-001); the local cache directory and size limit (CACHE-001); the CPU limit and memory threshold (ENGINE-005); an optional worker id, the machine's host name by default; an optional list of toolchains; and, for Nix (DIST-005), an optional list of Nix binary cache urls to realise store paths from, which replaces the substituters of the worker's Nix configuration, and the Nix store size limit, the most NAR size of store paths the worker keeps rooted, by default 10% of the size of the file system that holds /nix/store but at most 100 GiB, as for the local cache (CACHE-001).",
     "A missing or invalid configuration file, an unknown setting, a url that isn't https, or no token makes the worker exit with a non-zero code and an error naming the file and the setting.",
     "At startup the worker checks that its sandbox can be set up (ADR-0008). If it can't, it exits with a non-zero code and an error naming the missing facility and how to enable it, without registering.",
@@ -42,7 +42,8 @@
     "DIST-002-S14",
     "DIST-002-S15",
     "DIST-002-S16",
-    "DIST-002-S17"
+    "DIST-002-S17",
+    "DIST-002-S18"
   ],
   "contracts": [
     "contracts/scheduler.proto#Workers.Work"

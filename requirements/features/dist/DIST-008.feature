@@ -195,3 +195,24 @@ Feature: Set up a cluster with jolt cluster init and add machines to it with jol
     Given "build1" also has the link-local address fe80::1
     When the operator runs "jolt cluster init --dir /srv/jolt" on "build1"
     Then the server certificate and the join strings name 10.0.0.5
+
+  @DIST-008-S26
+  Scenario: A regular user sets up a cluster without root
+    Given the user "ada" isn't root, can't write /var/lib and has no XDG_STATE_HOME
+    When "ada" runs "jolt cluster init" on "build1"
+    Then ~/.local/state/jolt/cluster of "ada" has mode 0700 and holds the cluster, and the output names it
+    And "jolt cluster serve" and "jolt cluster tokens" run by "ada" use that directory without "--dir"
+
+  @DIST-008-S27
+  Scenario: Root and a service account use the system's directory
+    Given the user "jolt" isn't root and owns /var/lib/jolt
+    When "jolt cluster init" runs on "build1" as root or as "jolt"
+    Then the cluster is in /var/lib/jolt/cluster
+
+  @DIST-008-S28
+  Scenario: A regular user's worker joins without replacing their developer configuration
+    Given the user "ada" isn't root, can't write /etc and joined "w1" with the developer join string
+    When "ada" pipes the worker join string into "jolt cluster join" on "w1"
+    Then ~/.config/jolt/worker of "ada" holds worker.conf, ca.pem and token
+    And ~/.config/jolt/token, ca.pem and client.conf are unchanged
+    And the worker registers with the scheduler

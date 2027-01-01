@@ -125,3 +125,11 @@ Feature: Start, register and stop a worker
     When the operator runs "jolt worker"
     Then it prints gcc 14 and clang 19 with their paths
     And it registers with the scheduler, reporting both toolchains
+
+  @DIST-002-S18
+  Scenario: A regular user's own worker.conf is read instead of the system's
+    Given the user "ada" isn't root and has ~/.config/jolt/worker/worker.conf with the worker id "ada-w1"
+    When "ada" runs "jolt worker"
+    Then the worker registers with the id "ada-w1"
+    When "ada" removes the file and runs "jolt worker"
+    Then the worker reads "/etc/jolt/worker.conf"
