@@ -56,6 +56,8 @@ std::vector<std::pair<std::string, std::string>> JobEnvironment(const std::strin
 
 #if !defined(__APPLE__)
 std::optional<std::string> AuditUnavailable() { return std::nullopt; }
+
+int UnreadAudits() { return 0; }
 #endif
 
 void Cancel::Stop() {

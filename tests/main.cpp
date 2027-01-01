@@ -24,6 +24,17 @@
 
 namespace {
 
+// Says of a failed test that an audit in it asked to build again, as macOS
+// didn't log every denial: scripts/windows_tests.py then runs it again. The
+// tests themselves don't all show what a build failed with.
+class SaysWhenToRunAgain : public testing::EmptyTestEventListener {
+    int before_ = 0;
+    void OnTestStart(const testing::TestInfo&) override { before_ = jolt::sandbox::UnreadAudits(); }
+    void OnTestEnd(const testing::TestInfo& info) override {
+        if (info.result()->Failed() && jolt::sandbox::UnreadAudits() > before_) ADD_FAILURE() << "macOS didn't log every denial made while it ran; build it again";
+    }
+};
+
 int run(int argc, char** argv) {
     if (auto code = jolt::pkgconfig::ProgramMain(argc, argv)) return *code;
     if (auto code = jolt::engine::LauncherMain(argc, argv)) return *code;
@@ -61,6 +72,7 @@ int run(int argc, char** argv) {
     // themselves.
     jolt::engine::SetAuditByDefault(gopp::os::Getenv("JOLT_TEST_AUDIT").view() != "0");
     ::testing::InitGoogleTest(&argc, argv);
+    testing::UnitTest::GetInstance()->listeners().Append(new SaysWhenToRunAgain);
     int code = RUN_ALL_TESTS();
     jolt::testing::RemoveHelperOnPath();
     return code;

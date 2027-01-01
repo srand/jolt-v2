@@ -82,6 +82,20 @@ class WindowsTests(unittest.TestCase):
         self.assertNotIn("A.One", still)
         self.assertEqual((self.dir / "tests.ran").read_text(), "--gtest_filter=A.One\n")
 
+    def test_it_runs_three_times_at_most(self):
+        why = wt.AGAIN
+        program = self.program(f'echo "$1" >> "$0.ran"\necho "[ RUN      ] A.One"\necho "{why}"\necho "[  FAILED  ] A.One (0 ms)"\nexit 1\n')
+        passed, still = wt.run_again(program, {"A.One": why}, set(), self.dir, 60)
+        self.assertEqual(passed, [])
+        self.assertIn("A.One", still)
+        self.assertEqual((self.dir / "tests.ran").read_text().count("\n"), 3)
+
+    def test_another_failure_isnt_repeated(self):
+        program = self.program('echo "$1" >> "$0.ran"\necho "[ RUN      ] A.One"\necho "1 != 2"\necho "[  FAILED  ] A.One (0 ms)"\nexit 1\n')
+        passed, still = wt.run_again(program, {"A.One": wt.AGAIN}, set(), self.dir, 60)
+        self.assertEqual((passed, still["A.One"]), ([], "1 != 2"))
+        self.assertEqual((self.dir / "tests.ran").read_text().count("\n"), 1)
+
     def test_a_hang_is_ended(self):
         program = self.program("echo '[ RUN      ] A.One'\nexec sleep 60\n")
         _, _, failed = wt.run_suite(program, "A", ["One"], self.dir, 1)

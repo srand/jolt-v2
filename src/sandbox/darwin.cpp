@@ -258,7 +258,10 @@ public:
         const bool arrived = reached(end, std::chrono::seconds(20));
         // A minute that started while the job ran shows a moment later.
         auto answer = mac::LogGaps::Answer::Pending;
-        for (const auto until = end + 25 * mac::LogGaps::Second; arrived && steadyNow() < until; time::Sleep(std::chrono::milliseconds(5))) {
+        for (int k = 1; arrived && steadyNow() < end + 25 * mac::LogGaps::Second; ++k, time::Sleep(std::chrono::milliseconds(5))) {
+            // That another pump's entry accounts for a gap shows only until a
+            // later entry, which this pump makes none of before the next minute.
+            if (k % 50 == 0) tell("b\n");
             {
                 std::lock_guard lock(mu_);
                 answer = gaps_->Between(job.start, end);
@@ -272,8 +275,14 @@ public:
         }
         if (arrived && answer == mac::LogGaps::Answer::Complete) return std::nullopt;
         if (arrived && !out.empty()) return std::nullopt;  // it fails for what is known
+        if (arrived) ++unread_;
         if (arrived) return "the audit can't tell what the job tried: macOS didn't log every denial made while it ran; build it again";
         return std::format("the audit can't tell what the job tried: macOS' log didn't show what the sandbox denied within 20 s (log stream{})", ended_ ? " ended" : "");
+    }
+
+    int Unread() {
+        std::lock_guard lock(mu_);
+        return unread_;
     }
 
     void End() {
@@ -443,6 +452,7 @@ private:
     std::int64_t pumped_ = 0;  // when the last of the pump's that was read was made
     std::int64_t told_ = 0;    // the minute the pump was told
     bool ended_ = false;       // log stream has
+    int unread_ = 0;           // the jobs whose denials it couldn't tell
 };
 
 AuditLog& auditLog() {
@@ -514,6 +524,8 @@ std::optional<std::string> Unavailable() {
     once.Do([] { why = probe(); });
     return why;
 }
+
+int UnreadAudits() { return auditLog().Unread(); }
 
 std::optional<std::string> AuditUnavailable() {
     constexpr int admin = 80;  // the group of macOS' administrators

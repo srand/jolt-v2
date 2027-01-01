@@ -14,7 +14,8 @@ list only shrinks.
 
 An audited build on macOS fails, and says to build it again, when macOS left
 a denial out of its log (SANDBOX-011, docs/macos-port.md). A test that fails
-with that message runs once more, on its own, and that run counts.
+with that message runs again, on its own, up to three times, and its last run
+counts.
 """
 import argparse
 import collections
@@ -28,6 +29,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 AGAIN = "macOS didn't log every denial made while it ran; build it again"
+TRIES = 3
 KNOWN = pathlib.Path(__file__).with_name("windows_known_failures.txt")
 
 
@@ -159,14 +161,19 @@ def run_suite(program, suite, tests, report, timeout, only="*"):
 
 def run_again(program, failed, known, report, timeout):
     """The tests among failed, and not known to fail, that failed with AGAIN,
-    each run once more: (passed, failed) of these runs."""
+    each run again, until it fails otherwise or has run TRIES times more:
+    (passed, failed) of these runs."""
     passed, still = [], {}
-    for name in sorted(t for t, message in failed.items() if AGAIN in message and not is_known(t, known)):
+    names = sorted(t for t, message in failed.items() if AGAIN in message and not is_known(t, known))
+    for name in names * TRIES:
+        if name in passed or AGAIN not in still.get(name, AGAIN):
+            continue
         directory = report / "again" / name.replace("/", "_")
         directory.mkdir(parents=True, exist_ok=True)
         suite, test = name.split(".", 1)
         p, _, f = run_suite(program, suite, [test], directory, timeout, test)
         passed += p
+        still.pop(name, None)
         still |= f
         print(f"run again, as an audit asked: {name}: {'passed' if name in p else 'failed'}", flush=True)
     return passed, still

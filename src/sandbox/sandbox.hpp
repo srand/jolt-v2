@@ -290,6 +290,9 @@ std::optional<std::string> Unavailable();
 // can't: on macOS only an administrator's can read what the sandbox denied
 // (SANDBOX-011 rule 9).
 std::optional<std::string> AuditUnavailable();
+// How many of this process's audited jobs failed only because macOS didn't
+// log every denial made while they ran; always 0 on the other OSes.
+int UnreadAudits();
 
 // What the sandbox needs of the kernel, tried in a child of this process
 // that runs this executable again, started as Run starts the sandbox's PID 1:

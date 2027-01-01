@@ -260,7 +260,9 @@ command.
   missing in the log tell when it was and how many of the eight were the
   pump's. If fewer than eight were, one of a job's may be missing: a job
   that ran then and has no violation in the log fails, with an error that
-  says to build it again (`LogGaps` in `darwin_plan.hpp`). One case stays
+  says to build it again (`LogGaps` in `darwin_plan.hpp`). On a machine where
+  another program is denied something all the time, that is a job in every
+  minute. One case stays
   unnoticed: until the first start of a minute has been seen, eight denials
   of others within the 20 ms between two of the pump's bursts. What a job is
   denied and Jolt never reports, such as a look at `/usr/local`, isn't logged
