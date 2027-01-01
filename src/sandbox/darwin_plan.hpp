@@ -59,8 +59,9 @@ std::variant<Access, std::string> AccessOf(const Spec& spec, const Files& files)
 // or not at all if tag is "".
 std::string Profile(const Spec& spec, const Access& access, std::string_view tag);
 
-// macOS doesn't log the first eight denials of each minute, whoever's they
-// are (docs/macos-port.md). So a build that audits has a process of Jolt's,
+// macOS doesn't log eight denials of each minute, whoever's they are: from
+// the minute's start on one at a time, while it logs those made meanwhile
+// (docs/macos-port.md). So a build that audits has a process of Jolt's,
 // the pump, make numbered denials when a minute starts, for those to be the
 // eight. What is missing among the numbers says which minutes started when,
 // and whether something else's denial, perhaps a job's, was among the eight.
@@ -84,6 +85,9 @@ class LogGaps {
 public:
     static constexpr int Unlogged = 8;                                     // denials of a minute that aren't logged
     static constexpr std::int64_t Minute = 60'000'000'000, Second = 1'000'000'000;
+    // How long after one that isn't logged the next of the eight may come,
+    // while a pump makes denials: more than a second was seen.
+    static constexpr std::int64_t Apart = 3 * Second;
 
     // own is this process's pump.
     explicit LogGaps(std::string own) : own_(std::move(own)) {}
@@ -94,6 +98,14 @@ public:
     // When the last minute that is known of started, at the earliest;
     // nothing if a minute's start is still to be found.
     std::optional<std::int64_t> Started() const { return started_; }
+    // Whether the eight of that minute are over: they were all the pumps',
+    // or the pump has made denials for a while and missed no more. Until
+    // then it goes on, or a job's would be among the rest.
+    bool Settled() const { return started_ && (gaps_.back().missing >= Unlogged || now_ > gaps_.back().to + Apart); }
+    // What the pump is to know: when the last minute started, which it then
+    // sleeps through, or 0 for it to go on making denials. A minute that
+    // starts before it was expected wakes it so.
+    std::int64_t ForPump() const { return Settled() ? *started_ : 0; }
     // Whether this macOS logs every denial: a pump that never paused for
     // more than a minute missed none.
     bool LogsAll() const { return logs_all_; }

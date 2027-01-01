@@ -238,7 +238,7 @@ void LogGaps::See(const PumpEntry& e) {
     if (missing > 0) {
         any_ = true;
         // One start of a minute shows in each pump that made denials then.
-        if (!gaps_.empty() && gaps_.back().missing < Unlogged && from <= gaps_.back().to + Second) {
+        if (!gaps_.empty() && gaps_.back().missing < Unlogged && from <= gaps_.back().to + Apart) {
             gaps_.back().from = std::min(gaps_.back().from, from);
             gaps_.back().to = std::max(gaps_.back().to, e.time);
             gaps_.back().missing += missing;
@@ -269,7 +269,7 @@ LogGaps::Answer LogGaps::Between(std::int64_t from, std::int64_t to) const {
     for (const auto& g : gaps_) {
         if (!meets(g) || g.missing >= Unlogged) continue;
         // Another pump's next entry may account for the rest.
-        return &g == &gaps_.back() && now_ < g.to + Second ? Answer::Pending : Answer::Incomplete;
+        return &g == &gaps_.back() && now_ < g.to + Apart ? Answer::Pending : Answer::Incomplete;
     }
     // Past the minute, the next one's start is yet to show.
     if (started_ && to >= *started_ + Minute) return Answer::Pending;

@@ -251,21 +251,23 @@ command.
   denied files with numbered names. When one made after the command shows,
   so has all before it. `log stream` misses what happens in its first
   seconds, so Jolt waits for a first denial before it starts an audited job.
-- **Denials that aren't logged**: macOS doesn't log the first eight denials
-  of each minute, of all processes together. A minute starts with the first
-  denial after the last one's 60 s. No modifier or directive of a profile
-  that was tried changes that (`telemetry`, `no-callout`, `(debug deny)`,
-  `(disable-callouts)` and others). So the pump makes a burst of denials
-  when a minute starts, for those to be the eight, and the numbers that are
+- **Denials that aren't logged**: macOS doesn't log eight denials of each
+  minute, of all processes together: from the minute's start on one at a time,
+  and it logs those made meanwhile. If enough are made, the eight take a tenth
+  of a second when one process makes them all, and up to five seconds, with
+  more than one between two of them, when short-lived ones do, as builds have.
+  A minute starts with the first denial after the last one's 60 s. No modifier
+  or directive of a profile that was tried changes that (`telemetry`,
+  `no-callout`, `(debug deny)`, `(disable-callouts)` and others). So the pump
+  makes denials when a minute starts, until eight are missing or none has been
+  for three seconds, for those to be the eight, and the numbers that are
   missing in the log tell when it was and how many of the eight were the
-  pump's. If fewer than eight were, one of a job's may be missing: a job
-  that ran then and has no violation in the log fails, with an error that
-  says to build it again (`LogGaps` in `darwin_plan.hpp`). On a machine where
-  another program is denied something all the time, that is a job in every
-  minute. One case stays
-  unnoticed: until the first start of a minute has been seen, eight denials
-  of others within the 20 ms between two of the pump's bursts. What a job is
-  denied and Jolt never reports, such as a look at `/usr/local`, isn't logged
+  pump's. If fewer than eight were, one of a job's may be missing: a job that
+  ran then and has no violation in the log fails, with an error that says to
+  build it again (`LogGaps` in `darwin_plan.hpp`). One case stays unnoticed:
+  until the first start of a minute has been seen, eight denials of others
+  within the 20 ms between two of the pump's bursts. What a job is denied and
+  Jolt never reports, such as a look at `/usr/local`, isn't logged
   (`no-report`), and so doesn't count among the eight.
 - **Paths**: a missing path gives "No such file or directory", an undeclared
   one that exists a permission error. `file-test-existence` must be allowed

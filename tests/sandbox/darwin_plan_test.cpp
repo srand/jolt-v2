@@ -268,11 +268,15 @@ struct FakeLog {
     int unlogged = 0;
     std::map<std::string, long> seq;
     bool logsAll = false;
+    // How long macOS takes to leave one out, while it logs the others.
+    std::int64_t busy = 0, free = 0;
     // Whether a denial made at t is logged.
     bool Denied(std::int64_t t) {
         if (logsAll) return true;
         if (minute < 0 || t >= minute + 60 * second) minute = t, unlogged = 0;
-        return unlogged >= 8 || (++unlogged, false);
+        if (unlogged >= 8 || t < free) return true;
+        ++unlogged, free = t + busy;
+        return false;
     }
     void Pump(std::int64_t from, std::int64_t to, std::int64_t every, const std::string& id = "own") {
         for (auto t = from; t < to; t += every) One(t, id);
@@ -326,6 +330,77 @@ TEST(DarwinPlan, SANDBOX011_AMinuteWhoseEightWereThePumpsLosesNothingElse) {
     EXPECT_EQ(l.gaps.Between(61 * second, 121 * second), Answer::Complete);
 }
 
+// As macOS 15 does it: one at a time, and the pump goes on until all eight
+// are missing.
+TEST(DarwinPlan, SANDBOX011_TheEightAreLeftOutOneAtATime) {
+    FakeLog l;
+    l.gaps.Known(0);
+    l.minute = 0, l.unlogged = 8, l.busy = 12 * ms;
+    l.One(59 * second);
+    auto t = 60 * second;
+    for (; !l.gaps.Settled() || *l.gaps.Started() == 0; t += ms / 2) {
+        ASSERT_LT(t, 61 * second);
+        if (l.unlogged > 1 && l.unlogged < 8 && l.gaps.Started() != 0) {
+            EXPECT_FALSE(l.gaps.Settled());
+        }
+        l.One(t);
+    }
+    EXPECT_EQ(l.unlogged, 8);
+    EXPECT_GT(t, 60 * second + 7 * 12 * ms);
+    EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 50 * ms), Answer::Complete);
+    EXPECT_EQ(l.gaps.Between(61 * second, 63 * second), Answer::Complete);
+}
+
+// A pump that sleeps until a minute's end is woken when the next one starts
+// before: what it knows of the last one's start was late.
+TEST(DarwinPlan, SANDBOX011_AMinuteThatStartsEarlyWakesThePump) {
+    FakeLog l;
+    l.gaps.Known(3 * second);
+    l.minute = 0, l.unlogged = 8, l.busy = 12 * ms;
+    l.Pump(58 * second, 58 * second + 5 * ms, ms);
+    EXPECT_EQ(l.gaps.ForPump(), 3 * second);
+    // The ten made when a job has ended, one of which is missing.
+    l.Pump(61 * second, 61 * second + ms, ms / 10);
+    EXPECT_EQ(l.unlogged, 1);
+    EXPECT_EQ(l.gaps.ForPump(), 0);
+    EXPECT_EQ(l.gaps.Between(59 * second, 61 * second), Answer::Pending);
+    l.Pump(61 * second + 2 * ms, 61 * second + 200 * ms, ms);
+    EXPECT_EQ(l.unlogged, 8);
+    EXPECT_EQ(l.gaps.Between(59 * second, 61 * second), Answer::Complete);
+    EXPECT_NE(l.gaps.ForPump(), 0);
+    EXPECT_LE(l.gaps.ForPump(), 61 * second);
+}
+
+TEST(DarwinPlan, SANDBOX011_ThePumpGoesOnForAWhileIfOthersWereAmongTheEight) {
+    FakeLog l;
+    l.gaps.Known(0);
+    l.minute = 0, l.unlogged = 8, l.busy = 12 * ms;
+    l.One(59 * second);
+    EXPECT_FALSE(l.Denied(60 * second));  // a job's
+    l.Pump(60 * second + 13 * ms, 62 * second + 900 * ms, ms);
+    EXPECT_FALSE(l.gaps.Settled());
+    EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 20 * ms), Answer::Pending);
+    l.Pump(62 * second + 900 * ms, 63 * second + 200 * ms, ms);
+    EXPECT_TRUE(l.gaps.Settled());
+    EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 20 * ms), Answer::Incomplete);
+    EXPECT_EQ(l.gaps.Between(62 * second, 63 * second), Answer::Complete);
+}
+
+// As when builds follow each other: more than a second between two of them.
+TEST(DarwinPlan, SANDBOX011_TheEightMayTakeSeconds) {
+    FakeLog l;
+    l.gaps.Known(0);
+    l.minute = 0, l.unlogged = 8, l.busy = 1300 * ms;
+    l.One(59 * second);
+    l.Pump(60 * second, 62 * second, 5 * ms);
+    EXPECT_EQ(l.gaps.ForPump(), 0);
+    EXPECT_EQ(l.gaps.Between(50 * second, 61 * second), Answer::Pending);
+    l.Pump(62 * second, 70 * second, 5 * ms);
+    EXPECT_EQ(l.unlogged, 8);
+    EXPECT_EQ(l.gaps.Between(50 * second, 61 * second), Answer::Complete);
+    EXPECT_NE(l.gaps.ForPump(), 0);
+}
+
 TEST(DarwinPlan, SANDBOX011_AnotherDenialAmongTheEightMakesTheLogIncomplete) {
     FakeLog l;
     l.gaps.Known(0);
@@ -334,11 +409,11 @@ TEST(DarwinPlan, SANDBOX011_AnotherDenialAmongTheEightMakesTheLogIncomplete) {
     EXPECT_FALSE(l.Denied(60 * second));  // a job's
     l.Pump(60 * second + ms, 60 * second + 50 * ms, ms);
     EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 20 * ms), Answer::Pending);
-    l.One(62 * second);
+    l.One(64 * second);
     EXPECT_EQ(l.gaps.Between(10 * second, 60 * second + 20 * ms), Answer::Incomplete);
     // Not for a job that ended before, or started after.
     EXPECT_EQ(l.gaps.Between(10 * second, 50 * second), Answer::Complete);
-    EXPECT_EQ(l.gaps.Between(61 * second, 62 * second), Answer::Complete);
+    EXPECT_EQ(l.gaps.Between(61 * second, 64 * second), Answer::Complete);
 }
 
 TEST(DarwinPlan, SANDBOX011_TheEightOfTwoBuildsPumpsCountTogether) {

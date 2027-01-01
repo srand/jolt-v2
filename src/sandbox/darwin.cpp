@@ -397,7 +397,7 @@ private:
             std::lock_guard lock(mu_);
             if (gaps_->LogsAll()) {
                 if (std::exchange(told_, -1) != -1) line = "q\n";
-            } else if (auto at = gaps_->Started().value_or(0); at != told_) {
+            } else if (auto at = gaps_->ForPump(); at != told_) {
                 told_ = at;
                 line = std::format("w {}\n", at);
             }
