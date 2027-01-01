@@ -213,6 +213,10 @@ runs `scripts/macos_cluster.sh`: `jolt cluster init` and a worker in a Linux
 virtual machine of QEMU's, and a worker and a client on macOS that joined
 it. A client on each of the two builds a program for both.
 
+`macos.yml` runs the test suites in two halves, each on a runner of its own,
+and offers each half's report, with every suite's log and times, for
+download as `test-report-macos-0` and `test-report-macos-1`.
+
 `macos.yml` can run a part of the tests: `gh workflow run macos.yml --ref
 <branch> -f filter='ClusterTest.*'`.
 

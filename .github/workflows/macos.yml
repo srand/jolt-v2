@@ -26,9 +26,15 @@ env:
 
 jobs:
   test:
-    name: arm64
+    # The test suites in two parts, each on a runner of its own; a part of
+    # the tests that a filter picks runs on one.
+    name: arm64 (${{ matrix.part }})
     runs-on: macos-15
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON((inputs.filter || '*') == '*' && '["1/2", "2/2"]' || '["1/1"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,6 +47,7 @@ jobs:
           tests: 'ON'
 
       - name: Offer the client for download
+        if: startsWith(matrix.part, '1/')
         uses: actions/upload-artifact@v7
         with:
           name: jolt-macos-arm64
@@ -68,7 +75,7 @@ jobs:
         run: cmake --build build/cmake --target jolt.tests -- -k 0
 
       - name: Save the compiler cache
-        if: always()
+        if: always() && startsWith(matrix.part, '1/')
         uses: actions/cache/save@v6
         with:
           path: .ccache
@@ -108,13 +115,23 @@ jobs:
           cp "$RUNNER_TEMP"/deps/lib/libgtest*.a "$prefix/lib/gcc/current/"
           # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
           export PATH="$gcc:$RUNNER_TEMP/gnu:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
-          python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt --filter "$FILTER"
+          python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt --filter "$FILTER" \
+            --report build/test-report --shard ${{ matrix.part }}
+
+      # Of a test step that ran out of time too: which suite it was in.
+      - name: Keep the test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-macos-${{ strategy.job-index }}
+          path: build/test-report
+          if-no-files-found: ignore
 
       # A client and a worker here with a scheduler, a shared cache and a
       # worker on Linux, in a virtual machine: the client that build.yml last
       # built on this branch, or else on master.
       - name: Build with a Linux cluster
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && startsWith(matrix.part, '1/') }}
         timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
