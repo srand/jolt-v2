@@ -50,6 +50,21 @@ const char* hello = "rule cc\n  command = cc -c $in -o $out\nrule link\n  comman
 
 }  // namespace
 
+TEST(CMAKE002, ACommandMayNameTheInstallDirectoryButAnEdgeHasNoFileThere) {
+    const std::string command = "rule cc\n  command = cc -DETC=/install/etc -c $in -o $out\n";
+    auto o = options({"main.c"});
+    // Only with an install directory.
+    EXPECT_TRUE(std::holds_alternative<std::string>(import(command + "build main.o: cc main.c\n", o)));
+    o.install_dir = "/install";
+    auto r = import(command + "build main.o: cc main.c\n", o);
+    EXPECT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(r)) << std::get<std::string>(r);
+    r = import(command + "build main.o: cc main.c | /install/lib/x.map\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("/install/lib/x.map"), std::string::npos) << std::get<std::string>(r);
+    // A directory whose name only begins like it is another.
+    EXPECT_TRUE(std::holds_alternative<std::string>(import("rule cc\n  command = cc -DETC=/installed/etc -c $in -o $out\nbuild main.o: cc main.c\n", o)));
+}
+
 TEST(NINJA001, SourceFilesEdgeOutputsAndWorkspaceFilesAreClassified) {
     std::string text = std::string(hello) + "build x.o: cc ../common/x.c /home/a/ws/lib/y.c\ndefault hello x.o\n";
     auto r = import(text, options({"main.c", "util.c", "../common/x.c"}));

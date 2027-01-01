@@ -4413,6 +4413,8 @@ requirements:
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.CMAKE002_AMountAppearsAtItsFixedPath
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.CMAKE002_S18_AnEdgeRunsADependencysProgramWithItsSharedLibraries
+      - kind: unit
+        ref: tests/ninja/ninja_test.cpp#CMAKE002.ACommandMayNameTheInstallDirectoryButAnEdgeHasNoFileThere
   - id: MESON-001
     implementation:
       - src/meson/meson.hpp
@@ -4520,6 +4522,10 @@ requirements:
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_AnEdgeThatNamesTheCLibrarysLibmByItsPath
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_AnEdgeRunsADependencysProgramWithItsSharedLibraries
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_ACommandMayNameTheInstallDirectoryAsText
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_ACommandMayNameTheFileThatAHostProgramLinksTo
   # CMAKE-003 and MESON-003 share src/cmake/testrun: the list job's
   # listing (ctest --show-only=json-v1, meson introspect --tests) becomes
   # one created job per test (ADR-0004) whose steps (fixtures' setups, the

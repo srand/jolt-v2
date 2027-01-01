@@ -765,6 +765,8 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
         }
         return std::any_of(o.programs.begin(), o.programs.end(), [&](const auto& x) { return x.first == p; });
     };
+    // Below the install directory, in a command.
+    auto installed = [&](const std::string& p) { return !o.install_dir.empty() && below(p, o.install_dir); };
     // A workspace file named by its absolute path (NINJA-001 rule 6).
     auto inWorkspace = [&](const std::string& p) {
         return std::any_of(o.workspaces.begin(), o.workspaces.end(), [&](const std::string& w) { return p != w && below(p, w); });
@@ -968,7 +970,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                         const bool quoted = i > 0 && t[i - 1] == '"';
                         while (end < t.size() && t[end] != '"' && (quoted || (!std::isspace(static_cast<unsigned char>(t[end])) && t[end] != '\''))) ++end;
                         const std::string p = forwardSlashes(t.substr(i, end - i));
-                        if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p))) return outside(e, t.substr(i, end - i));
+                        if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p)) && !installed(canonical(p))) return outside(e, t.substr(i, end - i));
                         i = end;
                         continue;
                     }
@@ -1007,7 +1009,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     i = j - 1;
                     continue;
                 }
-                if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p))) return outside(e, p);
+                if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p)) && !installed(canonical(p))) return outside(e, p);
                 i = end;
             }
         }

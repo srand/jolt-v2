@@ -338,6 +338,46 @@ TEST_F(MesonNativeTest, MESON002_S08_AnEdgeNamingAPathOutsideTheAllowedDirectori
     EXPECT_NE(e.find("/opt/vendor/include/x.h"), std::string::npos) << e;
 }
 
+TEST_F(MesonNativeTest, MESON002_ACommandMayNameTheInstallDirectoryAsText) {
+    // As libva compiles in where its configuration is.
+    write("third_party/foo/jolt.build", "task foo {\n  use rule.meson {\n    use host.rm\n    srcdir   = \"src\"\n    programs = [\"app\"]\n  }\n}\n");
+    write("third_party/foo/src/meson.build", "project('foo', 'c')\nexecutable('app', 'app.c', c_args : '-DETC=\"' + get_option('prefix') / 'etc' + '\"', install : true)\n");
+    write("third_party/foo/src/app.c", "#include <stdio.h>\nint main(void) { puts(ETC); return 0; }\n");
+    auto r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("foo/meson/install/bin/app")}).value_or(""), "/install/etc\n");
+}
+
+TEST_F(MesonNativeTest, MESON002_ACommandMayNameTheFileThatAHostProgramLinksTo) {
+    // As Meson names the python3 that the one on PATH links to.
+    const std::string base = Join(ws, "..", "host-links-" + std::to_string(gopp::os::Getpid()));
+    MkdirAll(Join(base, "pkg"));
+    MkdirAll(Join(base, "path"));
+    CopyFile(jolt::testing::HelperProgram(), Join(base, "pkg/jttool-1.2"));
+    Symlink("jttool-1.2", Join(base, "pkg/jttool1.2"));
+    Symlink("jttool1.2", Join(base, "pkg/jttool"));
+    Symlink(Join(base, "pkg/jttool"), Join(base, "path/jttool"));
+    const std::string saved(gopp::os::Getenv("PATH").view());
+    gopp::os::Setenv("PATH", Join(base, "path") + jolt::testing::PathSep + saved);
+    write("build/rules/jttool.rules", "host jttool {\n  dirs = [\"" + Join(base, "pkg") + "\"]\n}\n");
+    write("third_party/foo/jolt.build", "task foo {\n  use rule.meson {\n    use host.jttool\n    use host.rm\n    srcdir = \"src\"\n  }\n}\n");
+    write("third_party/foo/src/in.txt", "text\n");
+    // jttool-1.2 is another name: a program may act by its name.
+    for (const std::string name : {"jttool", "jttool1.2", "jttool-1.2"}) {
+        write("third_party/foo/src/meson.build", "project('foo')\ncustom_target('t', input : 'in.txt', output : 'out.txt', command : ['" + Join(base, "pkg", name) +
+                                                     "', '__jolt-test', 'copy', '@INPUT@', '@OUTPUT@'], install : true, install_dir : 'share')\n");
+        auto r = run({"foo"});
+        EXPECT_EQ(r.exit_code, name == "jttool-1.2" ? 1 : 0) << name << errors(r) << printed;
+        if (name == "jttool-1.2") {
+            EXPECT_NE(errors(r).find("foo@linux-amd64-gcc meson.import"), std::string::npos) << errors(r);
+        } else {
+            EXPECT_EQ(readFile(out("foo/meson/install/share/out.txt")), "text\n") << name;
+        }
+    }
+    gopp::os::Setenv("PATH", saved);
+    RemoveAll(base);
+}
+
 TEST_F(MesonNativeTest, MESON002_S09_TheRegenerateEdgeIsntImported) {
     auto r = run({"pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

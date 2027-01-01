@@ -3026,6 +3026,29 @@ std::vector<std::pair<std::size_t, std::string>> librariesLoaded(const std::vect
 
 }  // namespace
 
+namespace {
+
+// The paths by which a build file may name the host program found at exe:
+// exe, and the files that it links to, one after the other, under its name,
+// also with a version (python3, python3.14), as Meson names the python3 it
+// finds. Not under another name: a program such as coreutils acts by it.
+std::vector<std::string> namesOfProgram(const std::string& exe) {
+    std::vector<std::string> out = {exe};
+    const std::string name = fileName(exe);
+    std::string at = exe;
+    for (int depth = 0; depth < 40; ++depth) {
+        auto [target, err] = os::Readlink(at);
+        if (err) break;
+        at = filepath::IsAbs(target) ? normal(target.str()) : normal(slash(parentPath(at), target.str()));
+        const std::string linked = fileName(at);
+        if (!linked.starts_with(name) || linked.find_first_not_of("0123456789.", name.size()) != std::string::npos) continue;
+        if (std::find(out.begin(), out.end(), at) == out.end()) out.push_back(at);
+    }
+    return out;
+}
+
+}  // namespace
+
 RunResult Executor::runImport(const RunRequest& req) {
     namespace native = cmake::native;
     RunResult res;
@@ -3050,7 +3073,7 @@ RunResult Executor::runImport(const RunRequest& req) {
             res.error = std::format("{}: {}", req.name, *e);
             return res;
         }
-        hostPaths.emplace_back(std::get<Host>(h).exe, "host." + name);
+        for (auto& path : namesOfProgram(std::get<Host>(h).exe)) hostPaths.emplace_back(std::move(path), "host." + name);
     }
     // Where the configure job saw its dependencies' install trees, at
     // fixed paths: paths below them are files of their artifacts
@@ -3128,6 +3151,7 @@ RunResult Executor::runImport(const RunRequest& req) {
     cmake::ninja::ImportOptions o;
     o.source_dir = native::Seen(native::SourceDir);
     o.build_dir = seenBuild;
+    o.install_dir = windows ? "J:/install" : "/install";
     o.windows = windows;
     if (auto t = job.fields.find("targets"); t != job.fields.end()) {
         for (const auto& v : t->second.items) o.targets.push_back(v.Plain());
@@ -3232,7 +3256,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
             res.error = std::format("{}: {}", req.name, *e);
             return res;
         }
-        hostPaths.emplace_back(std::get<Host>(found).exe, "host." + h);
+        for (auto& path : namesOfProgram(std::get<Host>(found).exe)) hostPaths.emplace_back(std::move(path), "host." + h);
     }
 
     // Where its dependencies' artifacts are staged, as the jobs that

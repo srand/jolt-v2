@@ -163,6 +163,10 @@ struct ImportOptions {
     // the toolchain's or the host programs' (NINJA-001 rule 6).
     std::vector<std::string> workspaces;
     std::vector<std::string> allowed_dirs;
+    // Where the project installs to (/install), which doesn't exist when an
+    // edge runs: a command may name a path below it, as text that it compiles
+    // into a program, but an edge has no file there (CMAKE-002 rule 7).
+    std::string install_dir;
     // For rule.ninja, whether the execution platform is Windows: then
     // absolute paths are those with a drive letter (C:\) or of the form
     // \\server\share, and on every edge, as on one with deps = msvc, a
