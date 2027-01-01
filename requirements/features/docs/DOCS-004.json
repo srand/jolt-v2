@@ -3,22 +3,22 @@
   "title": "Jolt's user documentation has a page that takes a recipe author from an empty workspace to a program built with packages of joltpkgs",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A recipe author whose program needs third-party libraries such as fmt or zlib finds in Jolt's own documentation that joltpkgs has recipes for them, and how to use those, so that they don't write recipes of their own or learn of joltpkgs by chance.",
   "preconditions": [
     "The joltpkgs repository, https://github.com/srand/joltpkgs, is public."
   ],
   "rules": [
-    "The user documentation (docs/) has one page about using packages from joltpkgs, with an entry of its own in mkdocs.yml's nav. The introduction (docs/index.md, \"Where to go next\") and the pages C and C++ and System libraries link to it.",
+    "The user documentation (docs/) has one page about using packages from joltpkgs, with an entry of its own at the top level of mkdocs.yml's nav, after Editor support. The introduction (docs/index.md, \"Where to go next\") and the pages C and C++ and System libraries link to it.",
     "The page says at its start what joltpkgs is: a repository of recipes, separate from Jolt, that download the sources of third-party packages and build them. It says when to use it and when to use a library installed on the machine instead (syslib), and links to System libraries.",
     "The page says what joltpkgs supports: Linux amd64 with gcc, and the oldest Jolt release that works with the joltpkgs revision the page names.",
     "The page has one complete example: every file of a small workspace, each with its path, in which a C++ program requires a package, the commands that build and run the program, and what the program prints. The example includes joltpkgs as the archive of a revision, with that revision's real URL and SHA-256, so that a reader who copies the files changes nothing in them.",
-    "The page explains the two ways to include joltpkgs, as an archive pinned by its URL and SHA-256 and as a directory of the workspace, and when to choose which. It shows how to move to another revision: where the commit comes from, and the command that prints the archive's SHA-256.",
+    "The page explains the two ways to include joltpkgs, first as an archive pinned by its URL and SHA-256, then as a directory of the workspace, and when to choose which. It shows how to move to another revision: where the commit comes from, and the command that prints the archive's SHA-256.",
     "The page says that the packages are built in the reader's own configurations, with their toolchain, and that a package is built once and then taken from the local or shared cache while nothing that influences it changes.",
     "The page says that a package's build runs host programs, such as cmake and ninja, which the machine that runs the job provides, a cluster's workers included. It shows the error of a missing one and what to do about it, and how a workspace that includes joltpkgs as a directory takes them all from joltpkgs' shell.nix.",
     "The page shows how to choose the shared form of a library ({ shared = true }), says that a library is static by default, and warns that a program must use one form of a package throughout, as mixing them gives no error.",
     "The page says what happens when a task of the reader's has the name of a package: an error naming both tasks if joltpkgs is included as a directory; the reader's task in the package's place, with a note naming both, if it is included as an archive. It shows the include entry with a namespace, and the requires entry that goes with it, as the way to have both.",
-    "The page says that a joltpkgs revision has one version of each package, and that another version comes with another revision. Where it mentions overriding a package, it says that joltpkgs doesn't promise that the result works, and links to Overriding included tasks.",
+    "The page says that a joltpkgs revision has one version of each package, and that another version comes with another revision. A short note on overriding a package, such as its version, says that joltpkgs doesn't promise that the result works, and links to Overriding included tasks.",
     "The page doesn't repeat what changes with joltpkgs' revisions: the list of packages, the host programs of each package, and the packages known to fail. It links to joltpkgs' README.md for them.",
     "The page explains each term of Jolt where it first uses it, or links to the page that explains it, and links to the reference pages Including another workspace, Remote includes and Namespaces for the full rules."
   ],
@@ -38,12 +38,7 @@
     "required": [
       "manual"
     ],
-    "notes": "Manual: a reviewer follows the page on Linux amd64 with a released Jolt and an empty cache, runs the commands of S01 to S06, confirms the other rules by reading, and records the Jolt release and the joltpkgs revision used; mkdocs build --strict reports no broken link. The example needs the network, which the tests of the gates don't have. What joltpkgs itself promises is specified in its own requirements (USE-001 and PKG-001 to PKG-005 of https://github.com/srand/joltpkgs); the includes are DSL-022, DSL-024 and DSL-030, host programs DSL-015."
+    "notes": "Manual: a reviewer follows the page on Linux amd64 with a released Jolt and an empty cache, runs the commands of S01 to S06, confirms the other rules by reading, and records the Jolt release and the joltpkgs revision used; mkdocs build --strict reports no broken link. The example needs the network, which the tests of the gates don't have. What joltpkgs itself promises is specified in its own requirements (USE-001 and PKG-001 to PKG-005 of https://github.com/srand/joltpkgs); the includes are DSL-022, DSL-024 and DSL-030, host programs DSL-015. User's decisions 2027-01-01: after Editor support in the nav; a note on overriding; approved with the recommended answers otherwise: a manual check, repeated when the page's revision changes, and the archive form shown first."
   },
-  "open_questions": [
-    "Where does the page go? Recommended: one page, \"Third-party packages (joltpkgs)\", at the top level of the nav after the section Builtin rules guide, as joltpkgs isn't part of Jolt. Alternatives: a page in the Builtin rules guide beside System libraries, or a section of several pages.",
-    "Is a manual check enough (verification.required)? Recommended: yes, repeated when the page's revision changes. The alternative is a script in build.yml, which has the network, that builds the page's example on every push; it would find a Jolt change that breaks the example, and would add a download from GitHub and the package's sources to that workflow.",
-    "Does the page show the include as an archive first, as rule 4 says? Recommended: yes, as it needs no copy in the reader's repository. joltpkgs' README.md shows the directory first, and only the directory form can use joltpkgs' shell.nix as the README describes.",
-    "Does the page mention overriding a package, such as its version (rule 10)? Recommended: a short note, as the page Overriding included tasks already uses such an override as its example, while joltpkgs promises nothing for it and calls the <name>.src tasks internal."
-  ]
+  "open_questions": []
 }
