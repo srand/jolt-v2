@@ -3106,8 +3106,10 @@ RunResult Executor::runImport(const RunRequest& req) {
     inf.run.push_back(std::move(targets));
     // What its result holds: since 3, an edge that reads a thin archive
     // reads the archive's members; 5 with a shared dependency, an edge that
-    // runs a program reads the dependencies' shared libraries it loads.
-    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, sharedDeps ? "5" : "3", {}}});
+    // runs a program reads the dependencies' shared libraries it loads; since
+    // 6 (7 with a shared dependency), an edge reads the files it names that
+    // the configure step read too.
+    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, sharedDeps ? "7" : "6", {}}});
     for (const auto& name : job.hosts) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "host", {}}, {ident::ArgPart::Kind::text, name, {}}});
     for (const auto& [path, placeholder] : hostPaths) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});

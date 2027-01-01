@@ -4415,6 +4415,10 @@ requirements:
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.CMAKE002_S18_AnEdgeRunsADependencysProgramWithItsSharedLibraries
       - kind: unit
         ref: tests/ninja/ninja_test.cpp#CMAKE002.ACommandMayNameTheInstallDirectoryButAnEdgeHasNoFileThere
+      - kind: unit
+        ref: tests/ninja/ninja_test.cpp#CMAKE002.AnEdgeReadsASourceFileThatTheConfigureStepReadToo
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002_AnEdgeReadsAFileThatConfigureReadToo
   - id: MESON-001
     implementation:
       - src/meson/meson.hpp

@@ -366,6 +366,25 @@ TEST_F(CMakeNativeTest, CMAKE002_S06_ACustomCommandRunsADeclaredHostProgram) {
     EXPECT_TRUE(ran(r, edge("gen.h"))) << printed;
 }
 
+TEST_F(CMakeNativeTest, CMAKE002_AnEdgeReadsAFileThatConfigureReadToo) {
+    // As LLVM's script that writes VCSRevision.h includes a module that its
+    // CMakeLists.txt includes too.
+    write("third_party/foo/jolt.build", "task foo {\n  use rule.cmake { srcdir = \"src\" }\n}\n");
+    write("third_party/foo/src/CMakeLists.txt",
+          "cmake_minimum_required(VERSION 3.20)\nproject(foo NONE)\ninclude(both.cmake)\n"
+          "add_custom_command(OUTPUT x.txt DEPENDS gen.cmake both.cmake COMMAND ${CMAKE_COMMAND} -DOUT=x.txt -P ${CMAKE_CURRENT_SOURCE_DIR}/gen.cmake)\n"
+          "add_custom_target(x ALL DEPENDS x.txt)\ninstall(FILES ${CMAKE_CURRENT_BINARY_DIR}/x.txt DESTINATION share)\n");
+    write("third_party/foo/src/both.cmake", "set(TEXT one)\n");
+    write("third_party/foo/src/gen.cmake", "include(${CMAKE_CURRENT_LIST_DIR}/both.cmake)\nfile(WRITE ${OUT} ${TEXT})\n");
+    auto r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(out("foo/cmake/install/share/x.txt")), "one");
+    write("third_party/foo/src/both.cmake", "set(TEXT two)\n");
+    r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(out("foo/cmake/install/share/x.txt")), "two");
+}
+
 TEST_F(CMakeNativeTest, CMAKE002_S07_ACustomCommandThatRunsAProgramTheTaskDoesntGrantFails) {
     if (!pythonProject()) GTEST_SKIP() << "python3 isn't on PATH";
     auto r = run({"mini@linux-amd64-gcc"});
