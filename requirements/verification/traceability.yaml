@@ -4421,6 +4421,10 @@ requirements:
         ref: tests/ninja/ninja_test.cpp#CMAKE002.AnEdgeReadsASourceFileThatTheConfigureStepReadToo
       - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002_AnEdgeReadsAFileThatConfigureReadToo
+      - kind: unit
+        ref: tests/cmake/native_test.cpp#CMAKE002.Rule9_ACustomCommandThatOnlyMakesLinksRunsInTheJobThatBuildsTheirTarget
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002_LinksThatACustomCommandMakesAreInTheArtifactOfWhatTheyName
   - id: MESON-001
     implementation:
       - src/meson/meson.hpp

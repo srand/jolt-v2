@@ -575,6 +575,45 @@ std::vector<std::string> TargetFiles(const Graph& g, const ImportOptions& o) {
     return out;
 }
 
+namespace {
+
+// The parts of a command joined by &&, as CMake writes a custom command.
+std::vector<std::string> joined(const std::string& command) {
+    std::vector<std::string> out;
+    for (std::size_t from = 0;;) {
+        const std::size_t at = command.find(" && ", from);
+        out.push_back(command.substr(from, at == std::string::npos ? at : at - from));
+        if (at == std::string::npos) return out;
+        from = at + 4;
+    }
+}
+
+// What a custom command's links name, each as an absolute path, if all that
+// the command does is make links with cmake -E create_symlink, as LLVM makes
+// llvm-strip, a link to llvm-objcopy; else none. Names in quotes, which
+// those of targets rarely need, are not read.
+std::vector<std::string> createdLinksTargets(const Edge& e, const std::string& build_dir) {
+    std::vector<std::string> out;
+    if (e.command.find(" -E create_symlink ") == std::string::npos || e.command.find_first_of("'\"\\$`;|<>") != std::string::npos) return out;
+    std::string cwd = build_dir;
+    for (const auto& part : joined(e.command)) {
+        std::istringstream in(part);
+        std::vector<std::string> words;
+        for (std::string w; in >> w;) words.push_back(w);
+        if (words.size() == 1 && words[0] == ":") continue;
+        if (words.size() == 2 && words[0] == "cd") {
+            cwd = absoluteFrom(cwd, words[1]);
+            continue;
+        }
+        if (words.size() != 5 || words[1] != "-E" || words[2] != "create_symlink") return {};
+        const std::string link = absoluteFrom(cwd, words[4]);
+        out.push_back(absoluteFrom(link.substr(0, link.rfind('/')), words[3]));
+    }
+    return out;
+}
+
+}  // namespace
+
 bool MakesLinksOnly(const Edge& e) {
     if (e.phony() || e.generator) return false;
     return e.command.find(" -E cmake_symlink_executable ") != std::string::npos || e.command.find(" -E cmake_symlink_library ") != std::string::npos;
@@ -590,6 +629,30 @@ Graph MergeLinkEdges(const Graph& g, const std::string& build_dir) {
     std::vector<bool> merged(out.edges.size(), false);
     for (std::size_t k = 0; k < out.edges.size(); ++k) {
         const Edge& links = out.edges[k];
+        if (links.phony() || links.generator) continue;
+        // A custom command that only makes links to the outputs of one edge.
+        if (const auto named = createdLinksTargets(links, build_dir); !named.empty()) {
+            auto it = producer.find(named.front());
+            if (it == producer.end() || it->second == k || merged[it->second]) continue;
+            Edge& target = out.edges[it->second];
+            if (target.phony() || target.generator) continue;
+            if (!std::all_of(named.begin(), named.end(), [&](const std::string& n) {
+                    auto p = producer.find(n);
+                    return p != producer.end() && p->second == it->second;
+                })) {
+                continue;
+            }
+            const std::size_t to = it->second;
+            for (const auto& p : links.outputs) {
+                if (std::find(target.outputs.begin(), target.outputs.end(), p) == target.outputs.end()) target.outputs.push_back(p);
+                producer[absolute(p)] = to;
+            }
+            // It reads nothing: its inputs are only what it waits for. The
+            // edge's command goes on in the build directory.
+            target.command += " && ( " + links.command + " )";
+            merged[k] = true;
+            continue;
+        }
         if (!MakesLinksOnly(links) || links.explicit_inputs == 0) continue;
         // The edge that produces the links' target: its explicit input.
         auto it = producer.find(absolute(links.inputs.front()));

@@ -385,6 +385,32 @@ TEST_F(CMakeNativeTest, CMAKE002_AnEdgeReadsAFileThatConfigureReadToo) {
     EXPECT_EQ(readFile(out("foo/cmake/install/share/x.txt")), "two");
 }
 
+TEST_F(CMakeNativeTest, CMAKE002_LinksThatACustomCommandMakesAreInTheArtifactOfWhatTheyName) {
+    // As LLVM makes llvm-strip, a link to llvm-objcopy, and copies scripts
+    // from directories of which the edges read no file.
+    write("third_party/foo/jolt.build", "task foo {\n  use rule.cmake { srcdir = \"src\" }\n}\n");
+    write("third_party/foo/src/CMakeLists.txt",
+          "cmake_minimum_required(VERSION 3.20)\nproject(foo C)\nset(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)\n"
+          "add_subdirectory(tool)\nadd_subdirectory(script)\n");
+    write("third_party/foo/src/tool/CMakeLists.txt",
+          "add_executable(tool main.c)\n"
+          "add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/bin/alias COMMAND ${CMAKE_COMMAND} -E create_symlink tool ${CMAKE_BINARY_DIR}/bin/alias DEPENDS tool)\n"
+          "add_custom_target(alias ALL DEPENDS tool ${CMAKE_BINARY_DIR}/bin/alias)\n"
+          "install(PROGRAMS ${CMAKE_BINARY_DIR}/bin/alias DESTINATION bin)\ninstall(TARGETS tool)\n");
+    write("third_party/foo/src/tool/main.c", "int main(void) { return 0; }\n");
+    write("third_party/foo/src/script/CMakeLists.txt",
+          "add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/bin/script COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/script "
+          "${CMAKE_BINARY_DIR}/bin/script DEPENDS script)\n"
+          "add_custom_target(copied ALL DEPENDS ${CMAKE_BINARY_DIR}/bin/script)\ninstall(PROGRAMS ${CMAKE_BINARY_DIR}/bin/script DESTINATION bin)\n");
+    write("third_party/foo/src/script/script", "text\n");
+    auto r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(out("foo/cmake/install/bin/script")), "text\n");
+    auto [target, err] = gopp::os::Readlink(out("foo/cmake/install/bin/alias"));
+    ASSERT_FALSE(err) << err.Error();
+    EXPECT_EQ(target, "tool");
+}
+
 TEST_F(CMakeNativeTest, CMAKE002_S07_ACustomCommandThatRunsAProgramTheTaskDoesntGrantFails) {
     if (!pythonProject()) GTEST_SKIP() << "python3 isn't on PATH";
     auto r = run({"mini@linux-amd64-gcc"});
