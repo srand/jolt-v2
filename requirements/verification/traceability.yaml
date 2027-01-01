@@ -867,6 +867,12 @@ requirements:
         ref: tests/ident/macho_test.cpp#MachOTest.DSL015
       - kind: unit
         ref: tests/ident/macho_test.cpp#MachO.DSL015
+      # Rule 6, S12: what may be read, on Linux too; that Homebrew's
+      # Autotools work with it, on macOS (macos.yml).
+      - kind: unit
+        ref: tests/ident/homebrew_test.cpp#Homebrew.DSL015
+      - kind: acceptance
+        ref: tests/acceptance/autotools_test.cpp#AutotoolsTest.AUTOTOOLS001_S02_WithoutAConfigureScriptAutoreconfGeneratesOneInTheConfigureJob
   - id: IDENT-001
     # Rule 13, per machine: besides the identity's digest
     # (CachedToolchainIdentity, by size and modification time), what
@@ -1402,6 +1408,12 @@ requirements:
       - src/sandbox/sandbox.cpp
       - src/ident/fingerprint.cpp
     evidence:
+      # Rule 14, macOS, S39: what of dsymutil's isn't reported, and a link
+      # that runs it in a build that audits (macos.yml).
+      - kind: unit
+        ref: tests/cxx/split_debug_test.cpp#CxxSplitDebug.SANDBOX001_S39_OnlyDsymutilsSearchForABundleIsNoViolation
+      - kind: acceptance
+        ref: tests/acceptance/split_debug_test.cpp#SplitDebugTest.CXX015_S08_OnMacosTheDebugInformationIsADsymBundle
       # Rule 14, macOS: S13, S31 and S34 as macOS logs them, on every OS; S32
       # to S36 also in the sandbox itself (SandboxTest, macos.yml).
       - kind: unit

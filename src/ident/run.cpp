@@ -1,5 +1,6 @@
 #include "ident/run.hpp"
 
+#include "dsl/rules.hpp"
 #include "files/paths.hpp"
 #include "ident/macho.hpp"
 #include "util/errors.hpp"
@@ -315,6 +316,33 @@ private:
 std::optional<std::string> interpreterOf(const std::string& exe) { return ElfReader(exe).Interpreter(); }
 
 }  // namespace
+
+std::vector<std::string> HomebrewData(const std::string& exe, const std::string& entry) {
+    const std::string bin = filepath::Dir(exe).str(), prefix = filepath::Dir(bin).str();
+    if (filepath::Base(bin).view() != "bin") return {};
+    auto [real, rerr] = filepath::EvalSymlinks(exe);
+    auto [realPrefix, perr] = filepath::EvalSymlinks(prefix);
+    if (rerr || perr || !real.view().starts_with(realPrefix.str() + "/Cellar/")) return {};
+    const std::string named = filepath::Join(bin, entry).str(), last = filepath::Base(named).str(), parent = filepath::Dir(named).str();
+    if (!named.starts_with(prefix + "/share/")) return {};
+    std::vector<std::string> out;
+    auto [list, lerr] = gopp::os::ReadDir(parent);
+    for (const auto& e : list) {
+        if (!dsl::GlobMatch(last, e->Name().str())) continue;
+        const std::string dir = filepath::Join(parent, e->Name()).str();
+        if (auto [info, err] = gopp::os::Stat(dir); err || !info->IsDir()) continue;
+        out.push_back(dir);
+        // A directory that several packages share holds links to their files.
+        auto [files, ferr] = gopp::os::ReadDir(dir);
+        for (const auto& f : files) {
+            const std::string link = filepath::Join(dir, f->Name()).str();
+            if (auto [target, err] = gopp::os::Readlink(link); err) continue;
+            if (auto [info, err] = gopp::os::Stat(link); !err) out.push_back(link);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
 
 std::variant<std::string, std::string> BehindStandIn(const std::string& exe) {
     using R = std::variant<std::string, std::string>;

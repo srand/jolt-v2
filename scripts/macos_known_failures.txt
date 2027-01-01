@@ -13,11 +13,3 @@ AutotoolsTest.AUTOTOOLS001_S17_TheFallbackUtilitiesNeedNoGrantAndOtherProgramsDo
 # In the job's private directory a file that wasn't declared doesn't exist,
 # which no audit reports.
 CMakeTestsTest.CMAKE003_S12_ATestThatReadsASourceFileOutsideTestDataFailsWithTheSandboxsError
-
-# Homebrew's aclocal looks for its files in /opt/homebrew/share, which holds
-# a link to those beside the program that the link /opt/homebrew/bin/aclocal
-# names. A job may read the latter only (DSL-015 rule 6).
-AutotoolsTest.AUTOTOOLS001_AProgramTheProjectInstallsIsInTheBinArtifact
-AutotoolsTest.AUTOTOOLS001_S02_WithoutAConfigureScriptAutoreconfGeneratesOneInTheConfigureJob
-AutotoolsTest.AUTOTOOLS001_S07_ConfigureFindsADependencysLibraryThroughJoltsPkgConfig
-AutotoolsTest.AUTOTOOLS001_S16_ConfigureFindsACCppDependencyWithoutPkgConfig

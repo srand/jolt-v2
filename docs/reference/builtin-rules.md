@@ -2528,6 +2528,13 @@ is relative to the directory of the program's executable. Where no directory
 matches cmake's and ctest's, as with Homebrew's CMake, their jobs read
 `../share/cmake`.
 
+On macOS, Homebrew keeps each program in a directory of its own and links
+it, and its data, from `/opt/homebrew/bin` and `/opt/homebrew/share`. Jobs
+that use such a program may read the directories of `/opt/homebrew/share`
+that its `dirs` name, too: for `../share/aclocal*`, for example,
+`/opt/homebrew/share/aclocal`, with the macro files that every installed
+package links there.
+
 | Name | Definition |
 | --- | --- |
 | `cmake` | `host cmake { dirs = ["../share/cmake-*"] }` |

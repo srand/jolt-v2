@@ -442,9 +442,9 @@ TEST_F(SplitDebugTest, CXX015_S08_OnMacosTheDebugInformationIsADsymBundle) {
     if (!OnMacOS) GTEST_SKIP() << "macOS only";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "clang++ or clang isn't on PATH";
-    // dsymutil looks for an application's bundle around the program, in every
-    // directory above it, which an audit reports (docs/macos-port.md).
-    audit = false;
+    // An audit doesn't report that dsymutil looks for an application's bundle
+    // in every directory above the program (SANDBOX-001 rule 14, S39).
+    audit = true;
     set("core", "  cxx.split_debug = true\n");
     set("app", "  cxx.split_debug = true\n");
     const std::string other = Join(base, "srv", "ws"), otherCache = Join(base, "cache2");

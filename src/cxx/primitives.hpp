@@ -404,6 +404,12 @@ std::optional<std::vector<dsl::Value>> WithoutPrecompiledHeader(const FieldValue
 // ID, as gdb and debuginfod look them up (rule 4).
 inline constexpr const char* ObjcopyPlaceholder = "toolchain.objcopy";
 inline constexpr const char* DsymutilPlaceholder = "toolchain.dsymutil";
+
+// Whether what the dsymutil step of a link was denied is its search for the
+// application bundle that the file it reads, linked, might be part of: to
+// list a directory above it (SANDBOX-001 rule 14). access is a
+// sandbox::Violation's.
+bool IsBundleSearch(const std::string& access, const std::string& target, const std::string& linked);
 inline constexpr const char* StripPlaceholder = "toolchain.strip";
 inline constexpr const char* SplitHelperPlaceholder = "cxx.split_helper";
 inline constexpr const char* BuildIdDir = ".build-id";

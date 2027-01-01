@@ -1997,6 +1997,12 @@ std::variant<Executor::Host, std::string> Executor::findHost(const std::string& 
     }
 #endif
     for (const auto& entry : entries) {
+#if defined(__APPLE__)
+        // By the paths of Homebrew's links too (DSL-015 rule 6).
+        if (besideExecutable(entry) && !h.path) {
+            for (auto& d : ident::HomebrewData(absoluteNormal(*exe), entry)) h.dirs.push_back(std::move(d));
+        }
+#endif
         std::string dir = entry;
         // Relative to the directory of the file the program resolves to;
         // the last part may hold * (DSL-015).
@@ -13058,6 +13064,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 places.push_back(canonical(slash(root, it->second.text)));
             }
             std::erase_if(r.violations, [&](const sandbox::Violation& v) { return cmake::native::IsMacCheck(v.access, v.target, places); });
+        }
+        // dsymutil's search for an application bundle (SANDBOX-001 rule 14).
+        if (!job.steps.empty() && job.kind == "cxx.link" && job.steps[k].first == "dsymutil") {
+            const std::string linked = slash(canonical(slash(stage, "out")), "linked");
+            std::erase_if(r.violations, [&](const sandbox::Violation& v) { return cxx::IsBundleSearch(v.access, v.target, linked); });
         }
 #endif
         if (testStep && !(r.timed_out || r.error || r.cancelled || !r.violations.empty() || !r.missing_emulators.empty())) {

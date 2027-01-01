@@ -75,6 +75,13 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 // alternatives says why there is none.
 std::variant<std::string, std::string> BehindStandIn(const std::string& exe);
 
+// What a job that runs exe may read besides its dirs entry, one relative to
+// the executable, where Homebrew installed exe (DSL-015 rule 6): if exe is
+// a link <prefix>/bin/<name> to a file below <prefix>/Cellar, the
+// directories of <prefix>/share that entry names relative to <prefix>/bin,
+// and the links directly in them. Sorted; none for any other exe.
+std::vector<std::string> HomebrewData(const std::string& exe, const std::string& entry);
+
 // The dynamic loader an ELF executable names, and the shared libraries it
 // loads, as the loader lists them (<loader> --list <exe>, which is what ldd
 // runs); nothing for a static executable or a file that isn't ELF. A

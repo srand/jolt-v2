@@ -1589,6 +1589,10 @@ std::optional<LibsAt> LinkLibsAt(std::span<const Value> run, std::size_t nldflag
     return LibsAt{at, false};
 }
 
+bool IsBundleSearch(const std::string& access, const std::string& target, const std::string& linked) {
+    return access == "list" && (target == "/" || linked.starts_with(target + "/"));
+}
+
 std::vector<std::string> SplitDebugPrograms(const std::string& toolchain, const std::string& target_os, const FieldValues& link_fields) {
     if (toolchain == "msvc" || !splits(link_fields)) return {};
     if (target_os == "macos") return {"dsymutil", "strip"};

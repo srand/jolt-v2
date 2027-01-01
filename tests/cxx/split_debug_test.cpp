@@ -256,3 +256,14 @@ TEST(CxxSplitDebug, CXX015_S06_ObjcopyReportsZstdInItsHelp) {
                                          "Select zlib if <format> is omitted\n"));
     EXPECT_FALSE(cxx::ObjcopySupportsZstd("usage: objcopy <in> <out>\n"));
 }
+
+TEST(CxxSplitDebug, SANDBOX001_S39_OnlyDsymutilsSearchForABundleIsNoViolation) {
+    const std::string linked = "/Users/u/cache/jobs/1/out/app";
+    for (const char* d : {"/", "/Users", "/Users/u/cache", "/Users/u/cache/jobs/1", "/Users/u/cache/jobs/1/out"}) {
+        EXPECT_TRUE(cxx::IsBundleSearch("list", d, linked)) << d;
+        EXPECT_FALSE(cxx::IsBundleSearch("read", d, linked)) << d;
+    }
+    for (const char* d : {"/Users/u/cach", "/Users/u/cache/jobs/2", "/Users/u/ws", "/Users/u/cache/jobs/1/out/app"}) {
+        EXPECT_FALSE(cxx::IsBundleSearch("list", d, linked)) << d;
+    }
+}
