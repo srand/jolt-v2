@@ -4,6 +4,7 @@
 #include "engine/sigexit.hpp"
 
 #include "files/sys.hpp"
+#include "util/clock.hpp"
 #include "util/errors.hpp"
 
 #include <gopp/chan.hpp>
@@ -225,7 +226,7 @@ namespace detail {
 struct CpuSlotsState {
     struct Waiter {
         int want = 1;
-        std::chrono::steady_clock::time_point start;
+        util::SteadyClock::time_point start;
         std::chrono::seconds starvation{60};
         bool starving = false;          // waited too long: holds back the others
         bool granted = false;           // slots holds its slots
@@ -298,7 +299,7 @@ struct CpuSlotsState {
     // a job back and memory is available, each job that its CPUs are free
     // for, oldest first. With mu held.
     void pass(int limit, bool memory) {
-        auto now = std::chrono::steady_clock::now();
+        auto now = util::SteadyClock::now();
         for (Waiter* w : waiters) {
             if (!w->starving && now - w->start > w->starvation) w->starving = true;
         }
@@ -446,9 +447,9 @@ bool EnoughMemory() {
 }
 
 BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation, const std::function<bool()>& abandoned,
-                                 std::optional<std::chrono::steady_clock::time_point> since) {
+                                 std::optional<util::SteadyClock::time_point> since) {
     n = std::clamp(n, 1, limit_);  // asking for more than -j gets -j
-    auto start = since ? *since : std::chrono::steady_clock::now();
+    auto start = since ? *since : util::SteadyClock::now();
     std::uint64_t me;
     {
         std::lock_guard lock(mu_);
@@ -458,7 +459,7 @@ BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation, const s
     for (;;) {
         {
             std::lock_guard lock(mu_);
-            if (!starving && std::chrono::steady_clock::now() - start > starvation) {
+            if (!starving && util::SteadyClock::now() - start > starvation) {
                 // Waiting too long: the build's other jobs wait for this one.
                 starving_.push_back(me);
                 starving = true;
@@ -503,11 +504,11 @@ std::optional<CpuGrant> CpuSlots::TryAcquire() {
 }
 
 CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation, const std::function<bool()>& abandoned,
-                           std::optional<std::chrono::steady_clock::time_point> since) {
+                           std::optional<util::SteadyClock::time_point> since) {
     auto st = state_;
     detail::CpuSlotsState::Waiter w;
     w.want = want;
-    w.start = since ? *since : std::chrono::steady_clock::now();
+    w.start = since ? *since : util::SteadyClock::now();
     w.starvation = starvation;
     {
         std::lock_guard lock(st->mu);
@@ -890,7 +891,7 @@ void Jobserver::release(JobserverGrant& g) {
 }
 
 CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus, std::chrono::seconds starvation, Jobserver* jobserver,
-                     const std::function<bool()>& abandoned, std::optional<std::chrono::steady_clock::time_point> since) {
+                     const std::function<bool()>& abandoned, std::optional<util::SteadyClock::time_point> since) {
     int n = static_cast<int>(std::clamp<std::int64_t>(cpus, 1, machine.Limit()));
     if (!build && jobserver) {
         // The jobserver's slots first, then as many of the machine's CPUs:
@@ -951,7 +952,7 @@ void JobTurns::Turn::Leave() {
 
 std::optional<JobTurns::Turn> JobTurns::Take(const std::function<bool()>& abandoned) {
     auto st = st_;
-    const auto asked = std::chrono::steady_clock::now();
+    const auto asked = util::SteadyClock::now();
     State::Waiter w;
     {
         std::lock_guard lock(st->mu);

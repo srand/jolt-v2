@@ -8,6 +8,7 @@
 #include "ident/nix.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
@@ -601,11 +602,11 @@ public:
             stored = jolt::sandbox::JoinOutput(parts);
         });
         auto r = exec.Run(req);
-        returned = std::chrono::steady_clock::now();
+        returned = jolt::util::SteadyClock::now();
         return r;
     }
     std::string stored;
-    std::chrono::steady_clock::time_point returned;
+    jolt::util::SteadyClock::time_point returned;
 
 private:
     std::string ws_;
@@ -620,10 +621,10 @@ private:
 TEST_F(ExecuteTest, ENGINE006_S41_AJobsOutputIsHandedOverWhileItRuns) {
     LiveOutput live(ws, Dir(ws));
     std::string got;
-    std::vector<std::pair<std::chrono::steady_clock::time_point, std::string>> chunks;
+    std::vector<std::pair<jolt::util::SteadyClock::time_point, std::string>> chunks;
     auto r = live.run({"drip", "1000", "one", "two"}, {}, [&](std::string_view t, bool) {
         got += t;
-        chunks.emplace_back(std::chrono::steady_clock::now(), std::string(t));
+        chunks.emplace_back(jolt::util::SteadyClock::now(), std::string(t));
     });
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_EQ(got, "one\ntwo\n");

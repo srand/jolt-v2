@@ -11,6 +11,7 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/workspace.hpp"
 #include "sec/testcert.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/crypto/tls.hpp>
@@ -406,7 +407,7 @@ TEST_F(GitTest, ENGINE003_ASecondInterruptStopsAFetchInProgress) {
     stall.store(true);
     const std::string name = "ryml_src@linux-amd64-gcc git rapidyaml";
     gopp::sync::Mutex printedMu;
-    std::optional<std::chrono::steady_clock::time_point> second, cancelledAt;
+    std::optional<jolt::util::SteadyClock::time_point> second, cancelledAt;
     SessionOptions o;
     o.cwd = ws;
     o.requests = {"ryml_src"};
@@ -415,7 +416,7 @@ TEST_F(GitTest, ENGINE003_ASecondInterruptStopsAFetchInProgress) {
     o.print = [&](const std::string& s) {
         std::lock_guard g(printedMu);
         printed += s;
-        if (s.find("cancelled " + name + " (") != std::string::npos) cancelledAt = std::chrono::steady_clock::now();
+        if (s.find("cancelled " + name + " (") != std::string::npos) cancelledAt = jolt::util::SteadyClock::now();
     };
     auto c = gopp::make_chan<int>(16);
     o.interrupts = c;
@@ -432,12 +433,12 @@ TEST_F(GitTest, ENGINE003_ASecondInterruptStopsAFetchInProgress) {
         if (++seen != 3) return;
         {
             std::lock_guard g(printedMu);
-            second = std::chrono::steady_clock::now();
+            second = jolt::util::SteadyClock::now();
         }
         c.trySend(1);
     };
     auto r = RunSession(o);
-    auto returned = std::chrono::steady_clock::now();
+    auto returned = jolt::util::SteadyClock::now();
     stall.store(false);
     std::lock_guard g(printedMu);
     EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;

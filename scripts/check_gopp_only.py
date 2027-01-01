@@ -56,6 +56,8 @@ THREADS = "go, channels, select, sync, time::Sleep, context"
 PROC = "os/exec, syscall::StartProcess with SysProcAttr"
 OS = "os, syscall, net, os/signal"
 TIME = "time::Now, time::Sleep"
+# Homebrew's GCC has the wall clock for it.
+CLOCK = "util::SteadyClock (util/clock.hpp)"
 ENV = "os::Getenv, os::Setenv, os::Unsetenv, os::Environ"
 
 # Headers whose every facility is ruled out. <mutex> and <shared_mutex> aren't
@@ -210,6 +212,7 @@ def strip(text, keep_strings=False):
 
 
 INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"])([^>"\n]+)[>"]', re.M)
+STEADY_RE = re.compile(r"\bchrono\s*::\s*(steady_clock|high_resolution_clock)\b")
 STD_RE = re.compile(r"\bstd\s*::\s*(?:(this_thread)\s*::\s*(sleep_for|sleep_until)|(" +
                     "|".join(sorted(STD_NAMES, key=len, reverse=True)) + r"))\b")
 CALL_RE = re.compile(r"\b(" + "|".join(sorted(CALLS, key=len, reverse=True)) + r")\s*\(")
@@ -276,6 +279,8 @@ def violations(text):
             found.append((line_of(code, m.start()), "std::this_thread::" + m.group(2), THREADS))
         else:
             found.append((line_of(code, m.start()), "std::" + m.group(3), STD_NAMES[m.group(3)]))
+    for m in STEADY_RE.finditer(code):
+        found.append((line_of(code, m.start()), "std::chrono::" + m.group(1), CLOCK))
     for m in CALL_RE.finditer(code):
         name = m.group(1)
         prefix = libc_call(code, m.start(), name)

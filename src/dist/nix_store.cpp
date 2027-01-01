@@ -4,6 +4,7 @@
 #include "ident/run.hpp"
 
 #include "files/sys.hpp"
+#include "util/clock.hpp"
 #include "util/text.hpp"
 
 #include <gopp/bufio.hpp>
@@ -522,7 +523,7 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
         }
     }
     Realised r;
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = util::SteadyClock::now();
     if (!unrooted.empty()) {
         auto missing = store_->Missing(unrooted);
         if (auto* e = std::get_if<std::string>(&missing)) return NixStore::Failure{"", *e};
@@ -566,13 +567,13 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
         // The Nix binary caches first in time, since a local store path may
         // reference store paths only they have; what they realise is
         // measured for the throughput from them.
-        const auto realising = std::chrono::steady_clock::now();
+        const auto realising = util::SteadyClock::now();
         if (auto f = store_->Realise(substitute)) return *f;
         for (const auto& n : substitute) r.bytes += paths.at(n)->nar_size;
         r.objects = substitute.size();
         if (!substitute.empty()) {
             r.ms = static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - realising).count());
+                std::chrono::duration_cast<std::chrono::milliseconds>(util::SteadyClock::now() - realising).count());
         }
         // Imports store paths, each after those of them it references, once
         // its NAR matches its record: from the shared cache, or those of
@@ -685,7 +686,7 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
     evict();
     save();
     if (r.objects == 0) {
-        r.ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        r.ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(util::SteadyClock::now() - start).count());
     }
     return r;
 }

@@ -2,6 +2,8 @@
 // Jolt build and worker on the machine.
 #pragma once
 
+#include "util/clock.hpp"
+
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
 
@@ -133,7 +135,7 @@ public:
     // them in the order they started to wait, as the machine's limit does.
     // Gives up, with no CPUs, once abandoned says so (ENGINE-003 rule 14).
     BuildCpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {},
-                          std::optional<std::chrono::steady_clock::time_point> since = std::nullopt);
+                          std::optional<util::SteadyClock::time_point> since = std::nullopt);
     // Takes one CPU of the build's limit if one is free and no job is held
     // back waiting for its CPUs, without waiting (ENGINE-005 rule 14).
     std::optional<BuildCpuGrant> TryAcquire();
@@ -276,7 +278,7 @@ public:
     // since, if set, is when the job became ready, where that was before
     // it asked: its wait counts from then.
     CpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {},
-                     std::optional<std::chrono::steady_clock::time_point> since = std::nullopt);
+                     std::optional<util::SteadyClock::time_point> since = std::nullopt);
     // Takes one CPU if one is free and no job is held back waiting for its
     // CPUs, without waiting, whatever the available memory: for a thread
     // that hashes files for the workspace index (ENGINE-005 rule 14).
@@ -301,7 +303,7 @@ private:
 CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus,
                      std::chrono::seconds starvation = std::chrono::seconds(60), Jobserver* jobserver = nullptr,
                      const std::function<bool()>& abandoned = {},
-                     std::optional<std::chrono::steady_clock::time_point> since = std::nullopt);
+                     std::optional<util::SteadyClock::time_point> since = std::nullopt);
 
 // The turns of the jobs that execute commands on this machine, in one
 // process (ENGINE-005): a job takes one when it starts, before it works
@@ -321,7 +323,7 @@ public:
     class Turn {
     public:
         Turn() = default;
-        Turn(std::shared_ptr<State> st, std::chrono::steady_clock::time_point asked) : st_(std::move(st)), asked_(asked) {}
+        Turn(std::shared_ptr<State> st, util::SteadyClock::time_point asked) : st_(std::move(st)), asked_(asked) {}
         Turn(Turn&& o) noexcept : st_(std::move(o.st_)), asked_(o.asked_) { o.st_ = nullptr; }
         Turn& operator=(Turn&& o) noexcept {
             if (this != &o) {
@@ -338,11 +340,11 @@ public:
         // Gives it up: the job that has waited longest for one has it.
         void Leave();
         // When its job asked for it.
-        std::chrono::steady_clock::time_point Asked() const { return asked_; }
+        util::SteadyClock::time_point Asked() const { return asked_; }
 
     private:
         std::shared_ptr<State> st_;
-        std::chrono::steady_clock::time_point asked_{};
+        util::SteadyClock::time_point asked_{};
     };
     // Waits for a turn. Nothing once abandoned says so, as a job cancelled
     // while it waits for its CPUs gets none (ENGINE-003 rule 14).

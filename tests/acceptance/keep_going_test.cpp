@@ -7,6 +7,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
@@ -320,7 +321,7 @@ TEST_F(KeepGoingTest, ENGINE018_S05_AFailureInAnotherTaskStopsTheShardsAndTheMer
 TEST_F(KeepGoingTest, ENGINE018_S06_AnInterruptCancelsTheMerge) {
     unittests("    sleep = \"60\"\n");
     auto seen = std::make_shared<int>(-1);
-    auto second = std::make_shared<std::optional<std::chrono::steady_clock::time_point>>();
+    auto second = std::make_shared<std::optional<jolt::util::SteadyClock::time_point>>();
     auto r = run({"unittests"}, [=](const BuildStatus& s) {
         if (*seen < 0) {
             // A shard's command must be running, not only listed as the
@@ -331,13 +332,13 @@ TEST_F(KeepGoingTest, ENGINE018_S06_AnInterruptCancelsTheMerge) {
             return 1;
         }
         if (++*seen != 2) return 0;
-        *second = std::chrono::steady_clock::now();
+        *second = jolt::util::SteadyClock::now();
         return 1;
     });
     // Measured from the second interrupt, not the build's start, which a
     // loaded machine delays: the shards' 60 s commands were stopped.
     ASSERT_TRUE(second->has_value()) << shown();
-    EXPECT_LT(std::chrono::steady_clock::now() - **second, std::chrono::seconds(40)) << "the shards were stopped";
+    EXPECT_LT(jolt::util::SteadyClock::now() - **second, std::chrono::seconds(40)) << "the shards were stopped";
     EXPECT_EQ(r.exit_code, 130) << errors(r) << shown();
     EXPECT_EQ(line("merged.xml"), "") << shown();
     EXPECT_FALSE(Exists(out("unittests/junit/merged.xml")));

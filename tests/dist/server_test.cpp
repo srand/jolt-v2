@@ -16,6 +16,7 @@
 #include "sec/token.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/context.hpp>
@@ -882,7 +883,7 @@ namespace {
 
 struct Files {
     std::string dir = filepath::Join(os::TempDir().str(), ("jolt-sched-" + std::to_string(os::Getpid()) + "-" +
-                                                                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).str();
+                                                                          std::to_string(jolt::util::SteadyClock::now().time_since_epoch().count()))).str();
     std::string cert, key;
     Files() {
         os::MkdirAll(dir, 0777);

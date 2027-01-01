@@ -10,6 +10,7 @@
 #include "ident/hash.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -248,9 +249,9 @@ TEST_F(ClientTest, CACHE002_FailureOfFollowsTheContract) {
 TEST_F(ClientTest, CACHE002_S10_ACacheThatDoesntAnswerFailsTheCallWithinTheTimeout) {
     jolt::testing::SilentServer silent;
     auto c = dial(silent.Url(), "jolt_x", certs::Ca1, std::chrono::milliseconds(300));
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     auto r = c->Lookup(jolt::cache::NewBuildId(), {{fp(5), std::nullopt}});
-    auto took = std::chrono::steady_clock::now() - start;
+    auto took = jolt::util::SteadyClock::now() - start;
     ASSERT_TRUE(std::holds_alternative<CallError>(r));
     EXPECT_EQ(FailureOf(std::get<CallError>(r), false), Failure::unreachable) << std::get<CallError>(r).String();
     EXPECT_LT(took, std::chrono::seconds(5));
@@ -596,9 +597,9 @@ TEST_F(ClientTest, CACHE002_AnInterruptStopsTheWaitingForUploads) {
         gopp::time::Sleep(200 * gopp::time::Millisecond);
         s->Drop();
     });
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     shared->Finish();
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(2500));
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, std::chrono::milliseconds(2500));
     shared->Upload("lib/link", fp(20));
     auto why = shared->WaitUploaded(fp(20));
     ASSERT_TRUE(why.has_value());
@@ -620,14 +621,14 @@ TEST_F(ClientTest, ENGINE003_AStoppedBuildCancelsAFetchAtOnce) {
         gopp::time::Sleep(200 * gopp::time::Millisecond);
         cancel();
     });
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     EXPECT_FALSE(shared->Fetch(fp(30), "j", ctx));
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(2000));
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, std::chrono::milliseconds(2000));
     EXPECT_TRUE(printed.lines.empty()) << printed.all();
     // Not tried once the build has stopped.
-    start = std::chrono::steady_clock::now();
+    start = jolt::util::SteadyClock::now();
     EXPECT_FALSE(shared->Fetch(fp(31), "j", ctx));
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, std::chrono::milliseconds(500));
     shared->Finish();
 }
 

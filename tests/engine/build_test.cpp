@@ -1,5 +1,6 @@
 // Tests of the job lifecycle and the build's end (ENGINE-003).
 #include "engine/build.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/runtime.hpp>
 #include <gopp/time.hpp>
@@ -242,7 +243,7 @@ TEST(ENGINE003, TheBuildEndsOnlyOnceItsJobsCallbacksHaveRun) {
     // The session that owns a build goes away when Run returns, so no
     // callback may still be running then.
     std::atomic<bool> done{false};
-    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo&, std::chrono::steady_clock::duration) {
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo&, jolt::util::SteadyClock::duration) {
                         sleepMs(50);
                         done = true;
                     }});
@@ -634,7 +635,7 @@ TEST(ENGINE003, FailIsIgnoredForAJobTheStopCancelled) {
 TEST(ENGINE003, AddCallsNoOtherJobsSkippedCallback) {
     std::atomic<bool> running{false}, waiting{false}, added{false}, holding{false}, underLock{false};
     std::atomic<int> skipped{0};
-    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo& j, std::chrono::steady_clock::duration) {
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo& j, jolt::util::SteadyClock::duration) {
         // compile has failed and cancelled parse, whose skipped callback is
         // called only after this returns.
         if (j.name == "compile") {

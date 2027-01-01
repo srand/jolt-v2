@@ -68,7 +68,8 @@ C++ file of `src/`, `tests/` or `cmd/` reaches the OS other than through go++ or
 blocks its thread: `<filesystem>`, `<fstream>`, `<thread>` and the like,
 `std::filesystem`, iostreams on files and the terminal, `std::thread` and
 `std::mutex`, C stdio and direct libc and POSIX calls (`::open(`,
-`::stat(`, `fork(`, ...). Comments and string literals don't count. It
+`::stat(`, `fork(`, ...), and `std::chrono::steady_clock`, which is the wall
+clock with Homebrew's GCC (`util::SteadyClock` replaces it). Comments and string literals don't count. It
 checks the sources the builds compile and the headers they include, and
 skips the files on `scripts/gopp_only_allowlist.txt`, those not yet
 migrated. That list only shrinks: a new file is never added to it, and the
@@ -459,7 +460,7 @@ Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario
 are named after its ID, for example `TEST(DSL001, S02_SyntaxErrorNamesFileLineColumn)`.
 
 Before writing a small helper, look where the shared ones are: `src/util/`
-(files, text, errors, exit codes, redaction), `src/cxx/fields.hpp` (a
+(files, text, errors, exit codes, redaction, the steady clock), `src/cxx/fields.hpp` (a
 primitive's field declarations, field access and command arguments),
 `src/dsl/config_file.hpp` (the programs' configuration files),
 `src/engine/job_attempt.hpp` (the staging, line and end of a job Jolt runs

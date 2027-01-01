@@ -60,6 +60,7 @@
 #include "keep/codec.hpp"
 #include "keep/store.hpp"
 #include "sec/client.hpp"
+#include "util/clock.hpp"
 #include "util/errors.hpp"
 #include "util/files.hpp"
 
@@ -214,7 +215,7 @@ public:
     explicit Session(const SessionOptions& opts)
         : opts_(opts),
           build_(Options{opts.keep_going, [this] { buildStopped(); },
-                         [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
+                         [this](const JobInfo& j, util::SteadyClock::duration d) { jobFinished(j, d); }}) {}
     // The client's offers end before what they read goes (DIST-001).
     ~Session() {
         finishKept();  // ENGINE-020
@@ -697,7 +698,7 @@ public:
     std::optional<Inspection> TakeInspection() { return inspectFound_ ? std::optional<Inspection>(std::move(inspection_)) : std::nullopt; }
 
     SessionResult Run() {
-        started_at_ = opts_.started.value_or(std::chrono::steady_clock::now());
+        started_at_ = opts_.started.value_or(util::SteadyClock::now());
         SessionResult res;
         auto found = FindWorkspace(opts_.cwd, opts_.cwd);
         if (auto* e = std::get_if<1>(&found)) return early(2, *e);
@@ -1095,7 +1096,7 @@ public:
                         // Under the print lock, so that no running line
                         // follows the line of a job that ended first.
                         std::lock_guard lock(printMu_);
-                        for (const auto& line : silent_.Due(std::chrono::steady_clock::now(), runningInterval_)) {
+                        for (const auto& line : silent_.Due(util::SteadyClock::now(), runningInterval_)) {
                             if (opts_.print) opts_.print(line);
                         }
                     }
@@ -1194,7 +1195,7 @@ public:
             std::lock_guard lock(logMu_);
             executed = !started_.empty();
         }
-        res.summary = summary(res, executed ? std::optional(std::chrono::steady_clock::now() - started_at_) : std::nullopt);
+        res.summary = summary(res, executed ? std::optional(util::SteadyClock::now() - started_at_) : std::nullopt);
         if (!res.summary.empty()) logOnly(res.summary + "\n");
         if (emailPlan_ && res.exit_code != 2) res.email = emailData(res);
         return res;
@@ -1232,11 +1233,11 @@ public:
     }
 
 private:
-    std::chrono::steady_clock::time_point started_at_;  // when jolt build started (ENGINE-006)
+    util::SteadyClock::time_point started_at_;  // when jolt build started (ENGINE-006)
 
     // "build succeeded in <time>", "build failed in <time>: <counts>" or,
     // without a time, "build failed: <counts>" (ENGINE-003, ENGINE-006).
-    static std::string summary(const SessionResult& r, std::optional<std::chrono::steady_clock::duration> took) {
+    static std::string summary(const SessionResult& r, std::optional<util::SteadyClock::duration> took) {
         std::string in = took ? " in " + TotalTimeText(*took) : std::string();
         if (r.exit_code == 0) return took ? "build succeeded" + in : std::string();
         if (r.exit_code == 2) return {};
@@ -1884,7 +1885,7 @@ private:
     std::vector<std::string> preLog_;           // nix.prepare's line, before log_ opened (ENGINE-006)
     std::string logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
-    std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
+    std::map<std::string, util::SteadyClock::time_point> started_;  // jobs whose command started, by name
     // Jobs on this machine whose commands succeeded and that gave their
     // CPUs back, by name: no more running (ENGINE-006 rule 14).
     std::set<std::string> gaveBack_;
@@ -2083,7 +2084,7 @@ private:
     // root is what /jolt/ws is there: the workspace root, or for a job of an
     // included workspace (DSL-022) its directory below it.
     void jobWrote(const std::string& name, std::string_view data, const std::string& workspaceDir = {}, const std::string& root = {}) {
-        silent_.Wrote(name, std::chrono::steady_clock::now());  // whatever the window shows
+        silent_.Wrote(name, util::SteadyClock::now());  // whatever the window shows
         if (!opts_.window || opts_.mute) return;
         window_.Write(name, inWorkspaceRoot(std::string(data), workspaceDir, root.empty() ? root_ : root));
     }
@@ -2117,7 +2118,7 @@ private:
 
     BuildStatus status() {
         BuildStatus s;
-        auto now = std::chrono::steady_clock::now();
+        auto now = util::SteadyClock::now();
         // The jobs' states, without copying them: the lookups that
         // succeeded and the running jobs are looked up afterwards, outside
         // the build's lock.
@@ -2181,7 +2182,7 @@ private:
     }
 
     // The verbose level's line for a job that doesn't execute a command.
-    void jobFinished(const JobInfo& j, std::chrono::steady_clock::duration d) {
+    void jobFinished(const JobInfo& j, util::SteadyClock::duration d) {
         // A failure the scheduler didn't apply the failure policy for
         // itself: the client stops the cluster's jobs (ENGINE-018 rule 11).
         if (j.state == State::failed && remote_) {
@@ -3606,10 +3607,10 @@ private:
         LineHold heldLine(*this, req.name);  // ENGINE-006 rule 14
         HeldCpus cpus(*this, req.name);
         local.hold_cpus = cpus.Hold();
-        const auto started = std::chrono::steady_clock::now();
+        const auto started = util::SteadyClock::now();
         RunResult r = executor_->Run(local);
         cancellableDone(cancel);
-        const auto ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+        const auto ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(util::SteadyClock::now() - started).count());
         if (r.cancelled || (r.error && cancel->Stopped())) {
             remote_->ClientReturned(job, attempt, std::format("{}: cancelled on the client: the build stopped", req.name));
             ctx.Cancel();
@@ -3945,7 +3946,7 @@ private:
         if (req.job && ExecutesCommands(req.job->kind)) {
             became = [this, name = req.name, started = req.started] {
                 if (started) started();
-                silent_.Started(name, std::chrono::steady_clock::now());
+                silent_.Started(name, util::SteadyClock::now());
             };
         }
         std::uint64_t job_id = remote_->Submit(wire, false, became, clientOnly,
@@ -3992,14 +3993,14 @@ private:
             // One that became running, cancelled by a second interrupt,
             // says so, as a job on this machine does (ENGINE-003, ENGINE-006
             // rules 2 and 16).
-            std::optional<std::chrono::steady_clock::time_point> since;
+            std::optional<util::SteadyClock::time_point> since;
             {
                 std::lock_guard lock(logMu_);
                 if (auto it = started_.find(req.name); it != started_.end()) since = it->second;
             }
             if (since) {
                 std::string text = std::format("cancelled {} ({})\n", req.name,
-                                               secondsText(std::chrono::duration<double>(std::chrono::steady_clock::now() - *since).count()));
+                                               secondsText(std::chrono::duration<double>(util::SteadyClock::now() - *since).count()));
                 emitJobLine(text, text);
             }
             ctx.Cancel();
@@ -8842,11 +8843,11 @@ private:
                 }
                 req.started = [this, name = req.name] {
                     std::lock_guard lock(logMu_);
-                    started_[name] = std::chrono::steady_clock::now();
+                    started_[name] = util::SteadyClock::now();
                 };
                 // Silent only while its commands run, and no more once they
                 // have ended, before its line (ENGINE-006 rule 30).
-                req.command_started = [this, name = req.name] { silent_.Started(name, std::chrono::steady_clock::now()); };
+                req.command_started = [this, name = req.name] { silent_.Started(name, util::SteadyClock::now()); };
                 req.command_ended = [this, name = req.name] { silent_.Ended(name); };
                 // What its command writes, in the output window while it
                 // runs (ENGINE-006 rule 29).

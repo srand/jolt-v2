@@ -9,6 +9,7 @@
 #include "sandbox/workspace.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sec/testcert.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/net.hpp>
 #include <gopp/os.hpp>
@@ -652,7 +653,7 @@ TEST_F(SharedCacheStopTest, ENGINE003_S15_AnInterruptCancelsARunningLookupAtOnce
     o.print = [&](const std::string& s) { dev.printed += s; };
     auto libRunning = std::make_shared<std::atomic<bool>>(false);
     auto held = std::make_shared<std::atomic<bool>>(false);
-    std::optional<std::chrono::steady_clock::time_point> sent;
+    std::optional<jolt::util::SteadyClock::time_point> sent;
     o.before_lookup = [&, libRunning, held](const std::string& name) {
         if (name != toolJob) return;
         for (int k = 0; k < 200 && !*libRunning; ++k) gopp::time::Sleep(50 * gopp::time::Millisecond);
@@ -664,11 +665,11 @@ TEST_F(SharedCacheStopTest, ENGINE003_S15_AnInterruptCancelsARunningLookupAtOnce
         if (sent || !*held) return;
         // Once tool's lookup is waiting for the shared cache.
         gopp::time::Sleep(200 * gopp::time::Millisecond);
-        sent = std::chrono::steady_clock::now();
+        sent = jolt::util::SteadyClock::now();
         interrupts.trySend(1);
     };
     auto r = RunSession(o);
-    auto end = std::chrono::steady_clock::now();
+    auto end = jolt::util::SteadyClock::now();
     ASSERT_TRUE(sent) << dev.printed;
     EXPECT_EQ(r.exit_code, 130) << errors(r) << dev.printed;
     EXPECT_EQ(stateOf(r, "lookup", toolJob), State::cancelled) << errors(r) << dev.printed;
@@ -691,14 +692,14 @@ TEST_F(SharedCacheStopTest, ENGINE003_S16_AFailureCancelsADownloadFromTheSharedC
     stopWorkspace(dev, gate.Url(), "0", true);
     SessionOptions o = options(dev, {"lib", "tool"}, server->Token(Role::developer));
     gopp::sync::Mutex mu;
-    std::optional<std::chrono::steady_clock::time_point> failedAt, cancelledAt;
+    std::optional<jolt::util::SteadyClock::time_point> failedAt, cancelledAt;
     const std::string failedLine = "failed lib@linux-amd64-gcc job f.txt";
     const std::string cancelledLine = "cancelled download " + toolJob + " (";
     o.print = [&](const std::string& s) {
         std::lock_guard g(mu);
         dev.printed += s;
-        if (!failedAt && s.find(failedLine) != std::string::npos) failedAt = std::chrono::steady_clock::now();
-        if (!cancelledAt && s.find(cancelledLine) != std::string::npos) cancelledAt = std::chrono::steady_clock::now();
+        if (!failedAt && s.find(failedLine) != std::string::npos) failedAt = jolt::util::SteadyClock::now();
+        if (!cancelledAt && s.find(cancelledLine) != std::string::npos) cancelledAt = jolt::util::SteadyClock::now();
     };
     auto libRunning = std::make_shared<std::atomic<bool>>(false);
     o.before_lookup = [&, libRunning](const std::string& name) {

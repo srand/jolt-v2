@@ -30,6 +30,7 @@
 #include "engine/discover.hpp"
 #include "files/paths.hpp"
 #include "ident/index.hpp"
+#include "util/clock.hpp"
 
 #include <gtest/gtest.h>
 
@@ -64,7 +65,7 @@ double cpuSeconds() {
     return static_cast<double>(ru.Utime.Nano() + ru.Stime.Nano()) / 1e9;
 }
 
-double since(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
+double since(jolt::util::SteadyClock::time_point t) { return std::chrono::duration<double>(jolt::util::SteadyClock::now() - t).count(); }
 
 // The variable's value, or nothing if it isn't set.
 std::optional<std::string> env(std::string_view name) {
@@ -219,11 +220,11 @@ TEST(DIST001Bench, DISABLED_IndexWholeTree) {
         }
     }
 
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     double cpu0 = cpuSeconds();
     jolt::ident::WorkspaceIndex index{root, file};
 
-    auto t = std::chrono::steady_clock::now();
+    auto t = jolt::util::SteadyClock::now();
     index.ExpectWalk();
     jolt::engine::Build b;
     jolt::engine::DiscoverOptions o;
@@ -238,12 +239,12 @@ TEST(DIST001Bench, DISABLED_IndexWholeTree) {
 
     // The first thread hashes without a CPU only when none is free; here
     // each of the n threads has one.
-    t = std::chrono::steady_clock::now();
+    t = jolt::util::SteadyClock::now();
     Threads cpus(threads);
     auto stats = index.Complete(&cpus);
     double complete = since(t);
 
-    t = std::chrono::steady_clock::now();
+    t = jolt::util::SteadyClock::now();
     index.Save();
     double save = since(t);
 

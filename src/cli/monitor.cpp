@@ -6,6 +6,7 @@
 #include "engine/terminal.hpp"
 #include "files/inputs.hpp"
 #include "files/paths.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
@@ -274,7 +275,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
 
     WatchSet lastGood;  // the inputs of the last build whose evaluation succeeded
     std::set<std::string> changed;
-    auto lastChange = std::chrono::steady_clock::now();
+    auto lastChange = util::SteadyClock::now();
     // A watcher error: events lost start a build; any other ends jolt
     // monitor with code 1.
     std::optional<int> fatal;
@@ -287,7 +288,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         if (errors::Is(e, fsnotify::ErrEventOverflow)) {
             fmt::Println(err, "jolt monitor: file change notifications were lost: building again");
             changed.insert("(notifications lost)");
-            lastChange = std::chrono::steady_clock::now();
+            lastChange = util::SteadyClock::now();
             return true;
         }
         fmt::Println(err, "jolt monitor: {}", e.Error().view());
@@ -298,7 +299,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         if (!ok) return onError(nullptr, false);
         if (auto rel = watches.Changed(e)) {
             changed.insert(*rel);
-            lastChange = std::chrono::steady_clock::now();
+            lastChange = util::SteadyClock::now();
             return true;
         }
         return false;
@@ -312,7 +313,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         files::InputLog log;
         files::SetInputLog(&log);
         auto done = make_chan<int>(1);
-        const auto started = std::chrono::steady_clock::now();
+        const auto started = util::SteadyClock::now();
         bo.summary = std::make_shared<std::string>();
         bo.recipe_error = std::make_shared<bool>(false);
         go([bo, cwd, &out, &err, done] { done.trySend(Build(bo, cwd, out, err)); });
@@ -361,7 +362,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         // none: an error in the recipes, and a build whose jobs all hit
         // the cache (ENGINE-006 rule 10).
         if (bo.summary->empty()) {
-            const std::string took = engine::TotalTimeText(std::chrono::steady_clock::now() - started);
+            const std::string took = engine::TotalTimeText(util::SteadyClock::now() - started);
             if (code == 0) fmt::Println(err, "build succeeded in {}", took);
             else if (recipeError) fmt::Println(err, "build failed in {}: the recipes have errors", took);
             else fmt::Println(err, "build failed in {}", took);
@@ -386,7 +387,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
 
         // The next change, then 200 ms without one (rules 4 and 5).
         for (;;) {
-            auto now = std::chrono::steady_clock::now();
+            auto now = util::SteadyClock::now();
             if (!changed.empty() && now >= lastChange + quiet) break;
             bool stop = false;
             if (changed.empty()) {

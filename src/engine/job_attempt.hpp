@@ -6,6 +6,7 @@
 #include "cache/local.hpp"
 #include "engine/execute.hpp"
 #include "files/paths.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/context.hpp>
 
@@ -85,7 +86,7 @@ private:
     std::string fp_, dir_;
     std::unique_ptr<cache::Stage> held_;
     bool begun_ = false;
-    std::chrono::steady_clock::time_point start_;
+    util::SteadyClock::time_point start_;
 };
 
 }  // namespace jolt::engine

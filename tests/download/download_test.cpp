@@ -5,6 +5,7 @@
 #include "download/compressed.hpp"
 #include "sandbox/handler_gate.hpp"
 #include "sandbox/helper.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
@@ -414,9 +415,9 @@ TEST_F(HttpPrimitiveTest, ENGINE003_AStoppedContextEndsTheBodysReadAtOnceWithout
     auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
     options.ctx = ctx;
     auto timer = gopp::time::AfterFunc(std::chrono::milliseconds(300), cancel);
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
-    auto took = std::chrono::steady_clock::now() - start;
+    auto took = jolt::util::SteadyClock::now() - start;
     done->store(true);
     ASSERT_TRUE(e);
     EXPECT_LT(took, std::chrono::seconds(2)) << *e;

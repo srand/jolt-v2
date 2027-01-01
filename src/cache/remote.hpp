@@ -16,6 +16,7 @@
 
 #include "cache/client.hpp"
 #include "cache/local.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/context.hpp>
@@ -167,7 +168,7 @@ private:
     std::unique_ptr<Client> client_;
 
     gopp::sync::Mutex mu_;
-    std::optional<std::chrono::steady_clock::time_point> unreachable_since_;
+    std::optional<util::SteadyClock::time_point> unreachable_since_;
     bool warned_ = false;
     std::optional<bool> may_write_;
     gopp::sync::Mutex probe_mu_;

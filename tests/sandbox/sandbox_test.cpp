@@ -6,6 +6,7 @@
 #include "sandbox/seccomp.hpp"
 #endif
 #include "sandbox/netserver.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
@@ -178,15 +179,15 @@ TEST_F(SandboxTest, ENGINE006_S38_StdoutAndStderrAreKeptApartInTheOrderRead) {
 
 TEST_F(SandboxTest, ENGINE006_ACommandsOutputIsHandedOverAsItIsWritten) {
     // drip 1000 one err:two three: three parts, 1000 ms apart.
-    std::vector<std::tuple<std::string, bool, std::chrono::steady_clock::time_point>> parts;
+    std::vector<std::tuple<std::string, bool, jolt::util::SteadyClock::time_point>> parts;
     gopp::sync::Mutex mu;
     Spec s = spec({"drip", "1000", "one", "err:two", "three"});
     s.on_output = [&](std::string_view d, bool err) {
         std::lock_guard g(mu);
-        parts.emplace_back(std::string(d), err, std::chrono::steady_clock::now());
+        parts.emplace_back(std::string(d), err, jolt::util::SteadyClock::now());
     };
     Result r = jolt::sandbox::Run(s);
-    auto end = std::chrono::steady_clock::now();
+    auto end = jolt::util::SteadyClock::now();
     ASSERT_FALSE(r.error) << *r.error;
     ASSERT_EQ(r.exit_code, 0);
     std::string joined;

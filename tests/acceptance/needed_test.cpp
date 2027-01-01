@@ -7,6 +7,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -89,7 +90,7 @@ config linux-amd64-gcc {
     int verbosity = 0;
     std::optional<std::chrono::milliseconds> stageAfter;  // ENGINE-006; 1 s if unset
     std::string cwd;  // where jolt build runs; ws if empty
-    std::optional<std::chrono::steady_clock::time_point> started;  // when jolt build started, if not now
+    std::optional<jolt::util::SteadyClock::time_point> started;  // when jolt build started, if not now
     std::vector<std::pair<std::string, std::string>> defaults;  // jolt build -d (DSL-004)
     SessionResult run(std::vector<std::string> requests, bool force = false, std::string salt = {}) {
         printed.clear();
@@ -121,8 +122,8 @@ config linux-amd64-gcc {
         beforeResolve = [this, task, parent, line, delayed](const std::string& t, const std::string& p) {
             if (t != task || p != parent) return;
             delayed->store(true);
-            auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-            while (std::chrono::steady_clock::now() < until) {
+            auto until = jolt::util::SteadyClock::now() + std::chrono::seconds(2);
+            while (jolt::util::SteadyClock::now() < until) {
                 {
                     std::lock_guard lock(printMu);
                     if (printed.find(line) != std::string::npos) return;
@@ -973,13 +974,13 @@ TEST_F(NeededTest, ENGINE006_Rule14_AJobThatGaveItsCpusBackCountsAsSucceededNotR
             first = job;
             holding = true;
         }
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        auto deadline = jolt::util::SteadyClock::now() + std::chrono::seconds(20);
         for (;;) {
             {
                 std::lock_guard lock(mu);
                 if (shown) break;
             }
-            if (std::chrono::steady_clock::now() > deadline) break;
+            if (jolt::util::SteadyClock::now() > deadline) break;
             gopp::time::Sleep(gopp::time::Millisecond * 20);
         }
         std::lock_guard lock(mu);
@@ -1005,7 +1006,7 @@ static std::string lastLogLine(const std::string& ws) {
 }
 
 TEST_F(NeededTest, ENGINE006_S17_ABuildThatExecutedAJobEndsWithItsTotalTime) {
-    started = std::chrono::steady_clock::now() - std::chrono::milliseconds(80400);
+    started = jolt::util::SteadyClock::now() - std::chrono::milliseconds(80400);
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     // 80.4 s before the build, and the build's own time, a fraction of a

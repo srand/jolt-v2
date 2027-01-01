@@ -5,6 +5,7 @@
 
 #include "engine/build.hpp"
 #include "engine/session.hpp"
+#include "util/clock.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -22,7 +23,7 @@ struct ReportInput {
     std::vector<std::string> requests;    // as given; none for a bare jolt build (ENGINE-013)
     std::string host;                     // the client machine's host name
     std::chrono::system_clock::time_point started;
-    std::chrono::steady_clock::duration duration{};
+    util::SteadyClock::duration duration{};
     std::size_t failed_jobs = 0, cancelled_jobs = 0;
     std::vector<JobInfo> failed;          // the failed jobs, in the order they were added
     std::vector<std::string> errors;      // the build's errors, as printed

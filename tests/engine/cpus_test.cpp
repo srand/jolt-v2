@@ -4,6 +4,7 @@
 #include "files/paths.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/chan.hpp>
@@ -156,7 +157,7 @@ TEST_F(CpusTest, ENGINE005_Rule18_AJobReadyTooLongBeforeItAsksStartsBeforeNewerJ
     gopp::sync::WaitGroup big;
     big.Go([&] {
         // Starving after 60 s, of which 61 have passed.
-        CpuGrant g = AcquireCpus(slots, nullptr, 2, std::chrono::seconds(60), nullptr, {}, std::chrono::steady_clock::now() - std::chrono::seconds(61));
+        CpuGrant g = AcquireCpus(slots, nullptr, 2, std::chrono::seconds(60), nullptr, {}, jolt::util::SteadyClock::now() - std::chrono::seconds(61));
         bigGot = true;
     });
     for (int k = 0; k < 100 && !bigGot; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
@@ -183,7 +184,7 @@ TEST_F(CpusTest, ENGINE005_Rule18_AJobReadyTooLongBeforeItAsksStartsBeforeTheBui
     gopp::time::Sleep(std::chrono::milliseconds(50));
     gopp::sync::WaitGroup big;
     big.Go([&] {
-        CpuGrant g = AcquireCpus(slots, &build, 2, std::chrono::seconds(60), nullptr, {}, std::chrono::steady_clock::now() - std::chrono::seconds(61));
+        CpuGrant g = AcquireCpus(slots, &build, 2, std::chrono::seconds(60), nullptr, {}, jolt::util::SteadyClock::now() - std::chrono::seconds(61));
         bigGot = true;
     });
     for (int k = 0; k < 100 && !bigGot; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
@@ -208,7 +209,7 @@ TEST_F(CpusTest, ENGINE005_JobsTakeTurnsInTheOrderTheyAsked) {
     std::vector<JobTurns::Turn> got(4);
     gopp::sync::WaitGroup ts;
     for (int k = 0; k < 4; ++k) {
-        const auto before = std::chrono::steady_clock::now();
+        const auto before = jolt::util::SteadyClock::now();
         ts.Go([&, k, before] {
             auto t = turns.Take();
             ASSERT_TRUE(t);
@@ -280,11 +281,11 @@ TEST_F(CpusTest, ENGINE003_Rule14_AJobWaitingForItsTurnStopsWaitingWhenCancelled
     });
     for (int n = 0; n < 200 && turns.Waiting() != 2; ++n) gopp::time::Sleep(std::chrono::milliseconds(5));
     EXPECT_FALSE(gaveUp);
-    const auto at = std::chrono::steady_clock::now();
+    const auto at = jolt::util::SteadyClock::now();
     cancelled = true;
     for (int k = 0; k < 100 && !gaveUp; ++k) gopp::time::Sleep(std::chrono::milliseconds(10));
     EXPECT_TRUE(gaveUp) << "the cancelled job still waits after 1 s";
-    EXPECT_LT(std::chrono::steady_clock::now() - at, std::chrono::milliseconds(500));
+    EXPECT_LT(jolt::util::SteadyClock::now() - at, std::chrono::milliseconds(500));
     EXPECT_FALSE(laterGot);
     held->Leave();
     ts.Wait();
@@ -314,11 +315,11 @@ TEST_F(CpusTest, ENGINE003_Rule14_AJobWaitingForTheMachinesCpusStopsWaitingWhenC
     });
     gopp::time::Sleep(std::chrono::milliseconds(100));
     EXPECT_FALSE(gaveUp);
-    const auto at = std::chrono::steady_clock::now();
+    const auto at = jolt::util::SteadyClock::now();
     cancelled = true;
     for (int k = 0; k < 100 && !gaveUp; ++k) gopp::time::Sleep(std::chrono::milliseconds(10));
     EXPECT_TRUE(gaveUp) << "the cancelled job still waits after 1 s";
-    EXPECT_LT(std::chrono::steady_clock::now() - at, std::chrono::milliseconds(500));
+    EXPECT_LT(jolt::util::SteadyClock::now() - at, std::chrono::milliseconds(500));
     EXPECT_FALSE(laterGot);
     held = CpuGrant();  // the other process gives them back
     ts.Wait();

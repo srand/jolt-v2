@@ -6,6 +6,7 @@
 #include "engine/email_report.hpp"
 #include "engine/session.hpp"
 #include "engine/sigexit.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/fmt.hpp>
@@ -35,7 +36,7 @@ std::vector<std::string> RegionLines(const engine::BuildStatus& s, std::size_t r
 
 int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::Writer& err) {
     engine::SessionOptions opts;
-    opts.started = std::chrono::steady_clock::now();  // the total time counts from here (ENGINE-006)
+    opts.started = util::SteadyClock::now();  // the total time counts from here (ENGINE-006)
     opts.cwd = cwd;
     opts.keep_going = bo.keep_going;
     opts.force = bo.force;
@@ -119,13 +120,13 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     // exits (ENGINE-015 rule 6); a report that can't be sent is a warning,
     // and the exit code stays the build's (rule 11).
     if (r.email) {
-        if (auto warning = SendEmailReport(bo, r, startedAt, std::chrono::steady_clock::now() - *opts.started)) fmt::Println(err, "{}", *warning);
+        if (auto warning = SendEmailReport(bo, r, startedAt, util::SteadyClock::now() - *opts.started)) fmt::Println(err, "{}", *warning);
     }
     return r.exit_code;
 }
 
 std::optional<std::string> SendEmailReport(const BuildOptions& bo, const engine::SessionResult& r, std::chrono::system_clock::time_point started,
-                                           std::chrono::steady_clock::duration took) {
+                                           util::SteadyClock::duration took) {
     const engine::EmailData& d = *r.email;
     if (d.plan.when == dsl::EmailWhen::never) return std::nullopt;                       // rule 6
     if (r.exit_code == 0 && d.plan.when == dsl::EmailWhen::failure) return std::nullopt;  // when = "failure" (rule 6)

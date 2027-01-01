@@ -4,6 +4,7 @@
 #pragma once
 
 #include "download/progress.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/sync.hpp>
 
@@ -79,7 +80,7 @@ std::string TotalTimeText(std::chrono::duration<double> d);
 // Thread-safe.
 class SilentJobs {
 public:
-    using Clock = std::chrono::steady_clock;
+    using Clock = util::SteadyClock;
 
     // job's command starts at at.
     void Started(const std::string& job, Clock::time_point at);
@@ -129,7 +130,7 @@ std::vector<std::string> TransferLines(const std::vector<TransferStatus>& ts);
 // (ENGINE-006 rule 26). Thread-safe.
 class Transfers {
 public:
-    using Clock = std::chrono::steady_clock;
+    using Clock = util::SteadyClock;
 
     // ended is called when a transfer that was shown ends, so that its
     // line goes at once.

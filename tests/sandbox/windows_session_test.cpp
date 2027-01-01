@@ -4,6 +4,7 @@
 #include "sandbox/sandbox.hpp"
 
 #include "sandbox/helper.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
@@ -87,12 +88,12 @@ TEST_F(WindowsSessionTest, SANDBOX002_S12_EachJobHasItsOwnNamesAndTheMachineNone
 TEST_F(WindowsSessionTest, SANDBOX003_S02_ACommandPastItsLimitIsStopped) {
     Spec s = spec("late", {"sleep", "60"});
     s.timeout = std::chrono::milliseconds(300);
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = jolt::util::SteadyClock::now();
     Result r = jolt::sandbox::Run(s);
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_TRUE(r.timed_out);
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, std::chrono::seconds(5));
 }
 
 // cmd.exe starts a program that its command names by a path without quotes,

@@ -3,6 +3,7 @@
 
 #include "engine/build_mode.hpp"
 #include "engine/session.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/io.hpp>
@@ -96,6 +97,6 @@ int Build(const BuildOptions& opts, const std::string& cwd, gopp::io::Writer& ou
 // when = "failure" and it succeeded, or when = "never"; the warning to print if it couldn't
 // be sent to every recipient.
 std::optional<std::string> SendEmailReport(const BuildOptions& bo, const engine::SessionResult& r, std::chrono::system_clock::time_point started,
-                                           std::chrono::steady_clock::duration took);
+                                           util::SteadyClock::duration took);
 
 }  // namespace jolt::cli

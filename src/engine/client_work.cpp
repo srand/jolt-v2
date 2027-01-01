@@ -4,10 +4,11 @@
 #include <mutex>
 
 #include "engine/terminal.hpp"
+#include "util/clock.hpp"
 
 namespace jolt::engine {
 
-std::string JobTime(std::chrono::steady_clock::duration d) {
+std::string JobTime(util::SteadyClock::duration d) {
     return TotalTimeText(d);
 }
 
@@ -41,7 +42,7 @@ void Work::Pause() {
     std::lock_guard lock(owner_->mu_);
     auto it = owner_->running_.find(id_);
     if (it == owner_->running_.end() || !it->second.since) return;
-    it->second.took += std::chrono::steady_clock::now() - *it->second.since;
+    it->second.took += util::SteadyClock::now() - *it->second.since;
     it->second.since.reset();
 }
 
@@ -50,7 +51,7 @@ void Work::Resume() {
     std::lock_guard lock(owner_->mu_);
     auto it = owner_->running_.find(id_);
     if (it == owner_->running_.end() || it->second.since) return;
-    it->second.since = std::chrono::steady_clock::now();
+    it->second.since = util::SteadyClock::now();
 }
 
 ClientWork::ClientWork(std::function<void(const std::string&, int, const std::string&)> print, std::chrono::milliseconds stage_after)
@@ -66,7 +67,7 @@ std::shared_ptr<Work> ClientWork::Start(std::string kind, std::string name) {
     Running r;
     r.kind = std::move(kind);
     r.name = std::move(name);
-    r.since = std::chrono::steady_clock::now();
+    r.since = util::SteadyClock::now();
     running_.emplace(id, std::move(r));
     return std::make_shared<Work>(this, id);
 }
@@ -79,7 +80,7 @@ void ClientWork::end(std::uint64_t id) {
         if (it == running_.end()) return;
         r = std::move(it->second);
         running_.erase(it);
-        if (r.since) r.took += std::chrono::steady_clock::now() - *r.since;
+        if (r.since) r.took += util::SteadyClock::now() - *r.since;
         if (CountsAsJob(r.kind)) ++(r.cancelled ? cancelled_ : r.failed ? failed_ : succeeded_);
     }
     if (r.cancelled) {
@@ -101,7 +102,7 @@ void ClientWork::end(std::uint64_t id) {
 
 ClientWork::Counts ClientWork::Count() const {
     Counts c;
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = util::SteadyClock::now();
     std::lock_guard lock(mu_);
     c.succeeded = succeeded_;
     c.failed = failed_;

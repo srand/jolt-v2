@@ -31,6 +31,7 @@
 
 #include "cache.pb.hpp"
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
@@ -123,8 +124,8 @@ gopp::error endOf(Stream& s) {
 }
 
 bool eventually(const std::function<bool()>& pred, std::chrono::milliseconds limit = 20s) {
-    auto end = std::chrono::steady_clock::now() + limit;
-    while (std::chrono::steady_clock::now() < end) {
+    auto end = jolt::util::SteadyClock::now() + limit;
+    while (jolt::util::SteadyClock::now() < end) {
         if (pred()) return true;
         gopp::time::Sleep(10ms);
     }
@@ -371,7 +372,7 @@ struct Log : gopp::io::Writer {
 // before reading on after a given event.
 struct RecordingScheduler final : pb::WorkersServer {
     struct Received {
-        std::chrono::steady_clock::time_point at;
+        jolt::util::SteadyClock::time_point at;
         int call = 0;
         pb::WorkerEvent event;
     };
@@ -400,7 +401,7 @@ struct RecordingScheduler final : pb::WorkersServer {
             bool end = false, wait = false;
             {
                 std::lock_guard g(mu);
-                events.push_back({std::chrono::steady_clock::now(), call, *e});
+                events.push_back({jolt::util::SteadyClock::now(), call, *e});
                 end = call == 1 && endFirstCallAfter && endFirstCallAfter(*e);
                 wait = pauseAfter && pauseAfter(*e);
             }

@@ -12,6 +12,8 @@
 //     w.reset();  // "succeeded index . (0.3 s)"
 #pragma once
 
+#include "util/clock.hpp"
+
 #include <gopp/sync.hpp>
 
 #include <chrono>
@@ -27,7 +29,7 @@ namespace jolt::engine {
 
 // A duration as job lines write it: 0.4 s, 42 s, 1 min 9 s, as
 // TotalTimeText (ENGINE-006 rule 12).
-std::string JobTime(std::chrono::steady_clock::duration d);
+std::string JobTime(util::SteadyClock::duration d);
 
 class ClientWork;
 
@@ -112,8 +114,8 @@ private:
     struct Running {
         std::string kind;
         std::string name;
-        std::chrono::steady_clock::duration took{};  // before it was last paused
-        std::optional<std::chrono::steady_clock::time_point> since;  // running since, unless paused
+        util::SteadyClock::duration took{};  // before it was last paused
+        std::optional<util::SteadyClock::time_point> since;  // running since, unless paused
         bool did = false;
         bool failed = false;
         bool cancelled = false;

@@ -8,6 +8,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/hex.hpp>
@@ -591,10 +592,10 @@ TEST_F(GithubReleaseTest, PUBLISH001_Rule7_ServerErrorsFailAfterTheLastAttempt) 
 
 TEST_F(GithubReleaseTest, PUBLISH001_Rule7_ARateLimitIsWaitedForWhenItIsShort) {
     forced["GET /repos/acme/app/releases"] = Forced{429, 1, {{"Retry-After", "1"}}};
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = jolt::util::SteadyClock::now();
     auto r = run({"release.github"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+    EXPECT_GE(jolt::util::SteadyClock::now() - start, std::chrono::seconds(1));
 }
 
 TEST_F(GithubReleaseTest, PUBLISH001_Rule7_ALongRateLimitFailsNamingTheTime) {

@@ -13,6 +13,7 @@
 #include "engine/build_mode.hpp"
 #include "engine/terminal.hpp"
 #include "sandbox/sandbox.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 
@@ -239,7 +240,7 @@ struct SessionOptions {
     std::function<void(const std::string& line, const std::vector<sandbox::OutputPart>& output)> print_job;
     // When jolt build started, which the build's total time counts from
     // (ENGINE-006); when RunSession is called if unset.
-    std::optional<std::chrono::steady_clock::time_point> started;
+    std::optional<util::SteadyClock::time_point> started;
     // The local cache; its default location if empty (CACHE-001).
     std::string cache_dir;
     // Whether declared jobs are looked up and run; tests of evaluation turn

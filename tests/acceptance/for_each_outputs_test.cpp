@@ -7,6 +7,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
@@ -375,13 +376,13 @@ TEST_F(ForEachOutputsTest, ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackC
             std::lock_guard g(mu);
             holding = true;
         }
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        auto deadline = jolt::util::SteadyClock::now() + std::chrono::seconds(20);
         for (;;) {
             {
                 std::lock_guard g(mu);
                 if (held) break;
             }
-            if (std::chrono::steady_clock::now() > deadline) break;
+            if (jolt::util::SteadyClock::now() > deadline) break;
             gopp::time::Sleep(gopp::time::Millisecond * 20);
         }
         std::lock_guard g(mu);

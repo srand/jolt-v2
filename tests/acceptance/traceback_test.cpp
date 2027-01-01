@@ -17,6 +17,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/io.hpp>
@@ -290,8 +291,8 @@ TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndL
         const size_t paren = s.rfind(')');
         return paren != std::string::npos && paren + 2 < s.size() && s[paren + 2] == 'S';
     };
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!sleeping() && std::chrono::steady_clock::now() < deadline) gopp::time::Sleep(gopp::time::Millisecond);
+    const auto deadline = jolt::util::SteadyClock::now() + std::chrono::seconds(10);
+    while (!sleeping() && jolt::util::SteadyClock::now() < deadline) gopp::time::Sleep(gopp::time::Millisecond);
     ASSERT_TRUE(sleeping()) << ReadFile(stat);
     ASSERT_FALSE(p->Process->Signal(gopp::syscall::SIGQUIT_));
     // go++ prints the traceback on standard error.

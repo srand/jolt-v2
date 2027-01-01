@@ -1,5 +1,7 @@
 #include "engine/build.hpp"
 
+#include "util/clock.hpp"
+
 #include <gopp/runtime.hpp>
 
 #include <algorithm>
@@ -133,7 +135,7 @@ void Build::startReadyLocked() {
         job->info.state = State::running;
         job->interrupted = interrupted_;
         job->info.started = ++seq_;
-        job->info.start_time = std::chrono::steady_clock::now();
+        job->info.start_time = util::SteadyClock::now();
         ++active_;
         JobId id = job->info.id;
         auto run = job->spec.run;
@@ -236,7 +238,7 @@ void Build::stopped() {
     }
     for (auto& [info, stop] : ended) {
         if (stop) stop();
-        if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
+        if (opts_.on_finish) opts_.on_finish(info, util::SteadyClock::now() - info.start_time);
     }
     runSkipped();
 }
@@ -273,7 +275,7 @@ bool Build::settle(JobId id, JobError err) {
         runSkipped();
         return false;
     }
-    if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
+    if (opts_.on_finish) opts_.on_finish(info, util::SteadyClock::now() - info.start_time);
     // Also after a later failure, which may stop the jobs an earlier one
     // spared (ENGINE-018).
     stopped();

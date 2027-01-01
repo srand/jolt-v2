@@ -19,6 +19,7 @@
 #pragma once
 
 #include "ident/hash.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/sync.hpp>
 
@@ -252,7 +253,7 @@ private:
     // Set, after completed_, once the snapshot is made: from then on
     // snapshot_ and by_path_ don't change and are read without mu_.
     std::atomic<bool> ready_{false};
-    std::chrono::steady_clock::time_point walk_start_{};
+    util::SteadyClock::time_point walk_start_{};
     std::vector<std::pair<std::optional<IndexEntry>, std::vector<IndexEntry>>> listings_;
     std::vector<IndexEntry> snapshot_;  // the workspace, sorted in IndexOrder
     std::unordered_map<std::string_view, std::size_t> by_path_;  // snapshot_'s entries by path

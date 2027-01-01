@@ -20,6 +20,7 @@
 #include "sec/client.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/crypto/rand.hpp>
@@ -148,7 +149,7 @@ std::string str(const T& s) {
 // call, which confirms that Deregister arrived (DIST-002).
 constexpr std::chrono::milliseconds DeregisterWait{5000};
 
-std::uint64_t millis(std::chrono::steady_clock::duration d) {
+std::uint64_t millis(util::SteadyClock::duration d) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
 }
 
@@ -814,7 +815,7 @@ Outcome Worker::connect(int& code) {
 }
 
 void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
-    const auto staging = std::chrono::steady_clock::now();
+    const auto staging = util::SteadyClock::now();
     ptr<pb::AttemptId> id = a->Attempt;
     auto returned = [&](std::string cause) {
         pb::WorkerEvent r;
@@ -830,7 +831,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         r.Result->State = pb::JobState::FAILED;
         r.Result->Error = error;
         r.Result->Mismatch = mismatch;
-        r.Result->StagingMs = millis(std::chrono::steady_clock::now() - staging);
+        r.Result->StagingMs = millis(util::SteadyClock::now() - staging);
         finish(key, r);
     };
     if (!a->Description) return failed("the assignment has no job description");
@@ -1092,7 +1093,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         StageDependency(*wj, dep, files);
     }
     wj->req.after_failure = std::move(afterFailure);
-    stats.Ms = millis(std::chrono::steady_clock::now() - staging);
+    stats.Ms = millis(util::SteadyClock::now() - staging);
     heldChanged();
     if (stopped(key)) return finish(key, std::nullopt);
 
@@ -1224,7 +1225,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     }
 
     // ---- running (SANDBOX-001)
-    std::chrono::steady_clock::time_point started{};
+    util::SteadyClock::time_point started{};
     engine::RunRequest req = wj->req;
     req.cancel = [&] {
         std::lock_guard g(mu_);
@@ -1233,7 +1234,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     }();
     bool runningSent = false;
     req.started = [&] {
-        started = std::chrono::steady_clock::now();
+        started = util::SteadyClock::now();
         runningSent = true;
         pb::WorkerEvent e;
         e.Running = make_ptr<pb::AttemptRunning>();
@@ -1330,7 +1331,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     };
     if (!d.session_artifacts.empty()) req.session_out = [&](const std::string& out) { uploadSession(out); };
     engine::RunResult res = exec.Run(req);
-    const auto ended = std::chrono::steady_clock::now();
+    const auto ended = util::SteadyClock::now();
     // Nothing is sent after a cancel (CACHE-INV-002); otherwise what was
     // written goes before the command's result.
     if (stopped(key)) {
@@ -1381,7 +1382,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         e.Result->Attempt = id;
         e.Result->State = pb::JobState::SUCCEEDED;
         e.Result->Fingerprint = bytes(res.fingerprint);
-        e.Result->RunMs = started == std::chrono::steady_clock::time_point{} ? 0 : millis(ended - started);
+        e.Result->RunMs = started == util::SteadyClock::time_point{} ? 0 : millis(ended - started);
         e.Result->StagingMs = stats.Ms;
         // What an http.put or github.release job published, for the
         // client's line (PUBLISH-001 rules 4 and 6).
@@ -1431,7 +1432,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     e.Result->Attempt = id;
     e.Result->State = pb::JobState::SUCCEEDED;
     e.Result->Fingerprint = bytes(res.fingerprint);
-    e.Result->RunMs = started == std::chrono::steady_clock::time_point{} ? 0 : millis(ended - started);
+    e.Result->RunMs = started == util::SteadyClock::time_point{} ? 0 : millis(ended - started);
     e.Result->StagingMs = stats.Ms;
     // A check job's answer, for the client's line (DSL-044 rule 9).
     e.Result->Detail = gopp::string(res.detail);

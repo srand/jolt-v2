@@ -25,6 +25,7 @@
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
 #include "sec/testcert.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -80,8 +81,8 @@ struct Log : gopp::io::Writer {
 };
 
 bool eventually(const std::function<bool()>& pred, std::chrono::milliseconds limit = 30s) {
-    auto end = std::chrono::steady_clock::now() + limit;
-    while (std::chrono::steady_clock::now() < end) {
+    auto end = jolt::util::SteadyClock::now() + limit;
+    while (jolt::util::SteadyClock::now() < end) {
         if (pred()) return true;
         gopp::time::Sleep(20ms);
     }

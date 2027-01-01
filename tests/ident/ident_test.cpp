@@ -4,6 +4,7 @@
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gtest/gtest.h>
 
@@ -1014,9 +1015,9 @@ TEST(ENGINE003, OutputKillsItsProcessGroupOnceItsContextIsDone) {
     o.own_group = true;
     int status = 0;
     o.wait_status = &status;
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     auto out = jolt::ident::Output(jolt::testing::Helper({"sleep", "60"}), o);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, std::chrono::seconds(10));
     EXPECT_FALSE(out);
 #if defined(_WIN32)
     // Its job object terminated, with exit code 1 (Windows has no signals).
@@ -1036,9 +1037,9 @@ TEST(ENGINE003, OutputKillsWhatItsProgramStartedOnceItsContextIsDone) {
     jolt::ident::OutputOptions o;
     o.ctx = ctx;
     o.own_group = true;
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     auto out = jolt::ident::Output(jolt::testing::Helper({"spawn-sleep", "60", "60"}), o);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, std::chrono::seconds(10));
     EXPECT_FALSE(out);
 }
 

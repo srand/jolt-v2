@@ -2,6 +2,7 @@
 
 #include "engine/client_work.hpp"
 #include "engine/machine.hpp"
+#include "util/clock.hpp"
 #include "util/text.hpp"
 
 #include <format>
@@ -44,7 +45,7 @@ void JobAttempt::Begin() {
     if (begun_) return;
     begun_ = true;
     if (req_.started) req_.started();
-    start_ = std::chrono::steady_clock::now();
+    start_ = util::SteadyClock::now();
 }
 
 bool JobAttempt::Stage(const std::string& fp, std::initializer_list<const char*> dirs) {
@@ -60,7 +61,7 @@ bool JobAttempt::Stage(const std::string& fp, std::initializer_list<const char*>
     return true;
 }
 
-std::string JobAttempt::Took() const { return TotalTimeText(std::chrono::steady_clock::now() - start_); }
+std::string JobAttempt::Took() const { return TotalTimeText(util::SteadyClock::now() - start_); }
 
 RunResult JobAttempt::Failed(const std::string& why) {
     if (o_.stop && o_.stop->Stopped()) {

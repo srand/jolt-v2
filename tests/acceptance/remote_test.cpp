@@ -24,6 +24,7 @@
 #include "sec/testcert.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/context.hpp>
@@ -886,11 +887,11 @@ TEST_F(RemoteTest, ENGINE006_S42_AWorkersJobIsInTheWindowWhileItRuns) {
     const std::string expected = "pair@linux-amd64-gcc job pair.txt: " + ws + "/two/a.txt: step 1 of 3";
     gopp::sync::Mutex mu;
     bool seen = false;
-    const auto started = std::chrono::steady_clock::now();
+    const auto started = jolt::util::SteadyClock::now();
     onStatus = [&](const BuildStatus& s) {
         std::lock_guard g(mu);
         if (!s.window.empty() && s.window.back() == expected && !contains(printedNow(), "succeeded pair@")) seen = true;
-        if (seen || std::chrono::steady_clock::now() - started > 20s) w.Release();
+        if (seen || jolt::util::SteadyClock::now() - started > 20s) w.Release();
     };
     auto r = build({"pair"}, ciToken);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -909,7 +910,7 @@ TEST_F(RemoteTest, ENGINE006_Rule14_AWorkersJobCountsAsSucceededOnceItsCommandSu
     gopp::sync::Mutex mu;
     std::optional<BuildStatus> held;  // a status while the worker holds the upload
     bool printedEarly = false;
-    const auto started = std::chrono::steady_clock::now();
+    const auto started = jolt::util::SteadyClock::now();
     onStatus = [&](const BuildStatus& s) {
         std::lock_guard g(mu);
         // The latest while it holds: the client learns of the command's
@@ -918,7 +919,7 @@ TEST_F(RemoteTest, ENGINE006_Rule14_AWorkersJobCountsAsSucceededOnceItsCommandSu
             held = s;
             printedEarly = printedEarly || contains(printedNow(), "succeeded pair@");
         }
-        if ((held && held->running == 0) || std::chrono::steady_clock::now() - started > 20s) w.ReleaseUpload();
+        if ((held && held->running == 0) || jolt::util::SteadyClock::now() - started > 20s) w.ReleaseUpload();
     };
     auto r = build({"pair"}, ciToken);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -1261,20 +1262,20 @@ TEST_F(RemoteTest, ENGINE003_S11_ASecondInterruptCancelsTheRunningClusterJob) {
     w.Hold("out.txt");  // never released: only the cancel ends it
     interrupts = gopp::make_chan<int>(4);
     // When the second interrupt was sent; the build ends after it.
-    auto second = std::make_shared<std::atomic<std::chrono::steady_clock::rep>>(0);
+    auto second = std::make_shared<std::atomic<jolt::util::SteadyClock::rep>>(0);
     gopp::go([&w, c = *interrupts, second] {
         for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
         gopp::time::Sleep(gopp::time::Millisecond * 300);
         c.trySend(1);
         gopp::time::Sleep(gopp::time::Millisecond * 200);
-        second->store(std::chrono::steady_clock::now().time_since_epoch().count());
+        second->store(jolt::util::SteadyClock::now().time_since_epoch().count());
         c.trySend(1);
     });
     auto r = build({"gen"}, ciToken);
     // Measured from the second interrupt, not the build's start, which a
     // loaded machine delays: the held cluster job was cancelled.
     ASSERT_NE(second->load(), 0) << printed;
-    EXPECT_LT(std::chrono::steady_clock::now() - std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(second->load())), 20s);
+    EXPECT_LT(jolt::util::SteadyClock::now() - jolt::util::SteadyClock::time_point(jolt::util::SteadyClock::duration(second->load())), 20s);
     EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
     EXPECT_TRUE(contains(printed, "cancelled gen@linux-amd64-gcc job out.txt (")) << printed;
     EXPECT_FALSE(contains(printed, "succeeded gen@linux-amd64-gcc job out.txt")) << printed;

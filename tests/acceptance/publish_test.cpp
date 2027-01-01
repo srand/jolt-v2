@@ -4,6 +4,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
@@ -248,9 +249,9 @@ TEST_F(PublishTest, PUBLISH001_S05_ServerErrorsAreRetried) {
     auto o = options({"release.upload"});
     o.http.waits = {1 * gopp::time::Second, 4 * gopp::time::Second, 10 * gopp::time::Second};
     o.keep_going = true;
-    const auto start = std::chrono::steady_clock::now();
+    const auto start = jolt::util::SteadyClock::now();
     auto r = RunSession(o);
-    const auto took = std::chrono::steady_clock::now() - start;
+    const auto took = jolt::util::SteadyClock::now() - start;
     EXPECT_EQ(r.exit_code, 1) << printed;
     EXPECT_GE(took, std::chrono::seconds(15));
     const std::string e = errors(r);

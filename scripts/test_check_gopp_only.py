@@ -29,6 +29,12 @@ class Violations(unittest.TestCase):
         self.assertEqual(whats(text), ["#include <filesystem>", "#include <fstream>", "#include <thread>",
                                        "std::filesystem", "std::ifstream", "std::this_thread::sleep_for"])
 
+    def test_the_steady_clock(self):
+        text = "auto t = std::chrono::steady_clock::now();  // std::chrono::steady_clock\nutil::SteadyClock::now();\n"
+        [(line, what, use)] = check.violations(text)
+        self.assertEqual((line, what), (1, "std::chrono::steady_clock"))
+        self.assertIn("util::SteadyClock", use)
+
     def test_line_and_replacement(self):
         [(line, what, use)] = check.violations("int x;\n\n  std::cout << x;\n")
         self.assertEqual((line, what), (3, "std::cout"))

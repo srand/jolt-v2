@@ -4,6 +4,7 @@
 #pragma once
 
 #include "dist/tree.hpp"
+#include "util/clock.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -18,7 +19,7 @@
 
 namespace jolt::dist {
 
-using Clock = std::chrono::steady_clock;
+using Clock = util::SteadyClock;
 
 // A registered worker, as it last reported itself, at most 10 s ago.
 struct WorkerState {

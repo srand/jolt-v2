@@ -26,6 +26,7 @@
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
+#include "util/clock.hpp"
 #include "util/errors.hpp"
 #include "util/files.hpp"
 #include "util/process.hpp"
@@ -484,7 +485,7 @@ std::string systemProgramAt(const std::string& p) {
 
 std::string fileName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
 
-std::string seconds(std::chrono::steady_clock::duration d) {
+std::string seconds(util::SteadyClock::duration d) {
     return TotalTimeText(d);
 }
 
@@ -8002,7 +8003,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Staging: from here until its CPUs are asked for, and from when it has
     // them until its command starts (ENGINE-005), named if it takes a while,
     // and its time on its line at the verbose level (ENGINE-006).
-    const auto stagingStarted = std::chrono::steady_clock::now();
+    const auto stagingStarted = util::SteadyClock::now();
     // Reported as a job of its own, stage <job>, paused while the job
     // waits for its CPUs; failed if the job fails before its command
     // starts, with the job's error (ENGINE-006 rule 23).
@@ -9798,7 +9799,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // only the jobs that have their CPUs are staged at once. Waiting for
     // them isn't staging: the job is ready until it has them (ENGINE-003),
     // and a stop that cancels it ends the wait at once (rule 14).
-    const auto stagedBefore = std::chrono::steady_clock::now() - stagingStarted;
+    const auto stagedBefore = util::SteadyClock::now() - stagingStarted;
     if (staging) staging->Pause();
     // A test waits for the tests of its instance it may not run beside
     // (CMAKE-003 rule 5, MESON-003 rule 5), before it takes CPUs.
@@ -9814,7 +9815,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         return res;
     }
     // Ready since it asked for its turn, if it has it still (rule 18).
-    const std::optional<std::chrono::steady_clock::time_point> readySince = turn ? std::optional(turn.Asked()) : std::nullopt;
+    const std::optional<util::SteadyClock::time_point> readySince = turn ? std::optional(turn.Asked()) : std::nullopt;
     // jolt compdb's compiles take none: nothing runs (IDE-002).
     CpuGrant grant = req.compdb ? CpuGrant()
                                 : AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
@@ -9822,7 +9823,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     turn.Leave();
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
-    const auto cpusGranted = std::chrono::steady_clock::now();
+    const auto cpusGranted = util::SteadyClock::now();
     if (staging) staging->Resume();
     if (abandoned()) {
         res.cancelled = true;
@@ -12617,7 +12618,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
 
     // Its staging time: before it asked for its CPUs, and since it got
     // them (ENGINE-006).
-    const auto stagedFor = stagedBefore + (std::chrono::steady_clock::now() - cpusGranted);
+    const auto stagedFor = stagedBefore + (util::SteadyClock::now() - cpusGranted);
     // A job the build's stop cancelled while it was staged never starts
     // its command (ENGINE-003 rule 14).
     if (abandoned()) {
@@ -12883,7 +12884,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     if (req.started) req.started();
     if (req.command_started) req.command_started();
-    auto start = std::chrono::steady_clock::now();
+    auto start = util::SteadyClock::now();
     // One command, or each step of the command in turn, in the same
     // directories; a failing step stops the job (CMAKE-001).
     std::vector<std::vector<std::string>> commands;
@@ -13021,7 +13022,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             stepOut.clear();
             stepStdout.clear();
         }
-        const auto stepStart = std::chrono::steady_clock::now();
+        const auto stepStart = util::SteadyClock::now();
         // autoreconf runs only if the copy of srcdir has no configure
         // (AUTOTOOLS-001 rule 4).
         if (job.kind == "autotools.configure" && !job.steps.empty() && job.steps[k].first == "autoreconf" &&
@@ -13034,7 +13035,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (auto l = loaders.find(spec.argv[0]); l != loaders.end()) spec.argv.insert(spec.argv.begin(), l->second.begin(), l->second.end());
         }
         if (limit) {
-            auto left = *limit - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            auto left = *limit - std::chrono::duration_cast<std::chrono::milliseconds>(util::SteadyClock::now() - start);
             spec.timeout = std::max(left, std::chrono::milliseconds(1));
         }
         unwhole();
@@ -13081,7 +13082,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 testResult = judged.result;
                 testWhy = judged.why;
                 testOutput = stepOut;
-                testSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - stepStart).count();
+                testSeconds = std::chrono::duration<double>(util::SteadyClock::now() - stepStart).count();
             }
             r.exit_code = 0;
             continue;
@@ -13213,7 +13214,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         os::MkdirAll(parentPath(*req.log_file), 0777);
         writeText(*req.log_file, logged);
     }
-    std::string took = seconds(std::chrono::steady_clock::now() - start);
+    std::string took = seconds(util::SteadyClock::now() - start);
     if (req.after_failure) took += ", after a failure";  // ENGINE-018 rule 5
     // Its line, with its staging time at the verbose level (ENGINE-006).
     // r.output is parts, joined.

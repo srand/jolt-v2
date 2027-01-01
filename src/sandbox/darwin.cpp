@@ -22,6 +22,7 @@
 #include "files/sys.hpp"
 #include "sandbox/darwin_plan.hpp"
 #include "sandbox/private_view.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/chan.hpp>
@@ -30,7 +31,6 @@
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
-#include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/sys/unix.hpp>
 #include <gopp/syscall.hpp>
@@ -167,7 +167,7 @@ ptr<os::exec::Cmd> self(const std::vector<std::string>& args) {
 // ---- the denials of a build that audits
 
 // A steady clock's time, the same for every process of the machine.
-std::int64_t steadyNow() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+std::int64_t steadyNow() { return util::SteadyClock::now().time_since_epoch().count(); }
 
 // The pump (darwin_plan.hpp), a process of its own: "<jolt>
 // __jolt-sandbox-pump <id>", which makes denials around each minute's
@@ -294,10 +294,10 @@ private:
     // Whether the log shows a denial that the pump made at time or later,
     // and with it all that were made before.
     bool reached(std::int64_t time, std::chrono::milliseconds limit) {
-        const auto until = std::chrono::steady_clock::now() + limit;
+        const auto until = steadyNow() + std::chrono::nanoseconds(limit).count();
         // Again now and then: the first of them may not be logged, nor any
         // before the log is read.
-        for (int k = 0; std::chrono::steady_clock::now() < until; ++k) {
+        for (int k = 0; steadyNow() < until; ++k) {
             if (k % 50 == 0) tell("b\n");
             {
                 std::lock_guard lock(mu_);

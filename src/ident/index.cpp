@@ -3,6 +3,7 @@
 #include "files/paths.hpp"
 
 #include "files/sys.hpp"
+#include "util/clock.hpp"
 #include "util/files.hpp"
 
 #include <gopp/io.hpp>
@@ -448,7 +449,7 @@ void WorkspaceIndex::ExpectWalk() {
     std::lock_guard lock(mu_);
     walk_ = true;
     completed_ = false;
-    walk_start_ = std::chrono::steady_clock::now();
+    walk_start_ = util::SteadyClock::now();
 }
 
 void WorkspaceIndex::AddListing(std::optional<IndexEntry> dir, std::vector<IndexEntry> entries) {
@@ -621,10 +622,10 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
         }
     };
     addThreads();
-    auto lastTry = std::chrono::steady_clock::now();
+    auto lastTry = util::SteadyClock::now();
     for (std::size_t k; (k = next.fetch_add(1)) < work.size();) {
         hashOne(k);
-        if (auto t = std::chrono::steady_clock::now(); t - lastTry > std::chrono::milliseconds(20)) {
+        if (auto t = util::SteadyClock::now(); t - lastTry > std::chrono::milliseconds(20)) {
             addThreads();
             lastTry = t;
         }
@@ -649,7 +650,7 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
     });
     {
         std::lock_guard lock(mu_);
-        stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - walk_start_).count();
+        stats.seconds = std::chrono::duration<double>(util::SteadyClock::now() - walk_start_).count();
     }
     // Before any lookup reads the snapshot.
     debug(std::format("index: {} entries, {} hashed on at most {} threads, in {:.2f} s", stats.entries, stats.hashed, stats.max_threads,

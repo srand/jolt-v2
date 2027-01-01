@@ -30,6 +30,7 @@
 #include "sec/token.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
@@ -124,8 +125,8 @@ struct Log : gopp::io::Writer {
 };
 
 bool eventually(const std::function<bool()>& pred, std::chrono::milliseconds limit = 30s) {
-    auto end = std::chrono::steady_clock::now() + limit;
-    while (std::chrono::steady_clock::now() < end) {
+    auto end = jolt::util::SteadyClock::now() + limit;
+    while (jolt::util::SteadyClock::now() < end) {
         if (pred()) return true;
         gopp::time::Sleep(20ms);
     }
@@ -1081,10 +1082,10 @@ TEST_F(WorkerTest, DIST002_S08_ASecondStopRequestStopsAtOnce) {
     ASSERT_TRUE(eventually([&] { return c.running(1) && c.running(2); })) << w->log->str();
     w->stop();
     ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 draining"); })) << schedLog.str();
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     w->stop();
     EXPECT_EQ(w->wait(), 1) << w->log->str();
-    EXPECT_LT(std::chrono::steady_clock::now() - start, 20s);
+    EXPECT_LT(jolt::util::SteadyClock::now() - start, 20s);
     // Both jobs return to ready on the scheduler and publish nothing.
     for (std::uint64_t j = 1; j <= 2; ++j) {
         ASSERT_TRUE(eventually([&] { return !c.returns(j).empty(); })) << j << schedLog.str();

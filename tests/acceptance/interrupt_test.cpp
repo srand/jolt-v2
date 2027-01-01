@@ -5,6 +5,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
@@ -35,7 +36,7 @@ protected:
     // (an interrupt sent, a job's end), not from the build's start, which a
     // loaded machine delays with indexing, discovery and staging: what each
     // print said and when, and when the last interrupt was sent.
-    using Clock = std::chrono::steady_clock;
+    using Clock = jolt::util::SteadyClock;
     std::vector<std::pair<Clock::time_point, std::string>> prints;
     std::optional<Clock::time_point> lastSent;
 

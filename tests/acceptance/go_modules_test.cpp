@@ -9,6 +9,7 @@
 #include "golang/cacheprog.hpp"
 #include "ident/run.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
@@ -553,8 +554,8 @@ TEST_F(GoModulesTest, GO001_TheDepcacheOfATaskThatDeclaresItReadsItsOwnModules) 
     auto inWindow = std::make_shared<std::atomic<bool>>(false);  // svc made the caches' jobs
     auto lookedUp = std::make_shared<std::atomic<bool>>(false);  // svc.test's go.test job was looked up
     auto waitFor = [](const std::shared_ptr<std::atomic<bool>>& flag) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!flag->load() && std::chrono::steady_clock::now() < until) gopp::time::Sleep(gopp::time::Millisecond * 10);
+        const auto until = jolt::util::SteadyClock::now() + std::chrono::seconds(5);
+        while (!flag->load() && jolt::util::SteadyClock::now() < until) gopp::time::Sleep(gopp::time::Millisecond * 10);
     };
     printed.clear();
     SessionOptions o;

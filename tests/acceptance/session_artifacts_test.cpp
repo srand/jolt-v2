@@ -8,6 +8,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/chan.hpp>
@@ -190,7 +191,7 @@ TEST_F(SessionArtifactsTest, ENGINE016_S07_ACancelledJobPlacesNoSessionArtifact)
     WriteFile(out("smoke/logs/run.log"), "an earlier build\n");
     const std::string job = "smoke@linux-amd64-gcc job run.log";
     auto seen = std::make_shared<int>(-1);
-    auto second = std::make_shared<std::optional<std::chrono::steady_clock::time_point>>();
+    auto second = std::make_shared<std::optional<jolt::util::SteadyClock::time_point>>();
     auto r = run({"smoke"}, [=](const BuildStatus& s) {
         if (*seen < 0) {
             if (s.longest != job) return 0;
@@ -198,13 +199,13 @@ TEST_F(SessionArtifactsTest, ENGINE016_S07_ACancelledJobPlacesNoSessionArtifact)
             return 1;
         }
         if (++*seen != 2) return 0;
-        *second = std::chrono::steady_clock::now();
+        *second = jolt::util::SteadyClock::now();
         return 1;
     });
     // Measured from the second interrupt, not the build's start, which a
     // loaded machine delays: the job's 60 s command was stopped.
     ASSERT_TRUE(second->has_value()) << shown();
-    EXPECT_LT(std::chrono::steady_clock::now() - **second, std::chrono::seconds(30)) << "the job was stopped";
+    EXPECT_LT(jolt::util::SteadyClock::now() - **second, std::chrono::seconds(30)) << "the job was stopped";
     EXPECT_EQ(r.exit_code, 130) << errors(r) << shown();
     EXPECT_FALSE(Exists(out("smoke/logs"))) << ReadFile(out("smoke/logs/run.log"));
 }

@@ -4,6 +4,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/os.hpp>
 
@@ -70,9 +71,9 @@ TEST_F(TimeoutTest, SANDBOX003_S01_AJobThatFinishesWithinItsLimitSucceeds) {
 
 TEST_F(TimeoutTest, SANDBOX003_S02_AJobThatPassesItsLimitFailsAndPublishesNothing) {
     task(R"("sleep", "60")", "1 s");
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     auto r = run({"t"});
-    auto took = std::chrono::steady_clock::now() - start;
+    auto took = jolt::util::SteadyClock::now() - start;
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find(job + ": timed out after 1 s"), std::string::npos) << errors(r);
     EXPECT_LT(took, std::chrono::seconds(10));
@@ -110,9 +111,9 @@ TEST_F(TimeoutTest, SANDBOX003_S06_TimeSpentWaitingDoesntCount) {
     task(R"("write", "--sleep", "1.5", "${out}/out", "b")", "2 s", "b");
 #endif
     write("t/jolt.build", "task t {\n  requires = [a, b]\n}\n");
-    auto start = std::chrono::steady_clock::now();
+    auto start = jolt::util::SteadyClock::now();
     auto r = run({"t"}, 1);
-    auto took = std::chrono::steady_clock::now() - start;
+    auto took = jolt::util::SteadyClock::now() - start;
     EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_GE(took, std::chrono::milliseconds(2900)) << "they ran one after the other";
 }

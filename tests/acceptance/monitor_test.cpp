@@ -5,6 +5,7 @@
 // than for fixed times.
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
@@ -29,7 +30,7 @@ using namespace jolt::testing;
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using Clock = jolt::util::SteadyClock;
 
 // The Background's recipe.
 const char* recipe = R"(task lib {

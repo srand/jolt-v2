@@ -13,6 +13,7 @@
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/chan.hpp>
@@ -189,7 +190,7 @@ protected:
         }
         if (tweak) tweak(o);
         const auto started = std::chrono::system_clock::now();
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = jolt::util::SteadyClock::now();
         Result res{RunSession(o), std::nullopt};
         if (res.r.email) {
             // As jolt build does once it has printed the build's last line.
@@ -201,7 +202,7 @@ protected:
                 // smtps's default port: the server's TLS port.
                 return addr.ends_with(":465") ? smtp->TLSAddr() : smtp->Addr();
             };
-            res.warning = jolt::cli::SendEmailReport(bo, res.r, started, std::chrono::steady_clock::now() - t0);
+            res.warning = jolt::cli::SendEmailReport(bo, res.r, started, jolt::util::SteadyClock::now() - t0);
         }
         return res;
     }
@@ -472,9 +473,9 @@ TEST_F(EmailTest, ENGINE015_S10_AnExchangeLongerThanTheLimitIsAWarning) {
     smtp = std::make_unique<SmtpServer>();
     smtp->silent = true;
     ASSERT_FALSE(smtp->Start().empty());
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = jolt::util::SteadyClock::now();
     auto [r, warning] = build({"app"});
-    auto took = std::chrono::steady_clock::now() - t0;
+    auto took = jolt::util::SteadyClock::now() - t0;
     EXPECT_EQ(r.exit_code, 0) << errors(r);
     ASSERT_TRUE(warning);
     EXPECT_TRUE(contains(*warning, "longer than 30 s")) << *warning;

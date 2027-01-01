@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "cache/links.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -54,11 +55,11 @@ std::unique_ptr<SharedCache> SharedCache::Open(SharedCacheOptions options) {
         auto renewer = s->renewer_;
         renewer->Add(1);
         gopp::go([self, stop, renewer] {
-            auto next = std::chrono::steady_clock::now() + self->options_.renew;
+            auto next = util::SteadyClock::now() + self->options_.renew;
             while (!stop->load()) {
                 gopp::time::Sleep(gopp::time::Millisecond * 50);
-                if (stop->load() || std::chrono::steady_clock::now() < next) continue;
-                next = std::chrono::steady_clock::now() + self->options_.renew;
+                if (stop->load() || util::SteadyClock::now() < next) continue;
+                next = util::SteadyClock::now() + self->options_.renew;
                 bool held;
                 {
                     std::lock_guard g(self->mu_);
@@ -100,14 +101,14 @@ bool SharedCache::available() {
         return false;
     }
     if (!unreachable_since_) return true;
-    return std::chrono::steady_clock::now() - *unreachable_since_ >= options_.retry;
+    return util::SteadyClock::now() - *unreachable_since_ >= options_.retry;
 }
 
 bool SharedCache::record(const CallError& e, bool write) {
     Failure f = FailureOf(e, write);
     std::lock_guard g(mu_);
     if (f == Failure::unreachable || f == Failure::token_refused) {
-        unreachable_since_ = std::chrono::steady_clock::now();
+        unreachable_since_ = util::SteadyClock::now();
         if (!warned_) {
             // One warning per build (CACHE-002), naming the url, never the token.
             warned_ = true;

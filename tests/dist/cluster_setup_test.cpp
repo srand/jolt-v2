@@ -16,6 +16,7 @@
 
 #include "cache_grpc.pb.hpp"
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/context.hpp>
@@ -89,8 +90,8 @@ struct LogLines final : gopp::io::Writer {
         return text;
     }
     bool waitFor(std::string_view part, std::chrono::milliseconds limit = 20s) {
-        auto end = std::chrono::steady_clock::now() + limit;
-        while (std::chrono::steady_clock::now() < end) {
+        auto end = jolt::util::SteadyClock::now() + limit;
+        while (jolt::util::SteadyClock::now() < end) {
             if (contains(all(), part)) return true;
             gopp::time::Sleep(20ms);
         }
@@ -397,8 +398,8 @@ protected:
             oo.in = &in;
             w->code.send(cli::ClusterJoin(oo, *w->out, *w->err));
         });
-        auto end = std::chrono::steady_clock::now() + 30s;
-        while (std::chrono::steady_clock::now() < end) {
+        auto end = jolt::util::SteadyClock::now() + 30s;
+        while (jolt::util::SteadyClock::now() < end) {
             if (contains(w->err->all(), "registered with the scheduler")) {
                 w->running = true;
                 break;

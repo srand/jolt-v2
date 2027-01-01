@@ -6,6 +6,7 @@
 #include "sec/grpc.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "util/clock.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
@@ -145,7 +146,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
     std::map<std::uint64_t, Job> jobs;
     std::uint64_t nextJob = 1;
     bool opened = false;       // the build was opened once: another open resubmits it
-    std::chrono::steady_clock::time_point openedAt{};  // when it was first opened
+    util::SteadyClock::time_point openedAt{};  // when it was first opened
     bool resubmitted = false;  // it was resubmitted (DIST-004)
     std::uint64_t connections = 0;
 
@@ -199,8 +200,8 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
             auto c = cancelCtx;
             auto limit = o.answer_timeout;
             gopp::go([answered, timedOut, c, limit] {
-                auto until = std::chrono::steady_clock::now() + limit;
-                while (!answered->load() && std::chrono::steady_clock::now() < until) gopp::time::Sleep(gopp::time::Millisecond * 20);
+                auto until = util::SteadyClock::now() + limit;
+                while (!answered->load() && util::SteadyClock::now() < until) gopp::time::Sleep(gopp::time::Millisecond * 20);
                 if (!answered->load()) {
                     timedOut->store(true);
                     c();
@@ -288,7 +289,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     resend.push_back(e);
                 };
                 if (opened) resubmitted = true;
-                else openedAt = std::chrono::steady_clock::now();
+                else openedAt = util::SteadyClock::now();
                 opened = true;
                 for (auto& [id, j] : jobs) {
                     if (j.final) continue;
@@ -331,7 +332,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                         sent.push_back(e);
                         resend.push_back(e);
                     }
-                    openedAt = std::chrono::steady_clock::now();
+                    openedAt = util::SteadyClock::now();
                     opened = true;
                 }
             }
@@ -719,8 +720,8 @@ std::variant<ident::Digest, std::string> RemoteBuild::ClangTidy(std::size_t i) {
     // Woken when the wait is over, as by any event.
     std::weak_ptr<State> weak = s_;
     auto deadline = s_->openedAt + s_->o.clang_tidy_wait;
-    auto left = deadline - std::chrono::steady_clock::now();
-    auto timer = gopp::time::AfterFunc(gopp::time::Duration(std::max<std::chrono::steady_clock::duration>(left, std::chrono::steady_clock::duration::zero())),
+    auto left = deadline - util::SteadyClock::now();
+    auto timer = gopp::time::AfterFunc(gopp::time::Duration(std::max<util::SteadyClock::duration>(left, util::SteadyClock::duration::zero())),
                                        [weak] {
                                            if (auto s = weak.lock()) {
                                                std::lock_guard g(s->mu);
@@ -740,7 +741,7 @@ std::variant<ident::Digest, std::string> RemoteBuild::ClangTidy(std::size_t i) {
             out = *s_->fatal;
             break;
         }
-        if (std::chrono::steady_clock::now() >= deadline) {
+        if (util::SteadyClock::now() >= deadline) {
             out = std::format("no registered worker of {} that reports the {} toolchain identity {} for the configuration \"{}\" reports a clang-tidy "
                               "within {} s",
                               platformText(t), t.kind, ident::Hex(toolchain), t.configuration,
@@ -974,13 +975,13 @@ void RemoteBuild::Finish() {
     s_->cond.Broadcast();
     // The scheduler closes the stream once it has the finish; not waited
     // for longer than an answer may take.
-    auto until = std::chrono::steady_clock::now() + s_->o.answer_timeout;
+    auto until = util::SteadyClock::now() + s_->o.answer_timeout;
     for (;;) {
         {
             std::lock_guard g(s_->mu);
             if (s_->readerDone || !s) break;
         }
-        if (std::chrono::steady_clock::now() >= until) break;
+        if (util::SteadyClock::now() >= until) break;
         gopp::time::Sleep(gopp::time::Millisecond * 10);
     }
 }
