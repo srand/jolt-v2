@@ -318,3 +318,12 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And the task "app" uses rule.cxx.executable with ldflags = ["-lm", "-lpthread", "-lc"] and requires no system library
     When the user runs "jolt build app"
     Then the link of "app" succeeds
+
+  @SANDBOX-001-S39
+  Scenario: On macOS, an audit doesn't report dsymutil's search for an application bundle
+    Given a configuration "macos-arm64-clang" and a macOS machine with Apple's clang
+    And the user's account is an administrator of the machine
+    And the task "app" uses rule.cxx.executable with cxx.split_debug = true
+    When the user runs "jolt build --audit app@macos-arm64-clang" in "ws"
+    Then the build succeeds
+    And debug holds "app.dSYM"

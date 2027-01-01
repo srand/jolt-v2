@@ -108,3 +108,12 @@ Feature: Define host programs once and use them in rules
     When a job of a rule that uses host.make runs
     Then the job runs "/Applications/Xcode.app/Contents/Developer/usr/bin/make"
     And the identity of host make is the content hash of that file, not of "/usr/bin/make"
+
+  @DSL-015-S12
+  Scenario: On macOS, a job reads a Homebrew program's data by the paths of Homebrew's links
+    Given a macOS machine whose PATH finds aclocal at "/opt/homebrew/bin/aclocal", a link to "/opt/homebrew/Cellar/automake/1.20/bin/aclocal"
+    And "/opt/homebrew/share/automake-1.20" is a link to "/opt/homebrew/Cellar/automake/1.20/share/automake-1.20"
+    And "/opt/homebrew/share/aclocal" is a directory that holds the link "libtool.m4" to a file of the package libtool
+    When a job of a rule that uses host.aclocal, whose dirs are "../share/automake-*" and "../share/aclocal*", runs
+    Then the job can read the files below "/opt/homebrew/share/automake-1.20" and "/opt/homebrew/share/aclocal/libtool.m4"
+    And it can't read "/opt/homebrew/share/man"
