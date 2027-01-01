@@ -697,6 +697,15 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
         }
     }
 
+    // The files that the configure step read, which the edge that runs it again
+    // reads. Each is also the output of a phony edge without inputs, by which
+    // CMake and Meson keep Ninja from failing when one is gone: an edge that
+    // names one reads the file (CMAKE-002 rule 4).
+    std::set<std::string> readByConfigure;
+    for (const auto& e : g.edges) {
+        if (!e.generator) continue;
+        for (const auto& in : e.inputs) readByConfigure.insert(absolute(in));
+    }
     // The edges they need, each after the edges it reads the outputs of.
     std::vector<int> state(g.edges.size(), 0);  // 0 not seen, 1 being visited, 2 done
     std::vector<std::size_t> order;
@@ -838,7 +847,8 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     for (const auto& in : x.inputs) {
                         if (auto err = input(in)) return err;
                     }
-                    if (!x.inputs.empty() || !o.configured || !o.configured(inBuild(abs))) return std::nullopt;
+                    const bool file = readByConfigure.contains(abs) && ((!o.source_dir.empty() && below(abs, o.source_dir)) || dependency(abs));
+                    if (!x.inputs.empty() || (!file && (!o.configured || !o.configured(inBuild(abs))))) return std::nullopt;
                 } else if (!x.generator) {
                     im.inputs.push_back(FileRef{FileRef::Kind::edge, inBuild(abs), position.at(it->second)});
                     // A program that the project builds is run with the

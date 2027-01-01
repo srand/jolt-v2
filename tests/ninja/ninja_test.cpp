@@ -65,6 +65,23 @@ TEST(CMAKE002, ACommandMayNameTheInstallDirectoryButAnEdgeHasNoFileThere) {
     EXPECT_TRUE(std::holds_alternative<std::string>(import("rule cc\n  command = cc -DETC=/installed/etc -c $in -o $out\nbuild main.o: cc main.c\n", o)));
 }
 
+TEST(CMAKE002, AnEdgeReadsASourceFileThatTheConfigureStepReadToo) {
+    // CMake names each file that it read as the output of a phony edge.
+    const std::string text = "rule gen\n  command = gen $in\nrule RERUN_CMAKE\n  command = cmake\n  generator = 1\n"
+                             "build x.h: gen /jolt/src/gen.cmake /jolt/src/Inc.cmake /jolt/src/absent\n"
+                             "build build.ninja: RERUN_CMAKE /jolt/src/Inc.cmake\nbuild /jolt/src/Inc.cmake: phony\nbuild /jolt/src/absent: phony\n";
+    auto o = options({});
+    o.source = nullptr;
+    o.source_dir = "/jolt/src";
+    auto r = import(text, o);
+    ASSERT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(r)) << std::get<std::string>(r);
+    const auto& v = std::get<std::vector<ninja::Imported>>(r);
+    ASSERT_EQ(v.size(), 1u);
+    std::vector<std::string> inputs;
+    for (const auto& f : v[0].inputs) inputs.push_back(f.path);
+    EXPECT_EQ(inputs, (std::vector<std::string>{"gen.cmake", "Inc.cmake"}));
+}
+
 TEST(NINJA001, SourceFilesEdgeOutputsAndWorkspaceFilesAreClassified) {
     std::string text = std::string(hello) + "build x.o: cc ../common/x.c /home/a/ws/lib/y.c\ndefault hello x.o\n";
     auto r = import(text, options({"main.c", "util.c", "../common/x.c"}));
