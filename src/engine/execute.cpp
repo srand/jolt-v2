@@ -3108,8 +3108,9 @@ RunResult Executor::runImport(const RunRequest& req) {
     // reads the archive's members; 5 with a shared dependency, an edge that
     // runs a program reads the dependencies' shared libraries it loads; since
     // 6 (7 with a shared dependency), an edge reads the files it names that
-    // the configure step read too.
-    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, sharedDeps ? "7" : "6", {}}});
+    // the configure step read too; since 8 (9), a custom command that only
+    // makes links runs in the job that builds what they name.
+    inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "result", {}}, {ident::ArgPart::Kind::text, sharedDeps ? "9" : "8", {}}});
     for (const auto& name : job.hosts) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "host", {}}, {ident::ArgPart::Kind::text, name, {}}});
     for (const auto& [path, placeholder] : hostPaths) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});
@@ -12453,6 +12454,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     };
     exportTo(spec.env, {});
+    // A custom command of CMake's first changes to the directory of the build
+    // directory that stands for its CMakeLists.txt's, which configure made:
+    // it is there too when the edge reads no file of it.
+    if (edge && configured && job.run.size() == 3 && !job.run[2].segments.empty()) {
+        const std::string& text = job.run[2].segments.front().text;
+        const std::string cd = "cd " + cmake::native::Seen(cmake::native::BuildDir) + "/";
+        const std::size_t end = text.find_first_of(" \"'\\$`;&|", cd.size());
+        if (text.starts_with(cd) && end != std::string::npos && text.compare(end, 4, " && ") == 0) {
+            const std::string rel = normal(text.substr(cd.size(), end - cd.size()));
+            if (!outside(rel)) os::MkdirAll(slash(slash(slash(stage, "out"), "build"), rel), 0777);
+        }
+    }
     // Commands don't create the directories of their outputs.
     // (Only the parent of an output directory: the command creates the
     // directory itself, DSL-008.)

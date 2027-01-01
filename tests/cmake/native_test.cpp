@@ -426,6 +426,25 @@ build all: phony libfoo.so tool
     EXPECT_TRUE(ninja::MakesLinksOnly(*edge(g, "tool")));
 }
 
+TEST(CMAKE002, Rule9_ACustomCommandThatOnlyMakesLinksRunsInTheJobThatBuildsTheirTarget) {
+    auto graph = [](const std::string& command) {
+        return "rule LINK\n  command = /usr/bin/gcc $in -o $out\nrule CUSTOM_COMMAND\n  command = $COMMAND\n"
+               "build bin/tool: LINK /jolt/src/tool.c\n"
+               "build bin/alias | ${cmake_ninja_workdir}bin/alias: CUSTOM_COMMAND bin/tool || everything\n  COMMAND = " +
+               command + "\nbuild everything: phony bin/tool\nbuild all: phony bin/alias\n";
+    };
+    const std::string cmake = "cd /jolt/build/tools && /opt/cmake/bin/cmake -E create_symlink ";
+    auto v = imported(graph(cmake + "tool /jolt/build/./bin/alias"));
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_EQ(v[0].outputs, (std::vector<std::string>{"bin/tool", "bin/alias"}));
+    EXPECT_EQ(command(v[0]), "${toolchain.cc} /jolt/src/tool.c -o bin/tool && ( cd /jolt/build/tools && "
+                             "${host.cmake} -E create_symlink tool /jolt/build/./bin/alias )");
+    // One that does something else too, or whose link names something else,
+    // is a job of its own.
+    EXPECT_EQ(imported(graph(cmake + "tool /jolt/build/bin/alias && /opt/cmake/bin/cmake -E touch x")).size(), 2u);
+    EXPECT_EQ(imported(graph(cmake + "other /jolt/build/bin/alias")).size(), 2u);
+}
+
 // ---- the import job's result and the jobs it creates
 
 TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {
