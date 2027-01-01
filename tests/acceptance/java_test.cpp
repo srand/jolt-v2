@@ -372,6 +372,7 @@ TEST_F(JavaTest, JAVA001_S07_TheJdksIdentityChangesTheFingerprintsOfTheJobsThatU
     // A copy of the JDK outside the Nix store, first on PATH: a machine's
     // JDK identified by the files below its home (rule 2).
     const std::string copy = Join(base, "jdk");
+    MkdirAll(copy);
     for (const auto& rel : WalkTree(home)) {
         const std::string from = Join(home, rel), to = Join(copy, rel);
         if (IsSymlink(from)) {

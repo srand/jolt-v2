@@ -121,6 +121,15 @@ Jolt names the paths as on Linux:
   their paths. Those are fixed in what is stored (CXX-001 rule 5) and the
   files aren't kept beside the program, so to debug one, build it with
   `cxx.split_debug` and Apple's clang, which makes a dSYM (CXX-015).
+- **`cxx.lto` with Homebrew's GCC** links without `-g`, so that the program
+  has no debug information: GCC would run `dsymutil` on it, and crashes
+  where it can't. It compiles the program in one piece
+  (`-flto-partition=none`), as for more it looks for `make`.
+- **A generated `build.ninja`** names the files of dependencies where the job
+  that wrote it saw them, in its own directory of the local cache. Jolt
+  reads those paths as the ones every job sees (`ninja::StagedPaths`,
+  NINJA-001 rule 6), but not for `ninja.opaque = true`, where Ninja reads
+  the file itself.
 - **What CMake looks for** on a Mac (`sw_vers`, `xcrun`, `xcode-select`,
   `brew` and the directories above the project) is blocked, and an audit
   doesn't report it (CMAKE-001 rule 26). Without `sw_vers`' answer CMake

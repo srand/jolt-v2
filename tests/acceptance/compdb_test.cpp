@@ -957,8 +957,9 @@ TEST_F(CompdbTest, IDE002_S18_AGccToolchainsEntriesAreCommandsItsDriverAccepts) 
 // its builtin headers with -nostdlibinc: <immintrin.h> is one of them.
 TEST_F(CompdbTest, IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget) {
     if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "clang++ or clang isn't on PATH";
+    // On macOS, whose clang is for arm64, <arm_neon.h> is.
     write("app/main.cpp",
-          "#include <immintrin.h>\n#include <string>\nint main() { return static_cast<int>(std::string(\"x\").size()) - 1; }\n");
+          std::string("#include ") + (OnMacOS ? "<arm_neon.h>" : "<immintrin.h>") + "\n#include <string>\nint main() { return static_cast<int>(std::string(\"x\").size()) - 1; }\n");
     auto r = compdb({"app@linux-amd64-clang"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string db = ReadFile(Join(ws, "compile_commands.json"));

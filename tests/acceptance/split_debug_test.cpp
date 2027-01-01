@@ -162,6 +162,7 @@ protected:
 }  // namespace
 
 TEST_F(SplitDebugTest, CXX015_S01_PresetCxxSplitDebugStripsTheProgramAndKeepsItsDebugInformation) {
+    if (OnMacOS) GTEST_SKIP() << "ELF files: a dSYM is made there, by Apple's clang (rules 4 and 6)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     auto r = run({"app@release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -173,6 +174,7 @@ TEST_F(SplitDebugTest, CXX015_S01_PresetCxxSplitDebugStripsTheProgramAndKeepsIts
 }
 
 TEST_F(SplitDebugTest, CXX015_S02_TheStrippedProgramRunsAndIsTestedAsBefore) {
+    if (OnMacOS) GTEST_SKIP() << "ELF files: a dSYM is made there, by Apple's clang (rules 4 and 6)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     write("app/main.cpp", "#include <gtest/gtest.h>\n#include \"core.h\"\nTEST(Core, Answer) { EXPECT_EQ(core(), 42); }\n"
                           "int main(int argc, char** argv) {\n  ::testing::InitGoogleTest(&argc, argv);\n  return RUN_ALL_TESTS();\n}\n");
@@ -193,6 +195,7 @@ TEST_F(SplitDebugTest, CXX015_S02_TheStrippedProgramRunsAndIsTestedAsBefore) {
 }
 
 TEST_F(SplitDebugTest, CXX015_S03_AnExecutablesDebugArtifactHoldsItsSharedLibrariesDebugInformation) {
+    if (OnMacOS) GTEST_SKIP() << "ELF files: a dSYM is made there, by Apple's clang (rules 4 and 6)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     set("core", "  cxx.split_debug = true\n");
     set("app", "  cxx.split_debug = true\n");
@@ -248,6 +251,7 @@ TEST_F(SplitDebugTest, CXX015_S05_WithoutDebugInformationThereIsNothingToSplit) 
 }
 
 TEST_F(SplitDebugTest, CXX015_S06_DebugSectionsAreCompressedWithZstdUnlessCompressDebugIsFalse) {
+    if (OnMacOS) GTEST_SKIP() << "ELF files: a dSYM is made there, by Apple's clang (rules 4 and 6)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     write("jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources     = [\"app/main.cpp\"]\n  cxx.split_debug = true\n}\n");
     write("app/main.cpp", "int main() { return 0; }\n");
@@ -281,6 +285,7 @@ TEST_F(SplitDebugTest, CXX015_S06_DebugSectionsAreCompressedWithZstdUnlessCompre
 }
 
 TEST_F(SplitDebugTest, CXX015_S09_SplitFilesAreByteIdenticalInAnotherWorkspace) {
+    if (OnMacOS) GTEST_SKIP() << "ELF files: a dSYM is made there, by Apple's clang (rules 4 and 6)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     set("core", "  cxx.split_debug = true\n");
     set("app", "  cxx.split_debug = true\n");
@@ -300,6 +305,7 @@ TEST_F(SplitDebugTest, CXX015_S09_SplitFilesAreByteIdenticalInAnotherWorkspace) 
 }
 
 TEST_F(SplitDebugTest, CXX015_S10_TurningOnSplitDebugRelinksWithoutRecompiling) {
+    if (OnMacOS) GTEST_SKIP() << "ELF files: a dSYM is made there, by Apple's clang (rules 4 and 6)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     auto first = run({"app"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
@@ -422,7 +428,42 @@ TEST_F(SplitDebugTest, CXX015_PresetReleaseDebugInfoAloneDoesntSplit) {
     auto r = run({"app@release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string app = ReadFile(Join(out("release", "app", "bin"), "app"));
-    EXPECT_TRUE(HasSection(app, ".debug_info"));
+    // On macOS it is in the objects, by whose paths the program names it.
+    EXPECT_TRUE(OnMacOS ? HasDebugSymbols(app) : HasSection(app, ".debug_info"));
     EXPECT_EQ(DebugLink(app), "");
     EXPECT_FALSE(Exists(out("release", "app", "debug")));
+}
+
+// Rule 6: the dSYM bundle has the debug information and the program's UUID;
+// the program keeps its symbols, runs, and is the same in another workspace.
+TEST_F(SplitDebugTest, CXX015_S08_OnMacosTheDebugInformationIsADsymBundle) {
+    if (!OnMacOS) GTEST_SKIP() << "macOS only";
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "clang++ or clang isn't on PATH";
+    set("core", "  cxx.split_debug = true\n");
+    set("app", "  cxx.split_debug = true\n");
+    const std::string other = Join(base, "srv", "ws"), otherCache = Join(base, "cache2");
+    workspace(other);
+    WriteFile(Join(other, "jolt.build"), ReadFile(Join(ws, "jolt.build")));
+    auto r = run({"app@linux-amd64-clang"}, other, otherCache);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    r = run({"app@linux-amd64-clang"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    for (const auto& [artifact, name] : std::vector<std::pair<std::string, std::string>>{{"bin", "app"}, {"lib", "libcore.dylib"}}) {
+        SCOPED_TRACE(name);
+        const std::string program = ReadFile(Join(out("linux-amd64-clang", "app", artifact), name));
+        ASSERT_FALSE(program.empty());
+        const std::string dwarf = name + ".dSYM/Contents/Resources/DWARF/" + name;
+        const std::string bundle = ReadFile(Join(out("linux-amd64-clang", "app", "debug"), dwarf));
+        ASSERT_FALSE(bundle.empty());
+        EXPECT_FALSE(DebugSections(bundle).empty());
+        EXPECT_FALSE(MachOUuid(program).empty());
+        EXPECT_EQ(MachOUuid(bundle), MachOUuid(program));
+        EXPECT_TRUE(DebugSections(program).empty());
+        EXPECT_FALSE(HasDebugSymbols(program));
+        EXPECT_NE(program.find(name == "app" ? "_main" : "core"), std::string::npos) << "its symbol table names its functions";
+        EXPECT_TRUE(ReadFile(Join(out("linux-amd64-clang", "app", artifact, other), name)) == program) << "the same in another workspace";
+        EXPECT_TRUE(ReadFile(Join(out("linux-amd64-clang", "app", "debug", other), dwarf)) == bundle) << "the same in another workspace";
+    }
+    EXPECT_TRUE(runs(Join(out("linux-amd64-clang", "app", "bin"), "app"))) << printed;
 }

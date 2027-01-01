@@ -4,9 +4,6 @@
 # listed by its full name passes: remove its line. Add a line only for a
 # failure that is understood, under its reason.
 
-# The runner has no autoreconf.
-AutotoolsTest.AUTOTOOLS001_S03_TheSourcesComeFromADownloadOfTheSameTask
-
 # Running a program through a symbolic link: macOS logs that the link was
 # read, not that a program was to be run, so an audit doesn't name it. The
 # program doesn't run all the same.
@@ -16,50 +13,3 @@ AutotoolsTest.AUTOTOOLS001_S17_TheFallbackUtilitiesNeedNoGrantAndOtherProgramsDo
 # In the job's private directory a file that wasn't declared doesn't exist,
 # which no audit reports.
 CMakeTestsTest.CMAKE003_S12_ATestThatReadsASourceFileOutsideTestDataFailsWithTheSandboxsError
-
-# A generated build.ninja names the job's own directory, which on macOS is
-# another for each job (SANDBOX-001 rule 18): the next job doesn't have it.
-NinjaTest.DSL037_AnEdgeReadsTheRootOfADependencysLaidOutArtifact
-NinjaTest.NINJA001_AFileOfADependencysStagedArtifact
-
-# GCC runs /usr/bin/make for -flto=auto, Apple's stand-in, which no job may
-# run.
-BuildOptionsTest.CXX013_S01_PresetCxxLtoOptimizesAtLinkTimeWithGcc
-
-# The tests' toolchain is a copy of Homebrew's python3, which starts the
-# Python.app of its framework, a program the job may not run.
-PythonToolchainTest.DSL031_CreatedPythonJobsRunTheInterpreterATaskProvides
-PythonToolchainTest.PYTHON001_S09_ATaskProvidesTheInterpreter
-
-# Homebrew's GCC has no dsymutil and leaves its debug information in the
-# objects; splitting is for Apple's clang there (CXX-015 rule 6).
-SplitDebugTest.CXX015_PresetReleaseDebugInfoAloneDoesntSplit
-SplitDebugTest.CXX015_S10_TurningOnSplitDebugRelinksWithoutRecompiling
-SplitDebugTest.CXX015_S01_PresetCxxSplitDebugStripsTheProgramAndKeepsItsDebugInformation
-SplitDebugTest.CXX015_S02_TheStrippedProgramRunsAndIsTestedAsBefore
-SplitDebugTest.CXX015_S03_AnExecutablesDebugArtifactHoldsItsSharedLibrariesDebugInformation
-SplitDebugTest.CXX015_S06_DebugSectionsAreCompressedWithZstdUnlessCompressDebugIsFalse
-SplitDebugTest.CXX015_S09_SplitFilesAreByteIdenticalInAnotherWorkspace
-
-# /usr/bin/g++ is Apple's clang, and the test wants the machine's gcc there.
-NamedToolchainTest.SANDBOX001_AMachineGccToolchainsJobPathHoldsNoLibraryDirectory
-NamedToolchainTest.SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell
-
-# The test is of what Linux, its GCC or its linker has, or of what its
-# sandbox does otherwise.
-AutotoolsTest.AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNotSandboxViolations
-CMakeNativeTest.SANDBOX001_S17_ADownloadedSourceTreeIsShownToEachJobWithoutACopy
-NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
-ChecksTest.DSL044_S09_JoltInspectShowsTheChecksATaskInstanceRead
-CompdbTest.IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget
-ChecksTest.CXX019_S11_AFlagTheCompilerAcceptsAndOneItDoesntKnow
-GoogletestTest.CXX007_S10_AProgramRunsAHostProgramTheTaskGrantsInItsUseBlock
-GoogletestTest.CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy
-GoogletestTest.ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult
-JavaTest.JAVA001_S07_TheJdksIdentityChangesTheFingerprintsOfTheJobsThatUseIt
-BuildOptionsTest.CXX013_S04_PresetCxxHardenedHardensALinuxExecutable
-CandidatesTest.IDENT002_S17_AnAssemblySourcesCandidatesCountByContent
-ChecksTest.CXX019_S07_ATypeAndAMemberOfAStruct
-ChecksTest.DSL044_ACheckInAUseBlockAFileBlockASwitchAPresetAParamsDefaultAndAClass
-ChecksTest.DSL044_TheLiteralChecksOfATaskAreDeclaredWhenItsEvaluationBegins
-TracebackTest.CXX018_S02_LineTablesAreSmallerThanFullDebugInformation

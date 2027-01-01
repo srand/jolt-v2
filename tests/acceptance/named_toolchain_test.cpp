@@ -96,6 +96,7 @@ protected:
     std::optional<std::string> machineToolchain(const std::string& kind, const std::string& cxx, const std::string& cc) {
         if (auto why = jolt::sandbox::Unavailable()) return *why;
         if (!IsRegular(cxx) || !IsRegular(cc)) return "there is no " + cxx;
+        if (OnMacOS && kind == "gcc" && cxx == "/usr/bin/g++") return cxx + " is Apple's clang";
         workspace("\"machine\"", "toolchain machine : " + kind + " {\n  cxx = \"" + cxx + "\"\n  cc  = \"" + cc + "\"\n}\n");
         write("app/main.cpp", "#include <iostream>\nint main() { std::cout << \"hello\\n\"; }\n");
         return std::nullopt;
@@ -451,6 +452,7 @@ TEST_F(NamedToolchainTest, SANDBOX001_S21_ALibcxxProgramWithTheMachinesClangBuil
 // there, but not with libz.so there. The build runs in a sandbox of the
 // test's own, in which a directory of the test is /usr/aarch64-linux-gnu/lib.
 TEST_F(NamedToolchainTest, SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib) {
+    if (OnMacOS) GTEST_SKIP() << "it can't show a directory of the test at /usr/aarch64-linux-gnu/lib there (SANDBOX-001 rule 18)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     const std::string base = Dir(ws);
     const std::string sys = Join(base, "aarch64-sys"), root = Join(base, "fakecross");

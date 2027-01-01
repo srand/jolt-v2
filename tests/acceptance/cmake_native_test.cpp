@@ -493,6 +493,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
 // per compile of a large project took tens of GB of ~/.cache/jolt/jobs while
 // its jobs waited to run, and stayed there when the build was killed.
 TEST_F(CMakeNativeTest, SANDBOX001_S17_ADownloadedSourceTreeIsShownToEachJobWithoutACopy) {
+    if (OnMacOS) GTEST_SKIP() << "each job has a copy of its own there (SANDBOX-001 rule 17)";
     auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(Join(ws, "third_party/mini/src"), "mini-1.0"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
                                              "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires     = [mini_src]\n"

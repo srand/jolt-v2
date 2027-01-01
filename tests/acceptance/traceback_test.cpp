@@ -306,6 +306,7 @@ TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndL
 }
 
 TEST_F(TracebackTest, CXX018_S02_LineTablesAreSmallerThanFullDebugInformation) {
+    if (OnMacOS) GTEST_SKIP() << "a program's debug information is in its objects there, and Homebrew's GCC has no std::stacktrace";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     task("  use preset.cxx.release_debug_info\n");
     auto r = session({"app"}, true);

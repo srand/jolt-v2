@@ -474,7 +474,10 @@ TEST_F(GoogletestTest, CXX007_S10_AProgramRunsAHostProgramTheTaskGrantsInItsUseB
     auto runsWithout = jobs(without, "googletest.run");
     ASSERT_EQ(runsWithout.size(), 1u);
     EXPECT_TRUE(runsWithout[0]->hosts.empty());
-    EXPECT_NE(errors(without).find("a test of \"lib.tests\" failed: Shell.Runs"), std::string::npos) << errors(without);
+    // On macOS the program finds sh in /bin, a directory of every job's PATH
+    // there, and may not run it: an audit says so first.
+    EXPECT_NE(errors(without).find(OnMacOS ? "the sandbox forbids what it tried: execute /bin/sh" : "a test of \"lib.tests\" failed: Shell.Runs"), std::string::npos)
+        << errors(without);
     EXPECT_NE(printed.find("can't run sh"), std::string::npos) << printed;
 }
 
@@ -874,6 +877,7 @@ TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy) {
 #if defined(_WIN32)
     GTEST_SKIP() << "Linux only: inode numbers (docs/windows-port.md)";
 #else
+    if (OnMacOS) GTEST_SKIP() << "each job has a copy of its own there (SANDBOX-001 rule 17)";
     write("lib/tests.cpp", testsSource() + stagingTest);
     write("tests/jolt.build", unittests8);
     auto r = run({"unittests:parallel=true"});
@@ -906,14 +910,18 @@ TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy) {
 namespace {
 
 // jolt inspect -v <request> as text, with the cache below xdg
-// ($XDG_CACHE_HOME/jolt), as the command line runs it.
+// ($XDG_CACHE_HOME/jolt; on macOS, where no variable names the cache's
+// place, $HOME/Library/Caches/jolt with xdg as the home directory), as the
+// command line runs it.
+constexpr const char* cacheBelow = OnMacOS ? "Library/Caches/jolt" : "jolt";
 std::pair<int, std::string> inspectText(const std::string& ws, const std::string& xdg, const std::string& request) {
-    auto [old, had] = gopp::os::LookupEnv("XDG_CACHE_HOME");
-    gopp::os::Setenv("XDG_CACHE_HOME", xdg);
+    const char* variable = OnMacOS ? "HOME" : "XDG_CACHE_HOME";
+    auto [old, had] = gopp::os::LookupEnv(variable);
+    gopp::os::Setenv(variable, xdg);
     gopp::bytes::Buffer out, err;
     int code = jolt::cli::Main({"inspect", "-v", request}, ws, out, err);
-    if (had) gopp::os::Setenv("XDG_CACHE_HOME", old.view());
-    else gopp::os::Unsetenv("XDG_CACHE_HOME");
+    if (had) gopp::os::Setenv(variable, old.view());
+    else gopp::os::Unsetenv(variable);
     return {code, out.String().str() + err.String().str()};
 }
 
@@ -936,7 +944,7 @@ std::map<std::string, std::string> snapshot(const std::vector<std::string>& root
 // "(created when <it> runs)" and no googletest.suite job, and runs nothing.
 TEST_F(GoogletestTest, ENGINE009_S19_BeforeAListJobHasRunInspectSaysWhenItsJobsAreCreated) {
     write("tests/jolt.build", unittests8);
-    cache = Join(base, "xdg", "jolt");
+    cache = Join(base, "xdg", cacheBelow);
     SessionOptions o;
     o.cwd = ws;
     o.cache_dir = cache;
@@ -968,7 +976,7 @@ TEST_F(GoogletestTest, ENGINE009_S19_BeforeAListJobHasRunInspectSaysWhenItsJobsA
 // local cache doesn't change.
 TEST_F(GoogletestTest, ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult) {
     write("tests/jolt.build", unittests8);
-    cache = Join(base, "xdg", "jolt");
+    cache = Join(base, "xdg", cacheBelow);
     auto built = run({"unittests:parallel=true"});
     ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
     std::map<std::string, std::string> fingerprints;  // of the suite and report jobs, by name

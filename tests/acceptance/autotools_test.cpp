@@ -676,7 +676,11 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNot
     auto r = run({"ffi"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string log = configured(r, "config.log");
-    for (const char* p : {"/usr/bin/uname -p", "/bin/arch", "/usr/convex/getsysinfo", "/bin/machine"}) {
+    // Where the job's own uname, which it may run (rule 14), is
+    // /usr/bin/uname, as on macOS, that probe answers.
+    const bool granted = OnPath("uname") == std::optional<std::string>("/usr/bin/uname");
+    for (const char* p : {"/usr/bin/uname -p", "/bin/arch", "/usr/bin/arch -k", "/usr/convex/getsysinfo", "/bin/machine"}) {
+        if (granted && std::string_view(p).starts_with("/usr/bin/uname")) continue;
         EXPECT_NE(log.find(std::string(p) + " = unknown\n"), std::string::npos) << p << "\n" << log;
     }
     EXPECT_EQ(printed.find("violation"), std::string::npos) << printed;
@@ -685,7 +689,11 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNot
                 "echo \"/bin/arch = `(/bin/arch) 2>/dev/null || echo unknown`\" >> config.log\n");
     r = run({"ffi"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(configured(r, "config.log"), "uname -m = unknown\n/bin/arch = unknown\n");
+    const std::string both = configured(r, "config.log");
+    if (!granted) {
+        EXPECT_TRUE(both.starts_with("uname -m = unknown\n")) << both;
+    }
+    EXPECT_TRUE(both.ends_with("\n/bin/arch = unknown\n")) << both;
     EXPECT_EQ(printed.find("violation"), std::string::npos) << printed;
 }
 

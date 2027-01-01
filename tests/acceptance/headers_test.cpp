@@ -489,7 +489,7 @@ TEST_F(CandidatesTest, IDENT002_S16_AddingACandidateForOneFileRebuildsOnlyThatFi
 }
 
 TEST_F(CandidatesTest, IDENT002_S17_AnAssemblySourcesCandidatesCountByContent) {
-    write("lib/blob.S", ".section .rodata\n.globl fw\nfw:\n.incbin \"data/fw.bin\"\n");
+    write("lib/blob.S", std::string(OnMacOS ? ".const" : ".section .rodata") + "\n.globl fw\nfw:\n.incbin \"data/fw.bin\"\n");
     build("[\"data/fw.bin\"]", "[\"a.cpp\", \"b.cpp\", \"blob.S\"]", "  file \"a.cpp\" { cxx.candidates += [\"data/logo.bin\"] }\n");
     ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
     write("lib/data/fw.bin", "FW02");

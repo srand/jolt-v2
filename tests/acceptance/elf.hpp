@@ -119,6 +119,27 @@ inline std::vector<std::string> MachOStrings(std::string_view f, std::uint64_t k
     return out;
 }
 
+// The UUID of a Mach-O file, 16 bytes; "" if it has none.
+inline std::string MachOUuid(std::string_view f) {
+    for (std::uint64_t at = 32, n = elfdetail::le(f, 16, 4); n && at + 24 <= f.size(); --n, at += elfdetail::le(f, at + 4, 4)) {
+        if (elfdetail::le(f, at, 4) == 0x1b) return std::string(f.substr(at + 8, 16));  // LC_UUID
+    }
+    return "";
+}
+
+// Whether a Mach-O file's symbol table has debugging symbols (stabs), as the
+// paths of the objects with its debug information.
+inline bool HasDebugSymbols(std::string_view f) {
+    for (std::uint64_t at = 32, n = elfdetail::le(f, 16, 4); n && at + 24 <= f.size(); --n, at += elfdetail::le(f, at + 4, 4)) {
+        if (elfdetail::le(f, at, 4) != 2) continue;  // LC_SYMTAB
+        const std::uint64_t symbols = elfdetail::le(f, at + 8, 4), count = elfdetail::le(f, at + 12, 4);
+        for (std::uint64_t k = 0; k < count && symbols + (k + 1) * 16 <= f.size(); ++k) {
+            if (elfdetail::le(f, symbols + k * 16 + 4, 1) & 0xe0) return true;  // N_STAB
+        }
+    }
+    return false;
+}
+
 // The contents of the .debug* sections of the ELF files in f, or of the
 // __debug* ones of the Mach-O files, one after
 // another, decompressed where the toolchain compressed them with zlib (as

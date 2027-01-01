@@ -242,21 +242,30 @@ TEST_F(BuildOptionsTest, CXX013_S04_PresetCxxHardenedHardensALinuxExecutable) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto compiles = commands(r, "app@linux-amd64-gcc", "cxx.compile");
     ASSERT_EQ(compiles.size(), 1u);
-    EXPECT_NE(compiles[0].find(" -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -D_GLIBCXX_ASSERTIONS -fcf-protection=full -fPIE "),
+    // On macOS, whose configuration is for arm64, neither -fcf-protection
+    // nor flags of PIE and relro (CXX-013 rule 4).
+    EXPECT_NE(compiles[0].find(std::string(" -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -D_GLIBCXX_ASSERTIONS ") +
+                               (OnMacOS ? "" : "-fcf-protection=full -fPIE ")),
               std::string::npos)
         << compiles[0];
     auto links = commands(r, "app@linux-amd64-gcc", "cxx.link");
     ASSERT_EQ(links.size(), 1u);
-    EXPECT_NE(links[0].find(" -pie -Wl,-z,relro,-z,now "), std::string::npos) << links[0];
     // lib isn't hardened: the preset is app's.
     for (const auto& c : commands(r, "lib@linux-amd64-gcc", "cxx.compile")) EXPECT_FALSE(has(c, "-fstack-protector-strong")) << c;
+    EXPECT_TRUE(runs(program("linux-amd64-gcc", "app"))) << printed;
+    if (OnMacOS) {
+        for (const char* flag : {"-fcf-protection=full", "-fPIE"}) EXPECT_FALSE(has(compiles[0], flag)) << compiles[0];
+        EXPECT_FALSE(has(links[0], "-pie")) << links[0];
+        EXPECT_EQ(links[0].find("relro"), std::string::npos) << links[0];
+        return;
+    }
+    EXPECT_NE(links[0].find(" -pie -Wl,-z,relro,-z,now "), std::string::npos) << links[0];
     // Position-independent with immediate binding, by its ELF headers.
     auto facts = elfFacts(ReadFile(program("linux-amd64-gcc", "app")));
     ASSERT_TRUE(facts) << "not a 64-bit little-endian ELF file";
     EXPECT_TRUE(facts->dyn);
     EXPECT_TRUE(facts->relro);
     EXPECT_TRUE(facts->now);
-    EXPECT_TRUE(runs(program("linux-amd64-gcc", "app"))) << printed;
 }
 
 TEST_F(BuildOptionsTest, CXX013_S05_HardeningWithoutOptimizationLeavesOutFortifySource) {

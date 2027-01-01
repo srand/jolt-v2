@@ -47,10 +47,10 @@ jobs:
           path: build/cmake/jolt
           if-no-files-found: error
 
-      - name: Install helm and kustomize
+      - name: Install helm, kustomize and the Autotools
         if: ${{ !cancelled() }}
         run: |
-          for f in helm kustomize; do brew list --versions "$f" || brew install "$f"; done
+          for f in helm kustomize autoconf automake libtool; do brew list --versions "$f" || brew install "$f"; done
 
       - name: Build the test program
         if: ${{ !cancelled() }}

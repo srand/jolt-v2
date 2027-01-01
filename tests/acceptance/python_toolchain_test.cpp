@@ -6,6 +6,7 @@
 // the tests make, and for rule.pytest the wheels of pytest and what it
 // requires, which shell.nix fetches and names in JOLT_TEST_PYTHON_PYTEST.
 #include "engine/session.hpp"
+#include "ident/run.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sandbox/workspace.hpp"
 
@@ -231,6 +232,18 @@ config linux-amd64-plain {
     }
 };
 
+// Why a task of a test can't provide a copy of the machine's interpreter, if
+// it can't: in a framework build, as Homebrew's and python.org's for macOS,
+// python3 only starts the program of the framework's application.
+std::optional<std::string> interpreterCantBeCopied() {
+    if (!OnMacOS) return std::nullopt;
+    auto python3 = OnPath("python3");
+    if (!python3) return "python3 isn't on PATH";
+    auto framework = jolt::ident::Output({*python3, "-c", "import sysconfig; print(sysconfig.get_config_var('PYTHONFRAMEWORK') or '')"});
+    if (framework && *framework != "\n") return "the machine's python3 is a framework build, which isn't one program";
+    return std::nullopt;
+}
+
 }  // namespace
 
 TEST_F(PythonToolchainTest, PYTHON001_S01_APythonJobImportsAPackageOfTheConfigurationsPythonToolchain) {
@@ -355,6 +368,7 @@ TEST_F(PythonToolchainTest, PYTHON001_S08_AnInterpreterOfAnotherVersionIsNotUsed
 }
 
 TEST_F(PythonToolchainTest, PYTHON001_S09_ATaskProvidesTheInterpreter) {
+    if (auto why = interpreterCantBeCopied()) GTEST_SKIP() << *why;
     // The environment's pyvenv.cfg names the interpreter where the
     // python.venv job saw it, which is where every job sees it only at the
     // fixed paths of SANDBOX-001 rule 18: not when the tests run in a job
@@ -697,6 +711,7 @@ TEST_F(PythonToolchainTest, DSL031_CreatedPythonJobsImportAPackageOfThePythonToo
 }
 
 TEST_F(PythonToolchainTest, DSL031_CreatedPythonJobsRunTheInterpreterATaskProvides) {
+    if (auto why = interpreterCantBeCopied()) GTEST_SKIP() << *why;
     // As PYTHON001_S09: the environment names the interpreter where the
     // python.venv job saw it.
     if (base.starts_with("/jolt/")) GTEST_SKIP() << "the jobs' directories aren't at their fixed paths below " << base;

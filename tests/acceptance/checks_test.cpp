@@ -417,7 +417,7 @@ TEST_F(ChecksTest, DSL044_TheLiteralChecksOfATaskAreDeclaredWhenItsEvaluationBeg
     auto in = inspect("net@linux-amd64-gcc");
     ASSERT_TRUE(in.inspection) << errors(in);
     std::vector<std::string> read;
-    for (const auto& c : in.inspection->checks) read.push_back(c.call);
+    for (const auto& c : in.inspection->checks) read.push_back(PollHeaders(c.call));
     EXPECT_EQ(read, (V{"cc.has_header(\"sys/epoll.h\")", "cc.has_header(\"sys/event.h\")", "cc.sizeof(\"long\")"}));
 }
 
@@ -533,7 +533,7 @@ TEST_F(ChecksTest, DSL044_S09_JoltInspectShowsTheChecksATaskInstanceRead) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     ASSERT_TRUE(r.inspection);
     ASSERT_EQ(r.inspection->checks.size(), 1u);
-    EXPECT_EQ(r.inspection->checks[0].call, "cc.has_header(\"sys/epoll.h\")");
+    EXPECT_EQ(PollHeaders(r.inspection->checks[0].call), "cc.has_header(\"sys/epoll.h\")");
     EXPECT_EQ(r.inspection->checks[0].result, "true");
     // It ran the check job, as jolt build does (rule 10): a build finds it.
     auto b = run({"net@linux-amd64-gcc"});
@@ -593,7 +593,7 @@ TEST_F(ChecksTest, DSL044_ACheckInAUseBlockAFileBlockASwitchAPresetAParamsDefaul
   }
 }
 )jolt");
-    write("places/jolt.build", R"jolt(task in_use {
+    std::string places = R"jolt(task in_use {
   use rule.cxx.library {
     sources = ["net.c"] + (cc.has_header("sys/epoll.h") ? ["epoll.c"] : ["poll.c"])
     defines = cc.has_header("sys/epoll.h") ? ["HAVE_EPOLL=1"] : []
@@ -632,7 +632,9 @@ task in_default {
     defines = got.found ? ["HAVE_EPOLL=1"] : []
   }
 }
-)jolt");
+)jolt";
+    if (OnMacOS) places.replace(places.find("case \"linux\""), 12, "case \"macos\"");  // the configuration's os there
+    write("places/jolt.build", places);
     write("comp/jolt.build", "component comp {\n  use class.netlib\n}\n");
     for (const char* dir : {"places", "comp"}) {
         write(Join(dir, "net.c"), "int net(void) { return 0; }\n");
@@ -692,7 +694,8 @@ TEST_F(ChecksTest, CXX019_S06_AFunctionInASystemLibraryGivenWithRequires) {
 }
 
 TEST_F(ChecksTest, CXX019_S07_ATypeAndAMemberOfAStruct) {
-    EXPECT_EQ(answer("cc.has_member(\"struct stat\", \"st_mtim\", includes = [\"sys/stat.h\"])"), "true");
+    const std::string time = OnMacOS ? "st_mtimespec" : "st_mtim";  // macOS' name of it
+    EXPECT_EQ(answer("cc.has_member(\"struct stat\", \"" + time + "\", includes = [\"sys/stat.h\"])"), "true");
     EXPECT_EQ(answer("cc.has_member(\"struct stat\", \"st_no_such_member\", includes = [\"sys/stat.h\"])"), "false");
     EXPECT_EQ(answer("cc.has_type(\"struct no_such_type\")"), "false");
     EXPECT_EQ(answer("cc.has_type(\"size_t\", includes = [\"stddef.h\"])"), "true");
@@ -732,7 +735,9 @@ TEST_F(ChecksTest, CXX019_S11_AFlagTheCompilerAcceptsAndOneItDoesntKnow) {
     EXPECT_EQ(answer("cc.has_argument(\"-Wno-unused-parameter\")"), "true");
     EXPECT_EQ(answer("cc.has_argument(\"-fno-such-option-exists\")"), "false");
     EXPECT_EQ(answer("cc.has_link_argument(\"-Wl,--no-such-option\")"), "false");
-    EXPECT_EQ(answer("cc.has_link_argument(\"-Wl,--as-needed\")"), "true");
+    // Apple's linker doesn't know --as-needed.
+    const std::string known = OnMacOS ? "-Wl,-dead_strip" : "-Wl,--as-needed";
+    EXPECT_EQ(answer("cc.has_link_argument(\"" + known + "\")"), "true");
 }
 
 TEST_F(ChecksTest, CXX019_S12_ALibraryTheLinkerFinds) {
