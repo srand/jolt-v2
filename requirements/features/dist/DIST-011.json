@@ -1,0 +1,61 @@
+{
+  "id": "DIST-011",
+  "title": "Install a released Jolt client on Linux, macOS or Windows with one command",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "A developer or CI pipeline new to Jolt gets a released jolt client, checked against the release's checksums, with one command copied from Getting started, in place of finding the right archive, unpacking it and working out what else the machine needs.",
+  "preconditions": [
+    "A release with the client's archives and SHA256SUMS is published on https://github.com/srand/jolt-v2/releases.",
+    "The machine reaches github.com and the address of rule 1 over https."
+  ],
+  "rules": [
+    "There are two install scripts: install.sh for Linux and macOS, and install.ps1 for Windows. They are published at https://srand.github.io/jolt-v2/install.sh and https://srand.github.io/jolt-v2/install.ps1, readable without an account.",
+    "Each script installs with one command that downloads and runs it: curl -fsSL <url of install.sh> | sh on Linux and macOS, and irm <url of install.ps1> | iex in PowerShell. Neither script asks a question, so both run the same in CI.",
+    "install.sh runs in any POSIX sh and needs only tar, curl or wget, and sha256sum or shasum beside the basic utilities of the system. install.ps1 runs in Windows PowerShell 5.1, which is part of Windows, and in PowerShell 7. When a program install.sh needs is missing, it fails and names the program.",
+    "Without JOLT_VERSION a script installs the newest release of Jolt that isn't a pre-release. With the environment variable JOLT_VERSION=<version>, as in 2027.1.1, it installs that release, older or newer than an installed one. A version that has no release is an error that names it.",
+    "A script installs the release's archive for the machine: linux-amd64, macos-arm64 (macOS 15 or later) or windows-amd64. On an operating system, processor or macOS version that the release has no client for, it fails before it downloads an archive, with an error that names what it found and the platforms there are. On a Mac with Apple silicon it installs macos-arm64 from a shell that runs under Rosetta too.",
+    "A script downloads over https only. It compares the archive's SHA-256 with the one in the release's SHA256SUMS before it unpacks the archive. If they differ, or SHA256SUMS has no line for the archive, it fails with an error that names the archive, and installs nothing.",
+    "install.sh installs the program jolt in ~/.local/bin, or in /usr/local/bin when root runs it. install.ps1 installs jolt.exe in %LOCALAPPDATA%\\Programs\\jolt. The environment variable JOLT_INSTALL_DIR names another directory for both. The directory is created if it doesn't exist. Neither script needs root or administrator rights for its default directory, and neither asks for them or runs sudo.",
+    "Running a script again upgrades or replaces the installed program. The program is replaced in one step: a script that fails or is interrupted at any point leaves the earlier program as it was and working, and no partly written jolt. A script leaves none of its temporary files behind when it ends.",
+    "At the end a script prints the version it installed and the program's full path. If the directory isn't on PATH, install.sh prints the line that adds it, and changes no shell startup file; install.ps1 adds the directory to the user's PATH, once however often it runs, and to the PATH of the PowerShell session it runs in. If another jolt comes before the installed one on PATH, such as legacy Jolt's, the script warns and names that program's path; it doesn't change or remove it.",
+    "On a Linux machine whose kernel restricts unprivileged user namespaces with AppArmor (kernel.apparmor_restrict_unprivileged_userns=1, as on Ubuntu 23.10 and newer), jolt can't sandbox a job until Jolt's AppArmor profile is loaded for the program's real path (ADR-0008). There install.sh installs and loads the profile for that path when root runs it. For another user, unless the profile for that path is installed already, it says that builds fail until the profile is installed, and prints the complete commands that install it, with sudo, to be pasted as they are. The installation counts as successful in both cases.",
+    "A script that succeeds exits with code 0. One that fails prints an error that says what failed, and the URL when it was a download. install.sh then exits with a code other than 0. install.ps1 ends with a terminating error, which leaves the PowerShell session it was piped into open, and makes powershell -Command exit with a code other than 0.",
+    "The page Getting started has a section on installing Jolt, before the example, in place of its note that there is no release. For each of Linux, macOS and Windows it gives the command of rule 2, the directory, and how to check that jolt is found. It also shows how to install a chosen version and into another directory, how to upgrade, how to remove Jolt again, what the AppArmor step is for, and how to download an archive and check it by hand for a reader who doesn't want to pipe a script into a shell. README.md links to the section in place of saying that there is no release."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DIST-011-S01",
+    "DIST-011-S02",
+    "DIST-011-S03",
+    "DIST-011-S04",
+    "DIST-011-S05",
+    "DIST-011-S06",
+    "DIST-011-S07",
+    "DIST-011-S08",
+    "DIST-011-S09",
+    "DIST-011-S10",
+    "DIST-011-S11",
+    "DIST-011-S12",
+    "DIST-011-S13",
+    "DIST-011-S14"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "security",
+      "manual"
+    ],
+    "notes": "Acceptance: the scenarios S01 to S13, run with the scripts on Linux, macOS and Windows; the GitHub runners have all three. Security: S05, a tampered archive and a missing checksum are refused. The checksum finds a damaged or swapped archive; it doesn't protect against someone who can change the release itself, as SHA256SUMS comes from the same place. Manual: S14, a reviewer follows the section of Getting started on each platform, and the AppArmor step on a real Ubuntu machine. Facts on 2027-01-01: a release holds jolt-<version>-linux-amd64.tar.gz, jolt-<version>-macos-arm64.tar.gz, jolt-<version>-windows-amd64.zip and SHA256SUMS (release.yml); the releases ci-shell-<id> are pre-releases; jolt has no version of its own to print (JoltVersion is 0.0.0-dev), so a script reports the release's. Commands on the page that install Jolt aren't part of the tutorial's example (DOCS-003), so its check must not run them."
+  },
+  "open_questions": [
+    "Where are the scripts published? Recommended, and written in rule 1: the documentation site, whose URL is short, and where the scripts and the page that names them are published together. Alternative: as files of each release (https://github.com/srand/jolt-v2/releases/latest/download/install.sh), which works from the next release on only, and where fixing a script takes a release.",
+    "Is a per-user installation the default (rule 7), and is only Windows' PATH changed by the script (rule 9)? Recommended, and written so: no root or administrator rights, and no edits to shell startup files. Alternative: /usr/local/bin with sudo on Linux and macOS, which is on PATH everywhere and is the path that Jolt's AppArmor profile names.",
+    "What does install.sh do about the AppArmor profile when it doesn't run as root (rule 10)? Recommended, and written so: print the commands. Alternative: run them with sudo, which asks for a password in the middle of a piped script. Either way a profile for a program in a user's own directory lets whatever that user puts at that path create user namespaces.",
+    "Is one install.sh for Linux and macOS right (rule 1), or is a script of its own wanted for each of the three platforms? Recommended: one, as the two differ only in the archive's name and the checks of rules 5 and 10."
+  ]
+}
