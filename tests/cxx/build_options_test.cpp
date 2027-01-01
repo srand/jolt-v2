@@ -98,6 +98,26 @@ TEST(CXX013, S01_LtoWithGcc) {
     EXPECT_FALSE(has(l, "-fuse-ld=lld")) << l;
     // Shared libraries too.
     EXPECT_TRUE(has(translate("cxx.link", linkOf(lto(), "shared")), "-flto=auto"));
+    EXPECT_FALSE(has(l, "-flto-partition=none")) << l;
+}
+
+// Rule 2 on macOS: GCC's link runs neither make nor dsymutil, which no job
+// of its toolchain may run.
+TEST(CXX013, LtoWithGccOnMacosRunsNoMakeAndNoDsymutil) {
+    auto f = linkOf(lto());
+    f["debug_info"] = Value::Bool(true);
+    std::string l = translate("cxx.link", f, context("gcc", "macos", "arm64"));
+    EXPECT_NE(l.find(" -flto=auto -flto-partition=none "), std::string::npos) << l;
+    EXPECT_FALSE(has(l, "-g")) << l;
+    EXPECT_EQ(l.find("-oso_prefix"), std::string::npos) << l;
+    EXPECT_TRUE(has(l, "-Wl,-reproducible")) << l;
+    // Without LTO, and with clang, the debug information's as before.
+    f["lto"] = Value::Bool(false);
+    EXPECT_TRUE(has(translate("cxx.link", f, context("gcc", "macos", "arm64")), "-g"));
+    f["lto"] = Value::Bool(true);
+    l = translate("cxx.link", f, context("clang", "macos", "arm64"));
+    EXPECT_TRUE(has(l, "-g")) << l;
+    EXPECT_NE(l.find("-oso_prefix"), std::string::npos) << l;
 }
 
 // Rule 3: the archive of LTO objects with the LTO archiver, gcc-ar or

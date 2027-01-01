@@ -349,6 +349,10 @@ std::vector<std::string> optionLinkFlags(const FieldValues& f, const Context& ct
             if (ctx.target_os == "linux" || ctx.target_os == "windows") out.push_back("-fuse-ld=lld");
         } else {
             out.push_back("-flto=auto");
+            // In one piece there: to compile several, GCC looks for make,
+            // which no job may run (the machine's /usr/bin/make is Apple's
+            // stand-in), and an audit would report it.
+            if (ctx.target_os == "macos") out.push_back("-flto-partition=none");
         }
     }
     if (getBool(f, "hardening")) {
@@ -1013,7 +1017,12 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // A PE file's header holds no time stamp, so that the same inputs give
     // the same program on any machine (CXX-001, CXX-017 rule 11).
     if (windows) c.run.push_back(text("-Wl,--no-insert-timestamp"));
-    if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
+    // GCC's LTO on macOS compiles to objects that it removes, so that the
+    // program can't refer to their debug information; given -g, GCC runs
+    // dsymutil, which is none of its toolchain's, and for which it takes
+    // -oso_prefix for the option -o.
+    const bool gccLtoOnMacos = ctx.target_os == "macos" && ctx.toolchain == "gcc" && getBool(f, "lto");
+    if (getBool(f, "debug_info") && !gccLtoOnMacos) c.run.push_back(text("-g"));
     // A build ID that is a hash of the output, on ELF; object paths
     // relative to the working directory on macOS (CXX-015 rules 4 and 6).
     if (splits(f) && (ctx.target_os == "linux" || ctx.target_os == "none")) c.run.push_back(text("-Wl,--build-id=sha1"));
@@ -1022,7 +1031,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // that have debug information: without the job's directory and the times,
     // so that it is the same on every machine (CXX-001 rule 5).
     if (!splits(f) && ctx.target_os == "macos") {
-        c.run.push_back(withPlaceholder("-Wl,-oso_prefix,", "deps", "/"));
+        if (!gccLtoOnMacos) c.run.push_back(withPlaceholder("-Wl,-oso_prefix,", "deps", "/"));
         c.run.push_back(text("-Wl,-reproducible"));
     }
     // The coverage runtime, for its own instrumented objects or those of an
