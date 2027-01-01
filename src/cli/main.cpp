@@ -749,8 +749,9 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     auto workerCmd = cmd::New({
         .Use = "worker",
         .Short = "Run a worker of the build cluster",
-        .Long = "Starts a worker from its configuration file, /etc/jolt/worker.conf (%ProgramData%\\jolt\\worker.conf on Windows) "
-                "or the file named with --config. "
+        .Long = "Starts a worker from its configuration file: the file named with --config, or else your own "
+                "~/.config/jolt/worker/worker.conf if it exists, and /etc/jolt/worker.conf otherwise "
+                "(%ProgramData%\\jolt\\worker.conf on Windows). "
                 "Command-line options override the file's settings of the same name. It registers with the scheduler, "
                 "runs the jobs it is assigned in the sandbox and publishes their artifacts to the shared cache. The "
                 "first SIGTERM or SIGINT (Ctrl-C or Ctrl-Break on Windows) lets its running jobs finish, then it deregisters and exits with 0; a second "
@@ -776,7 +777,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             return nullptr;
         },
     });
-    workerCmd->Flags()->StringVar(&wkConfig, "config", "", "the configuration file (default /etc/jolt/worker.conf; %ProgramData%\\jolt\\worker.conf on Windows)");
+    workerCmd->Flags()->StringVar(&wkConfig, "config", "", "the configuration file (default ~/.config/jolt/worker/worker.conf if it exists, otherwise /etc/jolt/worker.conf; %ProgramData%\\jolt\\worker.conf on Windows)");
     workerCmd->Flags()->StringVar(&wkScheduler, "scheduler", "", "the scheduler's url, https://<host>[:<port>]");
     workerCmd->Flags()->StringVar(&wkCache, "cache", "", "the shared cache's url, https://<host>[:<port>]");
     workerCmd->Flags()->StringVar(&wkCa, "ca", "", "a PEM file of certificates trusted besides the OS's");
@@ -893,13 +894,15 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     string clDir, clAdvertise;
     isize clSchedulerPort = dist::DefaultClusterSchedulerPort, clCachePort = dist::DefaultClusterCachePort;
     auto clusterDir = [&](cmd::Command& c) {
-        if (c.Flags()->Changed("dir")) clo.dir = std::string(clDir);
+        clo.dir = c.Flags()->Changed("dir") ? std::string(clDir) : dist::DefaultClusterDir();
     };
-    const char* dirUsage = "the cluster directory (default /var/lib/jolt/cluster)";
+    const char* dirUsage = "the cluster directory (default /var/lib/jolt/cluster for root and for a user who can write it, otherwise "
+                           "~/.local/state/jolt/cluster)";
     auto clusterInit = cmd::New({
         .Use = "init",
         .Short = "Set up a cluster on this machine, print its join strings and serve it",
-        .Long = "Creates the cluster directory, /var/lib/jolt/cluster or --dir, readable only by you, with a certificate authority, a "
+        .Long = "Creates the cluster directory, --dir or else /var/lib/jolt/cluster for root and for a user who can write it, and "
+                "~/.local/state/jolt/cluster for any other user, readable only by you, with a certificate authority, a "
                 "server certificate for the advertise address and this machine's host name, scheduler.conf, cache.conf, their token "
                 "stores and a join secret per role; prints a join string per role, developer, ci, worker and inspect, and serves the "
                 "cluster as jolt cluster serve does. On a directory that holds a cluster, --advertise-addr with a new address issues a "
@@ -925,7 +928,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     auto clusterServe = cmd::New({
         .Use = "serve",
         .Short = "Serve the cluster's scheduler and shared cache",
-        .Long = "Runs the scheduler and the shared cache of the cluster directory, /var/lib/jolt/cluster or --dir, in one process in "
+        .Long = "Runs the scheduler and the shared cache of the cluster directory, --dir or the one jolt cluster init uses without it, in one process in "
                 "the foreground, logging both on standard error. The first SIGTERM or SIGINT stops them, letting the shared cache's "
                 "calls in progress finish for up to 30 s; a second stops at once. Linux only.",
         .Args = cmd::NoArgs,
@@ -944,8 +947,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         .Short = "Add this machine to a cluster with a join string read from standard input",
         .Long = "Reads a join string from standard input, without echoing it, verifies the cluster's server against the CA the join "
                 "string names, and enrolls this machine. With a developer, ci or inspect join string it writes the token file, ca.pem and "
-                "client.conf in your configuration directory; with a worker join string it writes worker.conf (/etc/jolt/worker.conf "
-                "or --config), ca.pem and token beside it, and runs the worker. A join string is never taken as an argument.",
+                "client.conf in your configuration directory; with a worker join string it writes worker.conf (--config, or else "
+                "/etc/jolt/worker.conf for root and for a user who can write it, and ~/.config/jolt/worker/worker.conf for any other user), ca.pem and token beside it, and runs the worker. A join string is never taken as an argument.",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             cjo.args = strings(a);
@@ -959,7 +962,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         },
     });
     clusterJoin->Flags()->StringVar(&cjName, "name", "", "the machine's name in the cluster (default its host name)");
-    clusterJoin->Flags()->StringVar(&cjConfig, "config", "", "where a worker's worker.conf is written (default /etc/jolt/worker.conf)");
+    clusterJoin->Flags()->StringVar(&cjConfig, "config", "", "where a worker's worker.conf is written (default /etc/jolt/worker.conf for root and for a user who can write it, "
+                                    "otherwise ~/.config/jolt/worker/worker.conf)");
     clusterJoin->Flags()->BoolVar(&cjForce, "force", false, "replace an earlier token file, client.conf or worker.conf");
     bool clRotate = false;
     auto clusterJoinString = cmd::New({

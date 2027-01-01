@@ -368,10 +368,16 @@ protected:
 
     // jolt cluster join with a worker join string, which then runs the
     // worker: returns once it has registered, or has exited.
-    std::shared_ptr<JoinedWorker> joinWorker(const std::string& id, const std::string& joinString) {
+    // With account, worker.conf goes where that user's goes by default.
+    std::shared_ptr<JoinedWorker> joinWorker(const std::string& id, const std::string& joinString,
+                                             std::optional<dist::Account> account = std::nullopt) {
         auto w = std::make_shared<JoinedWorker>();
         w->id = id;
         auto o = joinOptions(id);
+        if (account) {
+            o.config = std::nullopt;
+            o.account = account;
+        }
         (void)os::MkdirAll(join({base, id, "empty"}), 0700);
         o.worker.path = join({base, id, "empty"});  // no toolchain to detect
         o.worker.env_token = std::optional<std::string>{};
@@ -633,6 +639,81 @@ TEST_F(DIST008, S06_AWorkerJoinsAndRegisters) {
     EXPECT_TRUE(log->waitFor("scheduler: ")) << log->all();
     EXPECT_TRUE(log->waitFor("worker w1 registered")) << log->all();
     EXPECT_TRUE(contains(w->out->all(), workerConf("w1"))) << w->out->all();
+}
+
+// A regular user's cluster is in their state directory, and the commands
+// that take --dir find it there without one.
+TEST_F(DIST008, S26_ARegularUserSetsUpAClusterWithoutRoot) {
+    if (os::Geteuid() == 0 || dist::CanWriteDir(std::string(dist::SystemClusterDir))) {
+        GTEST_SKIP() << "this user can write " << dist::SystemClusterDir << ", so it is the default";
+    }
+    auto [saved, was] = os::LookupEnv("XDG_STATE_HOME");
+    os::Setenv("XDG_STATE_HOME", join({base, "state"}));
+    auto o = options();
+    o.dir = dist::DefaultClusterDir();
+    EXPECT_EQ(o.dir, join({base, "state", "jolt", "cluster"}));
+    LogLines none, noneErr;
+    EXPECT_EQ(cli::Main({"cluster", "tokens"}, base, none, noneErr), 1);
+    EXPECT_TRUE(contains(noneErr.all(), o.dir + " holds no cluster")) << noneErr.all();
+    bool started = start(o);
+    LogLines listed, err;
+    int c = cli::Main({"cluster", "tokens"}, base, listed, err);
+    if (was) os::Setenv("XDG_STATE_HOME", saved);
+    else os::Unsetenv("XDG_STATE_HOME");
+    ASSERT_TRUE(started) << log->all();
+    EXPECT_EQ(c, 0) << err.all();
+    EXPECT_EQ(perm(o.dir), 0700u);
+    EXPECT_TRUE(contains(log->all(), "set up the cluster in " + o.dir)) << log->all();
+}
+
+// The worker of a user who is a developer too has a directory of its own.
+TEST_F(DIST008, S28_ARegularUsersWorkerJoinsWithoutReplacingTheirDeveloperConfiguration) {
+    ASSERT_TRUE(start(options())) << log->all();
+    dist::Account ada;
+    ada.config_home = join({base, "ada"});
+    ada.can_write = [](const std::string&) { return false; };
+    ada.exists = exists;
+    std::string config = join({ada.config_home, "jolt"});
+    auto d = joinOptions("ada");
+    d.config_dir = config;
+    auto r = joinWith(printed(Role::developer), d);
+    ASSERT_EQ(r.code, 0) << r.err;
+    std::map<std::string, std::string> before;
+    for (const char* f : {"token", "ca.pem", "client.conf"}) before[f] = readFile(join({config, f}));
+
+    auto w = joinWorker("w1", printed(Role::worker), ada);
+    ASSERT_TRUE(w->running) << w->err->all();
+    EXPECT_TRUE(log->waitFor("worker w1 registered")) << log->all();
+    for (const char* f : {"worker.conf", "token", "ca.pem"}) EXPECT_TRUE(exists(join({config, "worker", f}))) << f;
+    for (const auto& [f, data] : before) EXPECT_EQ(readFile(join({config, f})), data) << f;
+}
+
+// A worker.conf that can't be written is found before a token is made.
+TEST_F(DIST008, AWorkerThatCantWriteItsConfigurationIsntEnrolled) {
+    if (os::Geteuid() == 0) GTEST_SKIP() << "root can write every directory";
+    ASSERT_TRUE(start(options())) << log->all();
+    std::string closed = join({base, "closed"});
+    ASSERT_FALSE(os::MkdirAll(closed, 0500));
+    auto o = joinOptions("w1");
+    o.config = join({closed, "jolt", "worker.conf"});
+    auto r = joinWith(printed(Role::worker), o);
+    EXPECT_EQ(r.code, 1);
+    EXPECT_TRUE(contains(r.err, *o.config)) << r.err;
+    EXPECT_TRUE(contains(r.err, "--config")) << r.err;
+    EXPECT_FALSE(contains(tokens(), "w1")) << tokens();
+}
+
+// A directory init may not create: the error says how to choose another.
+TEST_F(DIST008, InitInADirectoryItMayNotCreateNamesDir) {
+    if (os::Geteuid() == 0) GTEST_SKIP() << "root can write every directory";
+    std::string closed = join({base, "closed"});
+    ASSERT_FALSE(os::MkdirAll(closed, 0500));
+    auto o = options();
+    o.dir = join({closed, "cluster"});
+    EXPECT_FALSE(start(o));
+    EXPECT_EQ(exitCode, 1);
+    EXPECT_TRUE(contains(log->all(), o.dir)) << log->all();
+    EXPECT_TRUE(contains(log->all(), "choose another directory with --dir")) << log->all();
 }
 
 TEST_F(DIST008, S07_AJoinStringGivenAsAnArgumentIsRefusedAndNotRepeated) {

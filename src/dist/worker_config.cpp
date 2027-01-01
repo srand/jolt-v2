@@ -146,15 +146,6 @@ bool IsHttpsUrl(std::string_view url) {
     return !rest.empty() && rest.find('/') == std::string_view::npos;
 }
 
-std::string DefaultWorkerConfig() {
-#ifdef _WIN32
-    auto [pd, ok] = os::LookupEnv("ProgramData");
-    return filepath::Join(filepath::FromOS(ok && !pd.empty() ? pd.view() : "C:\\ProgramData"), "jolt", "worker.conf").str();
-#else
-    return "/etc/jolt/worker.conf";
-#endif
-}
-
 std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const std::string& file) {
     return dsl::LoadConfigFile<Loader>(file);
 }

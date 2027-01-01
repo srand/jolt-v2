@@ -49,8 +49,8 @@ jolt cluster init
 
 `init` does three things:
 
-1. It creates the cluster in `/var/lib/jolt/cluster` (`--dir` for another
-   directory): a CA, a server certificate, the servers' configuration and
+1. It creates the cluster in its directory (see
+   [Where the cluster is kept](#where-the-cluster-is-kept)): a CA, a server certificate, the servers' configuration and
    token stores (see [What the directory holds](#what-the-directory-holds)).
 2. It prints one join string per role.
 3. It serves: it runs the scheduler and the shared cache until you stop
@@ -87,6 +87,26 @@ what a machine that joins with it may do:
 A join string is a credential: anyone who has one can enroll a machine with
 its role. Keep it as you would keep a token. Jolt prints it nowhere but
 here and in `jolt cluster join-string`, and never logs it.
+
+### Where the cluster is kept
+
+You don't need to be root to run a cluster: its ports are above 1024, and
+its servers need nothing of the machine but a directory to keep their files
+in. Without `--dir`, that directory depends on who runs the command:
+
+| User | Directory |
+| --- | --- |
+| root, and a user who can write it or create it, such as a service account that owns `/var/lib/jolt` | `/var/lib/jolt/cluster` |
+| any other user | `~/.local/state/jolt/cluster` (`$XDG_STATE_HOME/jolt/cluster` if that variable is set) |
+
+`init` prints the directory it used. Every other command that works on the
+cluster, such as `jolt cluster serve` and `jolt cluster tokens`, chooses the
+directory the same way, so run them as the user that ran `init`. With
+`--dir`, give the same `--dir` to each of them.
+
+The shared cache is in that directory too, and by default grows to at most
+80% of its file system: if your home directory is small, choose a directory
+on a larger disk with `--dir`.
 
 ### Restarting
 
@@ -134,6 +154,36 @@ The first SIGTERM or SIGINT (Ctrl-C) stops both servers gracefully, the
 second at once; the process exits with 0, or 1 if a second signal was
 needed. With systemd, run `jolt cluster serve` as a service with
 `KillSignal=SIGTERM`.
+
+A regular user can do that with a service of their own, which needs no
+root. Stop the `jolt cluster init` that set the cluster up, as it holds the
+ports, and write `~/.config/systemd/user/jolt-cluster.service`, with the
+path of your `jolt` (`command -v jolt`; `%h` is your home directory):
+
+```ini
+[Unit]
+Description=Jolt build cluster
+
+[Service]
+ExecStart=%h/.local/bin/jolt cluster serve
+KillSignal=SIGTERM
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then start it, now and at every boot:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now jolt-cluster
+loginctl enable-linger             # keep it running while you aren't logged in
+journalctl --user -u jolt-cluster  # its log
+```
+
+Without `enable-linger`, systemd stops a user's services when the user's
+last session ends, and the cluster with them.
 
 ### What the directory holds
 
@@ -205,9 +255,15 @@ jolt cluster join < worker.join
 It first checks that the sandbox can be set up, as `jolt worker` does, and
 enrolls nothing if it can't (see
 [Starting it](cluster-by-hand/workers.md#starting-it) for what the sandbox needs). It
-writes `/etc/jolt/worker.conf` (`--config` for another file), with `ca.pem`
-and `token` beside it, and starts the worker. Later starts use
-`jolt worker`.
+writes `worker.conf`, with `ca.pem` and `token` beside it, and starts the
+worker. Later starts, by the same user, use `jolt worker`.
+
+`worker.conf` is `/etc/jolt/worker.conf` for root and for a user who can
+write that directory. For any other user it is
+`~/.config/jolt/worker/worker.conf`, a directory apart from your
+`client.conf` and token, so that one machine can be both your developer
+machine and a worker. `--config` names another file, which `jolt worker`
+then needs too.
 
 A worker runs jobs with the toolchains installed on its machine.
 [Running workers](cluster-by-hand/workers.md) explains which toolchains it

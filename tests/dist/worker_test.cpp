@@ -1611,24 +1611,6 @@ TEST(WorkerDIST002, DetectionFindsGoOnPathAndGccPairsOnlyOffWindows) {
 #endif
 }
 
-// The default configuration file (DIST-002 rule 1): /etc/jolt/worker.conf
-// on Linux, %ProgramData%\jolt\worker.conf on Windows, in Jolt's
-// /-separated form (DSL-002 rule 10), whatever ProgramData says.
-TEST(WorkerDIST002, ADefaultConfigurationFileIsInEtcOrProgramData) {
-#if defined(_WIN32)
-    auto [saved, was] = os::LookupEnv("ProgramData");
-    os::Setenv("ProgramData", "D:\\Data");
-    const std::string moved = DefaultWorkerConfig();
-    os::Unsetenv("ProgramData");
-    const std::string unset = DefaultWorkerConfig();
-    if (was) os::Setenv("ProgramData", saved);
-    EXPECT_EQ(moved, "D:/Data/jolt/worker.conf");
-    EXPECT_EQ(unset, "C:/ProgramData/jolt/worker.conf");
-#else
-    EXPECT_EQ(DefaultWorkerConfig(), "/etc/jolt/worker.conf");
-#endif
-}
-
 // The worker registers with the names of the capabilities it offers, never
 // a secret's value (DIST-002, SANDBOX-005, SANDBOX-006, SANDBOX-007).
 TEST_F(WorkerTest, DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities) {

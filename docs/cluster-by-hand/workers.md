@@ -74,7 +74,8 @@ runs the worker (`chmod 600`): a token file others can read is refused.
 
 ## The configuration
 
-The worker reads `/etc/jolt/worker.conf`:
+The worker reads `/etc/jolt/worker.conf`, or, if you aren't root and have
+one, your own `~/.config/jolt/worker/worker.conf`:
 
 ```text
 worker {

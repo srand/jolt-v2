@@ -1123,8 +1123,10 @@ jolt worker [--config <file>] [--scheduler <url>] [--cache <url>] [--ca <pem>]
 Runs a worker of the build cluster: the process that registers with the
 scheduler, runs the jobs it is assigned in sandboxes, and uploads their
 artifacts to the shared cache (see [Running workers](../cluster-by-hand/workers.md)).
-It reads `/etc/jolt/worker.conf` (`%ProgramData%\jolt\worker.conf` on
-Windows), or the file named with `--config`, and the command-line options
+It reads the file named with `--config`, or else your own
+`~/.config/jolt/worker/worker.conf` (below `$XDG_CONFIG_HOME` if set) if it
+exists, and `/etc/jolt/worker.conf` otherwise; root reads only the latter,
+and on Windows it is `%ProgramData%\jolt\worker.conf`. The command-line options
 override the file's settings of the same name:
 
 ```text
@@ -1255,8 +1257,10 @@ CI agent or a worker, runs `join` with a join string: a credential
 starting `jolt_join_` that names the cluster's servers, pins its CA and
 lets the machine obtain a token of one role.
 
-**`init`** creates a cluster in `--dir` (default
-`/var/lib/jolt/cluster`): a CA, a server certificate for the advertise
+**`init`** creates a cluster in `--dir` (default `/var/lib/jolt/cluster`
+for root and for a user who can write it, `~/.local/state/jolt/cluster`, or
+`$XDG_STATE_HOME/jolt/cluster`, for any other user; the same for the other
+commands that take `--dir`): a CA, a server certificate for the advertise
 address and the host name, the servers' configuration, token stores and a
 join secret per role. It prints a join string per role, each on the line
 after its role's name, and then serves as `serve` does.
@@ -1289,7 +1293,9 @@ isn't repeated. `join` then:
 3. for the roles developer, ci and inspect, writes the machine's token
    file, `ca.pem` and `client.conf`. For the role worker, it writes
    `worker.conf` with `ca.pem` and `token` beside it (`--config`, default
-   `/etc/jolt/worker.conf`) and then runs the worker.
+   `/etc/jolt/worker.conf` for root and for a user who can write it,
+   `~/.config/jolt/worker/worker.conf` for any other user) and then runs
+   the worker.
 
 It refuses, before connecting, to replace a token file, a `client.conf`
 naming a cache or a scheduler, or a `worker.conf`, unless `--force` is

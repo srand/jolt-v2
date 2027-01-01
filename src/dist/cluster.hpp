@@ -46,7 +46,6 @@
 
 namespace jolt::dist {
 
-inline constexpr std::string_view DefaultClusterDir = "/var/lib/jolt/cluster";
 inline constexpr int DefaultClusterSchedulerPort = 9091;  // DIST-004
 inline constexpr int DefaultClusterCachePort = 9090;      // CACHE-003
 
@@ -94,7 +93,8 @@ std::optional<std::string> WriteClusterFile(const std::string& p, std::string_vi
 bool HoldsCluster(const std::string& dir);
 
 // The cluster in dir, or an error naming dir: one that holds no cluster
-// says to create one with jolt cluster init.
+// says to create one with jolt cluster init, and, for the user's own
+// default directory, that the system's cluster exists, if it does.
 std::variant<ClusterInfo, std::string> LoadCluster(const std::string& dir);
 
 // The roles of the join strings, in the order init prints them.
@@ -113,7 +113,7 @@ std::vector<std::string> AdvertiseCandidates(const std::vector<std::string>& add
 std::optional<std::string> EnsureJoinSecrets(const ClusterFiles& f);
 
 struct ClusterInitOptions {
-    std::string dir{DefaultClusterDir};
+    std::string dir;
     std::optional<std::string> advertise_addr;  // --advertise-addr
     // --scheduler-port and --cache-port: DefaultClusterSchedulerPort and
     // DefaultClusterCachePort for a new cluster, an existing one's if unset.

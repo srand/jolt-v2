@@ -325,13 +325,21 @@ int ClusterJoin(const ClusterJoinOptions& o, io::Writer& out, io::Writer& err) {
     const std::string configDir = o.config_dir.empty() ? dirOf(sec::TokenFilePath()) : o.config_dir;
     const std::string tokenFile = o.config_dir.empty() ? sec::TokenFilePath() : filepath::Join(configDir, "token").str();
     const std::string clientFile = filepath::Join(configDir, "client.conf").str();
-    const std::string workerFile = o.config ? filepath::Abs(*o.config).first.str() : dist::DefaultWorkerConfig();
+    const std::string workerFile = o.config ? filepath::Abs(*o.config).first.str() : dist::DefaultJoinedWorkerConfig(o.account ? *o.account : dist::ThisAccount());
     auto refuse = [&](const std::string& file, std::string_view what) {
         fmt::Println(err, "jolt cluster join: {} {}: --force replaces it", file, what);
         return 1;
     };
     if (worker) {
         if (!o.force && util::Exists(workerFile)) return refuse(workerFile, "exists");
+#if !defined(_WIN32)
+        // Before a token is made that could be written nowhere.
+        if (!dist::CanWriteDir(dirOf(workerFile))) {
+            fmt::Println(err, "jolt cluster join: can't write {}: {} can't be written by this user: choose another file with --config", workerFile,
+                         dirOf(workerFile));
+            return 1;
+        }
+#endif
         // DIST-002's startup checks, without enrolling if one fails (rule 15).
         auto why = o.sandbox_unavailable ? o.sandbox_unavailable() : sandbox::Unavailable();
         if (why) {

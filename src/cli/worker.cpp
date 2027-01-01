@@ -4,6 +4,7 @@
 #include "cache/local.hpp"
 #include "cache/server_config.hpp"
 #include "cli/scheduler.hpp"
+#include "dist/default_paths.hpp"
 #include "dist/worker_config.hpp"
 #include "sec/client.hpp"
 

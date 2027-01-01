@@ -1,6 +1,7 @@
 #include "dist/cluster.hpp"
 
 #include "cache/server_config.hpp"
+#include "dist/default_paths.hpp"
 #include "dist/server_config.hpp"
 
 #include "scheduler_grpc.pb.hpp"
@@ -301,7 +302,14 @@ bool HoldsCluster(const std::string& dir) { return util::Exists(ClusterFiles{dir
 std::variant<ClusterInfo, std::string> LoadCluster(const std::string& dir) {
     ClusterInfo c;
     c.files.dir = dir;
-    if (!HoldsCluster(dir)) return std::format("{} holds no cluster: create one with jolt cluster init --dir {}", dir, dir);
+    if (!HoldsCluster(dir)) {
+        std::string why = std::format("{} holds no cluster: create one with jolt cluster init --dir {}", dir, dir);
+        // A user who looks for the cluster that root set up (rule 7).
+        if (dir != SystemClusterDir && util::Exists(std::string(SystemClusterDir)) && dir == DefaultClusterDir()) {
+            why += std::format("; {} exists: to use that cluster, run the command as the user that owns it", SystemClusterDir);
+        }
+        return why;
+    }
     auto addr = util::ReadFile(c.files.Advertise());
     if (!addr) return std::format("can't read {}", c.files.Advertise());
     c.advertise = trim(*addr);
@@ -426,8 +434,11 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
         }
         return ClusterInitError{1, std::format("can't set up a cluster in {}: {}", dir, why)};
     };
-    if (auto err = os::MkdirAll(dir, 0700)) return fail(util::ErrnoText(err));
-    if (auto err = os::Chmod(dir, 0700)) return fail(util::ErrnoText(err));
+    auto denied = [](const gopp::error& err) {
+        return util::ErrnoText(err) + (os::IsPermission(err) ? ": choose another directory with --dir" : "");
+    };
+    if (auto err = os::MkdirAll(dir, 0700)) return fail(denied(err));
+    if (auto err = os::Chmod(dir, 0700)) return fail(denied(err));
     ClusterFiles f{dir};
     auto write = [&](const std::string& p, std::string_view data, os::FileMode mode) -> std::optional<std::string> {
         written.push_back(p);

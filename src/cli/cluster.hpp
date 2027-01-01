@@ -4,6 +4,7 @@
 
 #include "cli/worker.hpp"
 #include "dist/cluster_serve.hpp"
+#include "dist/default_paths.hpp"
 #include "sec/client.hpp"
 
 #include <gopp/chan.hpp>
@@ -23,7 +24,7 @@ namespace jolt::cli {
 // The settings of jolt cluster init and serve, and of the commands that
 // work on the cluster directory.
 struct ClusterOptions {
-    std::string dir{dist::DefaultClusterDir};    // --dir
+    std::string dir;                             // --dir, or dist::DefaultClusterDir()
     std::optional<std::string> advertise_addr;   // init --advertise-addr
     // init --scheduler-port and --cache-port, if given: 9091 and 9090 for a
     // new cluster, an existing one's ports if not given.
@@ -87,6 +88,7 @@ struct ClusterJoinOptions {
     // the settings of the worker it then runs (cli::Worker; its config is
     // set to the worker.conf written).
     std::string config_dir;
+    std::optional<dist::Account> account;  // that chooses worker.conf's default path; this process's if unset
     std::optional<std::optional<std::string>> env_token;
     std::function<std::string()> hostname;
     std::function<std::optional<std::string>()> sandbox_unavailable;

@@ -1,6 +1,6 @@
 // The worker's configuration file (DIST-002), by default
-// /etc/jolt/worker.conf (%ProgramData%\jolt\worker.conf on Windows), in the
-// block syntax of jolt.workspace (DSL-001), like scheduler.conf (DIST-004):
+// the one DefaultWorkerConfig names (dist/default_paths.hpp), in the block
+// syntax of jolt.workspace (DSL-001), like scheduler.conf (DIST-004):
 //
 //   worker {
 //     scheduler        = "https://sched.example:9091"
@@ -38,12 +38,6 @@
 #include <vector>
 
 namespace jolt::dist {
-
-// The default configuration file (DIST-002 rule 1): /etc/jolt/worker.conf
-// on Linux and macOS; %ProgramData%\jolt\worker.conf on Windows, in Jolt's
-// /-separated form (DSL-002 rule 10), C:/ProgramData/jolt/worker.conf if
-// ProgramData isn't set.
-std::string DefaultWorkerConfig();
 
 // A toolchain the file lists: its kind and driver path (DIST-002).
 struct ConfiguredToolchain {

@@ -14,7 +14,7 @@
 namespace jolt::cli {
 
 struct WorkerCliOptions {
-    // --config; /etc/jolt/worker.conf (%ProgramData%\jolt\worker.conf) without it.
+    // --config; dist::DefaultWorkerConfig without it.
     std::optional<std::string> config;
     // Command-line options, which override the file's settings of the same
     // name: --scheduler, --cache, --ca, --token-file, --cache-dir,

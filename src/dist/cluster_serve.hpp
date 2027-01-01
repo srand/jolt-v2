@@ -21,7 +21,7 @@
 namespace jolt::dist {
 
 struct ClusterServeOptions {
-    std::string dir{DefaultClusterDir};
+    std::string dir;
     std::string version;  // Jolt's, for the scheduler's ready line and workers
     // Each value is one request to stop (SIGTERM or SIGINT): the first
     // stops both servers, letting the shared cache's calls in progress

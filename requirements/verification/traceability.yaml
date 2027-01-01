@@ -3687,6 +3687,8 @@ requirements:
       - src/dist/scheduler.cpp
       - src/dist/server.hpp
       - src/dist/server.cpp
+      - src/dist/default_paths.hpp
+      - src/dist/default_paths.cpp
       - src/dist/worker_config.hpp
       - src/dist/worker_config.cpp
       - src/dist/worker_toolchains.hpp
@@ -3711,7 +3713,7 @@ requirements:
       # Windows (no gcc pairs; go.exe on a ;-separated PATH), and rule 11's
       # service stop on Windows (go++'s svc; needs an administrator).
       - kind: unit
-        ref: tests/dist/worker_test.cpp#WorkerDIST002.ADefaultConfigurationFileIsInEtcOrProgramData
+        ref: tests/dist/default_paths_test.cpp#DefaultPaths.DIST002
       - kind: unit
         ref: tests/dist/worker_test.cpp#WorkerDIST002.DetectionFindsGoOnPathAndGccPairsOnlyOffWindows
       - kind: unit
@@ -6210,6 +6212,8 @@ requirements:
       - src/dist/cluster.cpp
       - src/dist/cluster_serve.hpp
       - src/dist/cluster_serve.cpp
+      - src/dist/default_paths.hpp
+      - src/dist/default_paths.cpp
       - src/sec/join.hpp
       - src/sec/join.cpp
       - src/sec/token.hpp
@@ -6233,6 +6237,9 @@ requirements:
         ref: tests/dist/cluster_setup_test.cpp#DIST008
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST008_S05_S06_S14_S24_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevokedAndAnInspectMachineCant
+      # The default paths (rules 1 and 15; S26 to S28).
+      - kind: unit
+        ref: tests/dist/default_paths_test.cpp#DefaultPaths.DIST008
       - kind: integration
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008
       - kind: integration
