@@ -12,7 +12,7 @@ Feature: Install a released Jolt client with one command
   Scenario Outline: The newest release is installed for the user
     Given a <platform> machine without Jolt and a user without root or administrator rights
     When the user runs the install command of Getting started for <platform>
-    Then it asks nothing and exits with code 0
+    Then it exits with code 0
     And "<program>" is the client of release "2027.2.0" for "<archive>"
     And the output names the version "2027.2.0" and the full path of "<program>"
 
@@ -114,13 +114,14 @@ Feature: Install a released Jolt client with one command
   Scenario Outline: The AppArmor profile on Ubuntu
     Given an Ubuntu 24.04 machine that restricts unprivileged user namespaces and has no AppArmor profile for Jolt
     When <user> runs install.sh
-    Then it exits with code 0 and <outcome>
-    And once the profile is installed, "jolt build" runs a sandboxed job
+    Then it exits with code 0
+    And the AppArmor profile for "<program>" is installed and loaded
+    And "jolt build" runs a sandboxed job
 
     Examples:
-      | user                | outcome                                                                          |
-      | root                | the profile for "/usr/local/bin/jolt" is installed and loaded                    |
-      | a user without root | prints the commands that install the profile for the real path of the user's jolt |
+      | user                 | program              |
+      | root                 | /usr/local/bin/jolt  |
+      | a user who can sudo  | ~/.local/bin/jolt    |
 
   @DIST-011-S13
   Scenario: A failure on Windows leaves the session open
@@ -136,3 +137,25 @@ Feature: Install a released Jolt client with one command
     Then "jolt --help" prints Jolt's help in a new terminal
     And the section shows how to choose a version and a directory, upgrade, remove Jolt and install from an archive by hand
     And neither the page nor README.md says that there is no release
+
+  @DIST-011-S15
+  Scenario: uidmap for container images
+    Given an Ubuntu machine without "newuidmap" and a user who can sudo
+    When the user runs install.sh
+    Then it says that it installs "uidmap" for rule.oci.build
+    And "newuidmap" and "newgidmap" are on PATH
+    And running install.sh again doesn't run sudo
+
+  @DIST-011-S16
+  Scenario Outline: The steps that need root can't be done
+    Given an Ubuntu 24.04 machine that lacks the AppArmor profile and uidmap
+    And <obstacle>
+    When a user without root runs install.sh
+    Then it exits with code 0 without waiting for input
+    And "~/.local/bin/jolt" is the client of release "2027.2.0"
+    And it prints the commands that install the profile for the real path of the user's jolt, and uidmap
+
+    Examples:
+      | obstacle                                              |
+      | there is no sudo                                      |
+      | sudo needs a password and there is no terminal to ask |
