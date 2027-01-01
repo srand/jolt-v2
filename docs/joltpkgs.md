@@ -56,7 +56,7 @@ they are.
 # jolt.workspace
 workspace {
   default_config = linux-amd64-gcc
-  include        = [{ url = "https://github.com/srand/joltpkgs/archive/62883489c98dbfbc1bc3542620ed671c439f7975.tar.gz", sha256 = "a9a711b98dad93eb652264ca4476080102bda99f2524d2a361fdc9d193d17bda" }]
+  include        = [{ url = "https://github.com/srand/joltpkgs/archive/690b1cd59c1064197c7e685ea29c819e4496737e.tar.gz", sha256 = "c185c7c548d3d63d5876112bb6c21c00366762635952a0c9700b7af62602e7d4" }]
 }
 
 config linux-amd64-gcc {
@@ -298,7 +298,7 @@ already have a task `fmt`. What happens depends on how you include joltpkgs:
   packages that require it. Jolt prints a note, and goes on:
 
     ```text
-    note: the task "fmt" at jolt.build line 7 replaces the task "fmt" of a remote include at pkgs/fmt/jolt.build line 9 of https://github.com/srand/joltpkgs/archive/62883489c98dbfbc1bc3542620ed671c439f7975.tar.gz
+    note: the task "fmt" at jolt.build line 7 replaces the task "fmt" of a remote include at pkgs/fmt/jolt.build line 9 of https://github.com/srand/joltpkgs/archive/690b1cd59c1064197c7e685ea29c819e4496737e.tar.gz
     ```
 
     If you didn't mean to replace the package, the next thing you see may
@@ -310,7 +310,7 @@ its tasks:
 ```jolt
 workspace {
   default_config = linux-amd64-gcc
-  include        = [{ url = "https://github.com/srand/joltpkgs/archive/62883489c98dbfbc1bc3542620ed671c439f7975.tar.gz", sha256 = "a9a711b98dad93eb652264ca4476080102bda99f2524d2a361fdc9d193d17bda", namespace = "pkgs" }]
+  include        = [{ url = "https://github.com/srand/joltpkgs/archive/690b1cd59c1064197c7e685ea29c819e4496737e.tar.gz", sha256 = "c185c7c548d3d63d5876112bb6c21c00366762635952a0c9700b7af62602e7d4", namespace = "pkgs" }]
 }
 ```
 

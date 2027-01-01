@@ -2,9 +2,10 @@
 
 - **Who:** Claude (the coding agent that wrote the page). Not yet read by a
   person.
-- **When:** 2027-01-01.
+- **When:** 2027-01-01, and all of it again the same day, when the page moved
+  from joltpkgs 6288348 to 690b1cd, whose libdrm has a download that works.
 - **With:** the released Jolt 2027.1.0 (linux-amd64), joltpkgs
-  62883489c98dbfbc1bc3542620ed671c439f7975, gcc 15.2.0 and CMake 4.2.3 of
+  690b1cd59c1064197c7e685ea29c819e4496737e, gcc 15.2.0 and CMake 4.2.3 of
   Ubuntu, outside a Nix shell except where noted.
 
 Repeat the check when the page names another revision of joltpkgs or another
@@ -14,7 +15,7 @@ release of Jolt.
 | --- | --- | --- |
 | S01 | The three files were extracted from `docs/joltpkgs.md` into an empty directory and built with an empty cache. | Builds; prints `1 + 2 = 3`. |
 | S02 | System libraries, C and C++ and the introduction link to the page; "When to use a package" compares the two. | Holds. |
-| S03 | `git ls-remote` and `curl ... \| sha256sum` as on the page; the example moved to the archive of joltpkgs 5d08ce9. | Builds and runs. fmt is the same in both revisions, so it came from the cache. |
+| S03 | `git ls-remote` and `curl ... \| sha256sum` as on the page; the example moved from the archive of joltpkgs 6288348 to that of 690b1cd. | Builds and runs. fmt is the same in both revisions, so it came from the cache. |
 | S04 | Empty cache, a `PATH` without cmake. | Fails with the page's error; the page has the placeholder `buildhost` for the machine's name. |
 | S05 | A library `fmt` of the workspace's own, joltpkgs with `namespace = "pkgs"`. | `app` builds with `pkgs.fmt`; `jolt inspect fmt` shows the workspace's task. |
 | S06 | `fmt { shared = true }`. | Builds and runs; `ldd` shows `app/lib/libfmt.so`. |
