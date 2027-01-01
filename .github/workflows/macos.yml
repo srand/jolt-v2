@@ -55,6 +55,8 @@ jobs:
           # names, which has a libtool too, other than Apple's.
           mkdir -p "$RUNNER_TEMP/gnu"
           ln -sf "$(brew --prefix libtool)/bin/glibtoolize" "$RUNNER_TEMP/gnu/libtoolize"
+          # autoconf needs a newer m4 than Apple's; Homebrew links none.
+          ln -sf "$(brew --prefix m4)/bin/m4" "$RUNNER_TEMP/gnu/m4"
 
       - name: Build the test program
         if: ${{ !cancelled() }}
@@ -105,7 +107,7 @@ jobs:
           cp -R "$RUNNER_TEMP/deps/include/gtest" "$(echo "$prefix"/include/c++/*)/"
           cp "$RUNNER_TEMP"/deps/lib/libgtest*.a "$prefix/lib/gcc/current/"
           # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
-          export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH:$RUNNER_TEMP/gnu"
+          export PATH="$gcc:$RUNNER_TEMP/gnu:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
           python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt --filter "$FILTER"
 
       # A client and a worker here with a scheduler, a shared cache and a

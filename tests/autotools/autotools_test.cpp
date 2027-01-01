@@ -113,7 +113,7 @@ TEST(AUTOTOOLS001, S02_WithoutConfigureTheConfigureJobRunsAutoreconfFirst) {
     // rule 10).
     EXPECT_EQ(joined(stepOf(c, "autoreconf")), "<host.env> AUTOCONF=<tmp>/jolt-autotools-autoconf AUTOHEADER=<tmp>/jolt-autotools-autoheader "
                                                "AUTOM4TE=<tmp>/jolt-autotools-autom4te ACLOCAL=<tmp>/jolt-autotools-aclocal "
-                                               "AUTOMAKE=<tmp>/jolt-autotools-automake <tmp>/jolt-autotools-autoreconf -fi");
+                                               "AUTOMAKE=<tmp>/jolt-autotools-automake M4=<host.m4> <tmp>/jolt-autotools-autoreconf -fi");
     bool wrapper = false;
     for (const auto& [name, lines] : c.files) {
         if (name != "jolt-autotools-autom4te") continue;

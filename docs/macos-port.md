@@ -135,7 +135,9 @@ Jolt names the paths as on Linux:
   `dirs` of its host programs name there (DSL-015 rule 6,
   `ident::HomebrewData`). `libtoolize`, which `rule.autotools` runs for a
   project without a `configure`, is `glibtoolize` in Homebrew's libtool: a
-  link of the name `libtoolize` must be on `PATH`.
+  link of the name `libtoolize` must be on `PATH`. So must Homebrew's m4,
+  before `/usr/bin/m4`: Apple's is too old for autoconf
+  (docs/guide/autotools.md).
 - **A generated `build.ninja`** names the files of dependencies where the job
   that wrote it saw them, in its own directory of the local cache. Jolt
   reads those paths as the ones every job sees (`ninja::StagedPaths`,

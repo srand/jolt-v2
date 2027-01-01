@@ -303,6 +303,25 @@ gives its jobs the common ones, and the task grants any other:
   others) aren't in the sandbox, and trying them isn't an error:
   `config.log` says `unknown` for them.
 
+### Generating configure on a Mac
+
+Homebrew's packages `autoconf`, `automake` and `libtool` have the programs
+that `autoreconf` runs, but two of them aren't on `PATH` under the names
+that `autoreconf`, and so Jolt, looks for. Homebrew calls `libtoolize`
+`glibtoolize`, because macOS has another `libtool`; and it links no `m4`,
+because macOS has one, which is too old for autoconf. Link both in a
+directory of your own, and put that directory first on `PATH`:
+
+```sh
+brew install autoconf automake libtool
+mkdir -p ~/gnu/bin
+ln -sf "$(brew --prefix libtool)/bin/glibtoolize" ~/gnu/bin/libtoolize
+ln -sf "$(brew --prefix m4)/bin/m4" ~/gnu/bin/m4
+export PATH="$HOME/gnu/bin:$PATH"
+```
+
+A project that ships its `configure` needs none of this.
+
 ## When it fails
 
 A failing step fails its job, naming the job and the step (`autoreconf`,

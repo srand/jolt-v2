@@ -280,6 +280,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
                                                                                                     .v});
                 if (!variable.empty()) run.push_back(arg().text(variable + "=").placeholder("tmp").text("/" + WrapperFile(program)).v);
             }
+            // autom4te would run the m4 that autoconf was built with, which
+            // Homebrew keeps off PATH and the job may not read.
+            run.push_back(arg().text("M4=").placeholder("host.m4").v);
             run.push_back(arg().placeholder("tmp").text("/" + WrapperFile("autoreconf")).v);
             run.push_back(text("-fi"));
             step(c, "autoreconf", std::move(run));
