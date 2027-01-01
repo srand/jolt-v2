@@ -51,6 +51,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           for f in helm kustomize autoconf automake libtool; do brew list --versions "$f" || brew install "$f"; done
+          # Homebrew calls it glibtoolize. Not with its directory of GNU's
+          # names, which has a libtool too, other than Apple's.
+          mkdir -p "$RUNNER_TEMP/gnu"
+          ln -sf "$(brew --prefix libtool)/bin/glibtoolize" "$RUNNER_TEMP/gnu/libtoolize"
 
       - name: Build the test program
         if: ${{ !cancelled() }}
@@ -101,7 +105,7 @@ jobs:
           cp -R "$RUNNER_TEMP/deps/include/gtest" "$(echo "$prefix"/include/c++/*)/"
           cp "$RUNNER_TEMP"/deps/lib/libgtest*.a "$prefix/lib/gcc/current/"
           # The JDK itself: /usr/bin/javac is a stand-in that looks for one.
-          export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH"
+          export PATH="$gcc:/opt/jolt/dotnet:$JAVA_HOME_21_arm64/bin:$PATH:$RUNNER_TEMP/gnu"
           python3 scripts/windows_tests.py build/cmake/jolt.tests --os macOS --known scripts/macos_known_failures.txt --filter "$FILTER"
 
       # A client and a worker here with a scheduler, a shared cache and a

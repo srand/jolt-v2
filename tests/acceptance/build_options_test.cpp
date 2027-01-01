@@ -195,7 +195,8 @@ TEST_F(BuildOptionsTest, CXX013_S01_PresetCxxLtoOptimizesAtLinkTimeWithGcc) {
     }
     auto archives = commands(r, "lib@lto", "cxx.archive");
     ASSERT_EQ(archives.size(), 1u);
-    EXPECT_NE(archives[0].find(" ${toolchain.lto_ar} rcsD "), std::string::npos) << archives[0];
+    // Apple's ar, which GCC's runs on macOS, has no D.
+    EXPECT_NE(archives[0].find(OnMacOS ? " ${toolchain.lto_ar} rcs " : " ${toolchain.lto_ar} rcsD "), std::string::npos) << archives[0];
     EXPECT_TRUE(runs(program("lto", "app"))) << printed;
 }
 

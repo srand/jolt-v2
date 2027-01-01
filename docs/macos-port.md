@@ -125,6 +125,10 @@ Jolt names the paths as on Linux:
   has no debug information: GCC would run `dsymutil` on it, and crashes
   where it can't. It compiles the program in one piece
   (`-flto-partition=none`), as for more it looks for `make`.
+- **`cxx.split_debug` in a build that audits** (`--audit`) fails: `dsymutil`
+  lists every directory above the program, to find the application bundle
+  that it might be part of. The sandbox denies that, which doesn't disturb
+  `dsymutil`, but an audit reports it. Without an audit it works.
 - **A generated `build.ninja`** names the files of dependencies where the job
   that wrote it saw them, in its own directory of the local cache. Jolt
   reads those paths as the ones every job sees (`ninja::StagedPaths`,

@@ -93,6 +93,7 @@ protected:
     // with "task <name> {\n".
     void set(const std::string& task, const std::string& lines) { replace("jolt.build", "task " + task + " {\n", "task " + task + " {\n" + lines); }
 
+    std::optional<bool> audit;  // as jolt build --audit and --no-audit
     SessionResult run(std::vector<std::string> requests, const std::string& at = "", const std::string& in = "") {
         printed.clear();
         SessionOptions o;
@@ -100,6 +101,7 @@ protected:
         o.cache_dir = in.empty() ? cache : in;
         o.requests = std::move(requests);
         o.run_jobs = true;
+        o.audit = audit;
         o.stage_after = std::chrono::hours(1);
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
@@ -440,6 +442,9 @@ TEST_F(SplitDebugTest, CXX015_S08_OnMacosTheDebugInformationIsADsymBundle) {
     if (!OnMacOS) GTEST_SKIP() << "macOS only";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "clang++ or clang isn't on PATH";
+    // dsymutil looks for an application's bundle around the program, in every
+    // directory above it, which an audit reports (docs/macos-port.md).
+    audit = false;
     set("core", "  cxx.split_debug = true\n");
     set("app", "  cxx.split_debug = true\n");
     const std::string other = Join(base, "srv", "ws"), otherCache = Join(base, "cache2");
