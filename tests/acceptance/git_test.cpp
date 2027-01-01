@@ -668,6 +668,19 @@ TEST_F(GitTest, DOWNLOAD002_OneCheckoutServesEveryConfiguration) {
     EXPECT_EQ(fingerprint(arm, "ryml_src@linux-arm64-gcc"), fingerprint(amd, "ryml_src@linux-amd64-gcc"));
 }
 
+// Two configurations in one build: the second job waits for the first, and
+// sends as many requests as one alone.
+TEST_F(GitTest, DOWNLOAD002_Rule6_OneCheckoutServesTwoConfigurationsOfABuild) {
+    auto one = run({"ryml_src@linux-amd64-gcc"});
+    ASSERT_EQ(one.exit_code, 0) << errors(one);
+    const std::size_t alone = requestCount();
+    ASSERT_GT(alone, 0u);
+    cache = Join(base, "cache2");
+    auto both = run({"ryml_src@linux-amd64-gcc", "ryml_src@linux-arm64-gcc"});
+    ASSERT_EQ(both.exit_code, 0) << errors(both) << printed;
+    EXPECT_EQ(requestCount(), 2 * alone) << printed;
+}
+
 // The machine's git configuration doesn't reach the checkout: neither a
 // user configuration that rewrites URLs or runs hooks, nor GIT_*
 // variables of the environment.
