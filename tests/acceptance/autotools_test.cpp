@@ -123,6 +123,9 @@ std::string ffiBuild(const std::string& more = "", const std::string& after = ""
 
 const std::string inst = "ffi@linux-amd64-gcc";
 
+// Where a job's fixed paths are, as its outputs name them (SANDBOX-001 rule 18).
+const std::string shown = OnMacOS ? "/private/tmp/jolt-job-000000000000" : "/jolt";
+
 class AutotoolsTest : public WorkspaceTest {
 protected:
     int verbosity = 0;
@@ -393,7 +396,6 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S05_ArgsComeAfterTheRulesOwnArguments) {
     auto r = run({"ffi"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string got = configured(r, "configure.args");
-    const std::string shown = OnMacOS ? "/private/tmp/jolt-job-000000000000" : "/jolt";  // SANDBOX-001 rule 18
     EXPECT_TRUE(got.ends_with("PKG_CONFIG=" + shown + "/pkgconfig/bin/pkg-config\n--disable-docs\n--enable-shared\n")) << got;
     EXPECT_LT(got.find("--disable-shared\n"), got.find("--disable-docs\n")) << got;
     EXPECT_EQ(got.find("--prefix=/\n--enable-static\n--disable-shared\nCC=/"), 0u) << got;
@@ -460,10 +462,10 @@ AC_SUBST([$1_LIBS])
         auto at = makefile.find("\n" + var + " = ");
         return at == std::string::npos ? std::string() : makefile.substr(at + 1, makefile.find('\n', at + 1) - at - 1);
     };
-    EXPECT_NE(line("ZLIB_CFLAGS").find("-I/jolt/deps/"), std::string::npos) << line("ZLIB_CFLAGS");
+    EXPECT_NE(line("ZLIB_CFLAGS").find("-I" + shown + "/deps/"), std::string::npos) << line("ZLIB_CFLAGS");
     EXPECT_NE(line("ZLIB_CFLAGS").find("/install/include"), std::string::npos) << line("ZLIB_CFLAGS");
-    EXPECT_NE(line("ZLIB_LIBS").find("/jolt/deps/"), std::string::npos) << line("ZLIB_LIBS");
-    EXPECT_EQ(line("PKG_CONFIG"), "PKG_CONFIG = /jolt/pkgconfig/bin/pkg-config");
+    EXPECT_NE(line("ZLIB_LIBS").find(shown + "/deps/"), std::string::npos) << line("ZLIB_LIBS");
+    EXPECT_EQ(line("PKG_CONFIG"), "PKG_CONFIG = " + shown + "/pkgconfig/bin/pkg-config");
     EXPECT_EQ(jolt::ident::Output({out("ffi/bin/install/bin/zuse")}).value_or(""), "7\n");
 }
 
@@ -627,11 +629,11 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S16_ConfigureFindsACCppDependencyWithoutPkgCo
     auto at = log.find("CPPFLAGS='");
     ASSERT_NE(at, std::string::npos) << log;
     const std::string cppflags = log.substr(at, log.find('\n', at) - at);
-    EXPECT_TRUE(cppflags.starts_with("CPPFLAGS='-I/jolt/deps/")) << cppflags;
+    EXPECT_TRUE(cppflags.starts_with("CPPFLAGS='-I" + shown + "/deps/")) << cppflags;
     at = log.find("LDFLAGS='");
     ASSERT_NE(at, std::string::npos) << log;
     const std::string ldflags = log.substr(at, log.find('\n', at) - at);
-    EXPECT_TRUE(ldflags.starts_with("LDFLAGS='-L/jolt/deps/")) << ldflags;
+    EXPECT_TRUE(ldflags.starts_with("LDFLAGS='-L" + shown + "/deps/")) << ldflags;
     // configure failed unless both checks found crc.
     EXPECT_NE(log.find("checking for crc.h"), std::string::npos);
     EXPECT_NE(log.find("checking for crc32 in -lcrc"), std::string::npos);
