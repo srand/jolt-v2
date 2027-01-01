@@ -6094,6 +6094,32 @@ requirements:
     evidence:
       - kind: manual
         ref: requirements/verification/manual/DOCS-004.md
+  # DIST-011: the install scripts, which the documentation site publishes as
+  # they are. test_install.py runs them against a release it makes, with the
+  # programs that describe the machine replaced: InstallSh on Linux and macOS,
+  # InstallPs1 on Windows. install.yml installs real releases with them on
+  # Ubuntu (S02, S12 and S15 with the real AppArmor and apt-get, and a
+  # sandboxed build), macOS and Windows runners (S01, S07, S10).
+  - id: DIST-011
+    implementation:
+      - docs/install.sh
+      - docs/install.ps1
+      - docs/getting-started.md
+      - README.md
+    evidence:
+      - kind: acceptance
+        ref: scripts/test_install.py#InstallSh
+      - kind: acceptance
+        ref: scripts/test_install.py#InstallPs1
+      - kind: acceptance
+        ref: .github/workflows/install.yml
+      # S05: an archive that differs from its checksum, or has none.
+      - kind: security
+        ref: scripts/test_install.py#test_S05_archive_that_differs_is_refused
+      - kind: security
+        ref: scripts/test_install.py#test_S05_archive_without_checksum_is_refused
+      - kind: security
+        ref: scripts/test_install.py#test_S05_S08_bad_archives_keep_the_old_program
   # PERL-001: the builtin toolchain kind perl (src/dsl/config.cpp), its
   # modules setting resolved relative to the rules file (src/dsl/rules.cpp)
   # and the placeholder ${toolchain.perl} of every rule. The interpreter is
