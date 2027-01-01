@@ -6068,6 +6068,18 @@ requirements:
       # Rules 1 to 5, 8 and 9, by reading the pages.
       - kind: manual
         ref: requirements/verification/manual/DOCS-003.md
+  # DOCS-004: a page of the user documentation, checked by hand, as its
+  # example needs the network.
+  - id: DOCS-004
+    implementation:
+      - docs/joltpkgs.md
+      - docs/index.md
+      - docs/guide/cxx.md
+      - docs/guide/system-libraries.md
+      - mkdocs.yml
+    evidence:
+      - kind: manual
+        ref: requirements/verification/manual/DOCS-004.md
   # PERL-001: the builtin toolchain kind perl (src/dsl/config.cpp), its
   # modules setting resolved relative to the rules file (src/dsl/rules.cpp)
   # and the placeholder ${toolchain.perl} of every rule. The interpreter is

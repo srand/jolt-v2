@@ -5,7 +5,9 @@ build: those installed on the machine, such as OpenSSL or zlib from your
 distribution. Read it when a task of yours needs `-lssl`, `-lz` or a
 library that pkg-config describes. It builds on [C and C++](cxx.md), which
 explains tasks that build libraries and programs, their `requires` and
-their artifacts.
+their artifacts. To have Jolt build such a library from source instead, so
+that it needn't be installed, see
+[Third-party packages (joltpkgs)](../joltpkgs.md).
 
 Why declare such a library, when a linker flag would do? Because Jolt
 caches every link under its **fingerprint**, a hash of everything that

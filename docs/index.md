@@ -99,6 +99,8 @@ The rest can be read in any order, when you need it:
 - [Setting up a cluster](cluster.md) gets a team a build cluster with two
   commands, and [Setting up a cluster by hand](cluster-by-hand/index.md)
   shows how to run its shared cache, scheduler and workers yourself.
+- [Third-party packages (joltpkgs)](joltpkgs.md) shows how to use libraries
+  such as fmt, zlib and OpenSSL without writing recipes for them.
 - The [reference](reference/builtin-rules.md) lists every builtin rule
   param, workspace setting, keyword, function and command-line option.
 - `examples/` in the Jolt repository holds a runnable workspace for each

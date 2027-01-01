@@ -77,6 +77,7 @@ nav:
       - Running workers: cluster-by-hand/workers.md
   - Jolt's image and Helm chart: deploy.md
   - Editor support: editor.md
+  - Third-party packages (joltpkgs): joltpkgs.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md
       - Builtin presets: reference/builtin-presets.md

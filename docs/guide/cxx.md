@@ -782,5 +782,6 @@ or later with `clang-scan-deps` beside `clang++`. Header units
 (`import <vector>;`) and `import std;` aren't supported yet.
 
 See also: [System libraries](system-libraries.md),
+[Third-party packages (joltpkgs)](../joltpkgs.md),
 [Configurations and toolchains](configurations.md),
 [Common recipes](recipes.md).
