@@ -224,6 +224,23 @@ TEST(NINJA001, AJobSeesTheBuildDirectoryWhereItIsInItsWorkspaceOrArtifact) {
     EXPECT_EQ(jolt::ninja::JobPath("out/"), "/jolt/ninja/out");
 }
 
+// A build file generated on macOS names the directory of the job that wrote
+// it (rule 6, SANDBOX-001 rule 18).
+TEST(NINJA001, AGeneratedFilesPathsOfItsJobsDependenciesAreThoseEveryJobSees) {
+    const std::string job = "/Users/me/Library/Caches/jolt/jobs/09339e331aca63e8-41f112d3d0071acd";
+    const std::string deps = job + "/deps";
+    using jolt::ninja::StagedPaths;
+    EXPECT_EQ(StagedPaths("  command = gcc -I" + deps + "/c/dep/tree/include -include " + deps + "/c/dep/vh/v.h -c $in\nbuild a.o: cc a.c | " + deps + "/c/dep/vh/v.h\n"),
+              "  command = gcc -I/jolt/deps/c/dep/tree/include -include /jolt/deps/c/dep/vh/v.h -c $in\nbuild a.o: cc a.c | /jolt/deps/c/dep/vh/v.h\n");
+    EXPECT_EQ(StagedPaths(deps), "/jolt/deps");
+    EXPECT_EQ(StagedPaths("x --sysroot=" + deps + "/s \"" + deps + "/t\""), "x --sysroot=/jolt/deps/s \"/jolt/deps/t\"");
+    // Nothing else of the job's, and no other directory of that name.
+    for (const std::string& same : {std::string(), std::string("build a: b"), job + "/out/x", deps + "-old/x", std::string("/a/jobs/12/deps/x"),
+                                    std::string("/a/jobs/09339e331aca63e8-41f112d3d0071acZ/deps/x")}) {
+        EXPECT_EQ(StagedPaths(same), same);
+    }
+}
+
 // A ../ input that leaves the workspace or artifact that holds the build
 // directory fails the import with rule 6's error; one inside it, whatever
 // its name, doesn't.

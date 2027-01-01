@@ -3333,7 +3333,9 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         const std::string base = slash(slash(stage, "tmp"), dirText);
         parsed = cmake::ninja::Parse(name, [&](const std::string& rel) -> std::optional<std::string> {
             if (filepath::IsAbs(rel)) return std::nullopt;
-            return util::ReadFile(slash(base, rel));
+            auto text = util::ReadFile(slash(base, rel));
+            if (text && req.config && req.config->exec_os == "macos") text = ninja::StagedPaths(std::move(*text));
+            return text;
         }, req.config && req.config->exec_os == "windows");
         source = [&](const std::string& rel) {
             auto at = ninja::SourceAt(dir, rel);

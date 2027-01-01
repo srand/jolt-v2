@@ -314,6 +314,38 @@ std::string JobPath(const std::string& text) {
 
 std::string JobBuildDir(const Value& build_dir) { return JobPath(build_dir.text); }
 
+std::string StagedPaths(std::string text) {
+    // <cache>/jobs/<16 hex digits>-<16 hex digits>/deps (Executor's staging
+    // directory); the artifact may come from another machine's job, so the
+    // cache's directory isn't known.
+    constexpr std::string_view before = "/jobs/", after = "/deps";
+    constexpr std::size_t digits = 16, named = 2 * digits + 1;
+    auto isJob = [](std::string_view s) {
+        for (std::size_t k = 0; k < s.size(); ++k) {
+            if (k == digits ? s[k] != '-' : !((s[k] >= '0' && s[k] <= '9') || (s[k] >= 'a' && s[k] <= 'f'))) return false;
+        }
+        return s.size() == named;
+    };
+    std::string out;
+    std::size_t done = 0;
+    for (std::size_t at = 0; (at = text.find(before, at)) != std::string::npos;) {
+        const std::size_t name = at + before.size(), end = name + named + after.size();
+        if (end > text.size() || !isJob(std::string_view(text).substr(name, named)) || text.compare(name + named, after.size(), after) != 0 ||
+            (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || std::string_view("-_.").contains(text[end])))) {
+            at = name;
+            continue;
+        }
+        // Where the path starts: at the first / after what ends a word or
+        // joins a path to an option (-I/Users/..., --sysroot=/Users/...).
+        std::size_t start = text.find_last_of(" \t\n\"'=,:;|<>()", at);
+        start = text.find('/', start == std::string::npos || start < done ? done : start);
+        out.append(text, done, start - done).append("/jolt/deps");
+        done = at = end;
+    }
+    if (done == 0) return text;
+    return out.append(text, done);
+}
+
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows,
                                                                               const Dependency& dependency) {
     auto fileIt = import.fields.find("file");

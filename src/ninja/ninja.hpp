@@ -85,6 +85,12 @@ std::string JobPath(const std::string& text);
 // Where a job sees the build directory.
 std::string JobBuildDir(const dsl::Value& build_dir);
 
+// The text of a build file that a job generated on macOS, where it saw its
+// dependencies' artifacts in its own directory of the local cache,
+// <cache>/jobs/<job>/deps (SANDBOX-001 rule 18): with those paths as the
+// ones below /jolt/deps, where the jobs that read it see them.
+std::string StagedPaths(std::string text);
+
 // A file or directory of a dependency's artifact, by the path where jobs
 // see it staged, below /jolt/deps (NINJA-001 rule 6): the value that names
 // it in that artifact, or nothing if no dependency's artifact holds it.
