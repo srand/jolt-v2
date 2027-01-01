@@ -298,7 +298,8 @@ is shown as for any job.
 Jolt maps onto a range of user ids of your own. A machine therefore runs
 `oci.run` jobs only when `newuidmap` and `newgidmap` are on its `PATH`
 and `/etc/subuid` and `/etc/subgid` give the user at least 65536 ids
-each. Otherwise the job fails, naming what is missing. In a
+each. Jolt's [install script](../getting-started.md#install-jolt) installs
+the two programs. Otherwise the job fails, naming what is missing. In a
 [distributed build](../remote-builds.md), the scheduler places these jobs
 only on workers that can run them. A Dockerfile without `RUN` needs none
 of this.

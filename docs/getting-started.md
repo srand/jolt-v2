@@ -16,22 +16,141 @@ shown, and every command is shown with what it prints.
     after the page, so you can start at any page from the directory of the
     page before it.
 
+## Install Jolt
+
+Jolt is one program, `jolt`, with no libraries or services beside it. An
+install script downloads the newest release, checks it and puts the program
+in a directory of your own. Run the command for your system in a terminal.
+
+**Linux** (x86-64) and **macOS** (Apple silicon, macOS 15 or later):
+
+```sh
+curl -fsSL https://srand.github.io/jolt-v2/install.sh | sh
+```
+
+**Windows** (x86-64), in PowerShell:
+
+```powershell
+irm https://srand.github.io/jolt-v2/install.ps1 | iex
+```
+
+Then open a new terminal and check that it finds `jolt`:
+
+```sh
+jolt --help
+```
+
+If the terminal says that there is no such command, the directory that the
+script installed into isn't on your `PATH`, the list of directories in which
+a shell looks for programs:
+
+| System | Directory | On your `PATH`? |
+| --- | --- | --- |
+| Linux, macOS | `~/.local/bin` | Often on Linux, not on macOS. If it isn't, the script prints the line to add to your shell's startup file. It doesn't edit the file itself. |
+| Linux, macOS, as root | `/usr/local/bin` | Yes, on most systems. |
+| Windows | `%LOCALAPPDATA%\Programs\jolt` | The script adds it for you. |
+
+The script also warns you when another program named `jolt`, such as legacy
+Jolt's, comes first on your `PATH`, and names it. That one is then what
+`jolt` runs, until you remove it or change the order.
+
+### Why the script uses sudo on Linux
+
+Installing the program takes no special rights. But Jolt runs every compile
+and link in a **sandbox**, an isolated environment in which a command sees
+only the files it was given, and some distributions need a change that only
+root can make before it works. The script looks for what is missing, says
+what it is going to do, and does it with `sudo`, which may ask for your
+password:
+
+- **An AppArmor profile**, on Ubuntu 23.10 and newer. Jolt's sandbox is made
+  of user namespaces, a feature of the kernel that Ubuntu allows only to
+  programs that have such a profile. Without it every build fails. See
+  [What the machine needs](rules/sandbox.md#what-the-machine-needs).
+- **The programs `newuidmap` and `newgidmap`**, if the machine doesn't have
+  them. Only [`rule.oci.build`](guide/containers.md) needs them, to run the
+  `RUN` steps of a Dockerfile. Debian and Ubuntu have them in the package
+  `uidmap`, Fedora and Red Hat in `shadow-utils`, Arch Linux and openSUSE in
+  `shadow`, and Alpine in `shadow-uidmap`.
+
+If nothing is missing, the script doesn't run `sudo`. If you can't use
+`sudo`, Jolt is installed all the same, and the script prints the commands
+for someone who can.
+
+### Another version or directory
+
+Two environment variables change what the script does. `JOLT_VERSION` names
+the [release](https://github.com/srand/jolt-v2/releases) to install, and
+`JOLT_INSTALL_DIR` the directory to install into. On Linux and macOS they go
+before `sh`, which runs the script:
+
+```sh
+curl -fsSL https://srand.github.io/jolt-v2/install.sh | JOLT_VERSION=2027.1.1 JOLT_INSTALL_DIR=~/tools sh
+```
+
+In PowerShell, set them first. They last until you close the window:
+
+```powershell
+$env:JOLT_VERSION = "2027.1.1"
+$env:JOLT_INSTALL_DIR = "C:\tools\jolt"
+irm https://srand.github.io/jolt-v2/install.ps1 | iex
+```
+
+Name the version in CI, so that a new release of Jolt doesn't change your
+builds until you choose it.
+
+### Upgrade or remove Jolt
+
+**To upgrade**, run the install command again. It replaces the program, and
+leaves the old one as it was if anything goes wrong. On Windows, first close
+what is running Jolt, such as an editor with Jolt's extension.
+
+**To remove Jolt**, delete the program from its directory, and the cache in
+which it keeps the results of builds. On a Mac the cache is
+`~/Library/Caches/jolt` in place of `~/.cache/jolt`:
+
+```sh
+rm ~/.local/bin/jolt
+rm -rf ~/.cache/jolt
+sudo rm -f /etc/apparmor.d/jolt    # Ubuntu: the AppArmor profile
+```
+
+On Windows, delete the directories `%LOCALAPPDATA%\Programs\jolt` and
+`%LOCALAPPDATA%\jolt`, the cache, and remove the first from your `PATH`
+(Settings, "Edit environment variables for your account").
+
+### Install by hand
+
+You don't have to run a script from the internet. You can read it first
+([install.sh](https://srand.github.io/jolt-v2/install.sh),
+[install.ps1](https://srand.github.io/jolt-v2/install.ps1)), or do what it
+does yourself:
+
+1. Download the archive for your system and the file `SHA256SUMS` from the
+   [newest release](https://github.com/srand/jolt-v2/releases/latest).
+2. Compare the archive's SHA-256, a checksum of its content, with its line
+   in `SHA256SUMS`. They differ if the download is damaged.
+   `sha256sum <archive>` prints it on Linux, `shasum -a 256 <archive>` on
+   macOS and `Get-FileHash <archive>` in PowerShell.
+3. Unpack the archive. It holds the one file `jolt`, or `jolt.exe`. Move it
+   to a directory on your `PATH`.
+4. On Ubuntu 23.10 and newer, install the AppArmor profile as
+   [What the machine needs](rules/sandbox.md#what-the-machine-needs) shows.
+   On macOS, if you downloaded the archive with a browser, run
+   `xattr -d com.apple.quarantine jolt`. macOS otherwise refuses to start
+   the program, because it isn't signed by a registered developer.
+
 ## Before you start
 
 You need two things on the machine:
 
-- the `jolt` executable on your `PATH`;
+- `jolt`, [installed](#install-jolt) as above;
 - a C/C++ compiler, gcc or clang. Jolt calls a compiler together with its
   linker and other programs a **toolchain**, and finds it on your `PATH`.
 
-Jolt runs every compile and link in a **sandbox**: an isolated environment
-in which the command sees only the files it was given. On Linux the sandbox
-is made of user namespaces. Ubuntu 23.10 and newer restrict those, so there
-you install Jolt's AppArmor profile once; see
-[What the machine needs](rules/sandbox.md#what-the-machine-needs).
-
-> TODO(docs): installation instructions. There is no release yet;
-> today `jolt` is built from this repository (see `AGENTS.md`).
+The tutorial's example is written for Linux. On a Mac with Apple silicon,
+use `os = "macos"`, `arch = "arm64"` and `toolchain = "clang"` in the
+`config` block of `jolt.workspace` below.
 
 ## The idea in one minute
 

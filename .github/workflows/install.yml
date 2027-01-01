@@ -1,0 +1,141 @@
+# Tests the install scripts docs/install.sh and docs/install.ps1 (DIST-011)
+# on the systems they are for: their own tests (scripts/test_install.py),
+# and then the real releases of GitHub, installed as a user does it.
+name: Install scripts
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - docs/install.sh
+      - docs/install.ps1
+      - scripts/test_install.py
+      - packaging/apparmor/jolt
+      - .github/workflows/install.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OLD: 2027.1.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Ubuntu restricts user namespaces with AppArmor, so a build works only
+  # once the script has installed Jolt's profile.
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the script and run the tests
+        run: |
+          shellcheck docs/install.sh
+          python3 -m unittest discover -s scripts -p test_install.py
+
+      - name: Make the machine lack what jolt needs
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo apt-get remove -q -y uidmap || true
+          if command -v newuidmap; then exit 1; fi
+
+      - name: Install an old release, then the newest (S01, S07, S12, S15)
+        run: |
+          JOLT_VERSION=$OLD sh < docs/install.sh
+          sha256sum ~/.local/bin/jolt > old
+          sudo aa-status | grep "$HOME/.local/bin/jolt"
+          command -v newuidmap newgidmap
+          sh < docs/install.sh | tee log
+          if grep sudo log; then exit 1; fi
+          if sha256sum -c old; then exit 1; fi
+          test "$(ls -A ~/.local/bin | grep -c jolt)" = 1
+
+      - name: Build in the sandbox
+        working-directory: examples/tutorial/getting-started
+        run: |
+          PATH=$HOME/.local/bin:$PATH jolt
+          .jolt/out/linux-amd64-gcc/hello/bin/hello Jolt
+
+      - name: Install as root (S02, S12)
+        working-directory: examples/tutorial/getting-started
+        run: |
+          sudo sh < ../../../docs/install.sh
+          sudo aa-status | grep /usr/local/bin/jolt
+          ls /etc/apparmor.d | grep jolt
+          rm -rf .jolt ~/.cache/jolt
+          /usr/local/bin/jolt
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the tests
+        run: python3 -m unittest discover -s scripts -p test_install.py
+
+      - name: Install an old release, then the newest (S01, S07)
+        run: |
+          JOLT_VERSION=$OLD sh < docs/install.sh
+          shasum -a 256 ~/.local/bin/jolt > old
+          sh < docs/install.sh
+          if shasum -a 256 -c old; then exit 1; fi
+          ~/.local/bin/jolt --help
+
+      - name: Install from a shell under Rosetta (rule 5)
+        run: |
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          JOLT_INSTALL_DIR=$RUNNER_TEMP/rosetta arch -x86_64 /bin/sh < docs/install.sh
+          "$RUNNER_TEMP/rosetta/jolt" --help
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run the tests
+        run: python -m unittest discover -s scripts -p test_install.py
+
+      - name: Install an old release in Windows PowerShell (S01)
+        shell: powershell
+        run: |
+          $env:JOLT_VERSION = $env:OLD
+          Get-Content -Raw docs/install.ps1 | iex
+          jolt --help
+          if ($LASTEXITCODE) { throw "jolt failed" }
+
+      - name: Install the newest in PowerShell 7 (S07)
+        shell: pwsh
+        run: |
+          $jolt = "$env:LOCALAPPDATA\Programs\jolt\jolt.exe"
+          $old = (Get-FileHash $jolt).Hash
+          Get-Content -Raw docs/install.ps1 | iex
+          if ((Get-FileHash $jolt).Hash -eq $old) { throw "jolt is still $env:OLD" }
+          & $jolt --help
+          if ($LASTEXITCODE) { throw "jolt failed" }
+
+  # A release has no client for it, which the script says (S06).
+  windows-arm:
+    name: Windows on arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        run: |
+          try { Get-Content -Raw docs/install.ps1 | iex } catch { $message = "$_" }
+          $message
+          if ($message -notlike "*no release for windows-arm64*") { throw "it wasn't refused" }

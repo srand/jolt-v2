@@ -336,6 +336,16 @@ clients it built for download, as its artifacts `jolt-linux-amd64` and
 it, and it can be started by hand for a released version. It is the only
 place that runs `jolt.image.release`; nothing publishes the chart yet.
 
+The install scripts `docs/install.sh` (Linux and macOS) and
+`docs/install.ps1` (Windows) install a release's client (DIST-011). They are
+published with the documentation, which copies them as they are, so a change
+to them is live as soon as it is on `master`, for every user who installs
+Jolt. `install.sh` holds its own copy of `packaging/apparmor/jolt`, which a
+test compares. Their tests are `scripts/test_install.py`, with a release made
+by the test; on a branch that changes them, `install.yml` also installs real
+releases on Ubuntu, macOS and Windows runners. They depend on the names of a
+release's files and on the format of `SHA256SUMS`, which `release.yml` makes.
+
 `release.yml` is started by hand, on a commit
 `build.yml` has passed: it builds `jolt.cli` and
 `jolt.cli@windows-amd64-gcc`, checks that both are static (the Windows

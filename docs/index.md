@@ -109,6 +109,8 @@ The rest can be read in any order, when you need it:
 ## Status of this documentation
 
 This documentation describes the behavior that Jolt's approved
-requirements specify, and leaves out what isn't implemented yet. In the
-current development version, the `jolt` client and the sandbox run on
-Linux; macOS and Windows clients are specified but not available yet.
+requirements specify, and leaves out what isn't implemented yet. There are
+releases of the `jolt` client for Linux and Windows on x86-64 and for macOS
+on Apple silicon; [Getting started](getting-started.md#install-jolt) shows
+how to install one. Linux is the most complete. What differs on macOS and
+Windows is under [Other platforms](rules/sandbox.md#other-platforms).

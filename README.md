@@ -114,29 +114,42 @@ there is a [Helm chart](docs/deploy.md).
 
 ## Try it
 
-Jolt is young: **there is no packaged release yet**, so for now you build it
-from source. You need x86-64 Linux and [Nix](https://nixos.org/download/).
+Install the newest release on Linux (x86-64) or macOS (Apple silicon):
 
 ```sh
-git clone --recurse-submodules https://github.com/srand/jolt-v2.git
-cd jolt-v2
-nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS=OFF && cmake --build build/cmake --target jolt'
+curl -fsSL https://srand.github.io/jolt-v2/install.sh | sh
 ```
 
-The first `nix-shell` compiles GCC 16, which takes an hour or more, once. The
-result, `build/cmake/jolt`, is a single static binary: copy it anywhere on your
-`PATH`. Then build your first workspace, for which you only need gcc:
+or on Windows (x86-64), in PowerShell:
+
+```powershell
+irm https://srand.github.io/jolt-v2/install.ps1 | iex
+```
+
+[Install Jolt](https://srand.github.io/jolt-v2/getting-started/#install-jolt)
+says where it goes, how to choose a version and how to install by hand. Then
+build your first workspace, for which you only need gcc, on Linux:
 
 ```sh
-cd examples/tutorial/getting-started
+git clone https://github.com/srand/jolt-v2.git
+cd jolt-v2/examples/tutorial/getting-started
 jolt
 .jolt/out/linux-amd64-gcc/hello/bin/hello Jolt
 ```
 
-On Ubuntu 23.10 or newer, first
-[allow Jolt's sandbox](docs/rules/sandbox.md#what-the-machine-needs) in AppArmor.
 From there, the [tutorial](https://srand.github.io/jolt-v2/getting-started/)
 grows that same example one feature at a time.
+
+To build Jolt from source, you need x86-64 Linux and
+[Nix](https://nixos.org/download/):
+
+```sh
+git submodule update --init
+nix-shell --run 'cmake -S . -B build/cmake -G Ninja -DJOLT_BUILD_TESTS=OFF && cmake --build build/cmake --target jolt'
+```
+
+The first `nix-shell` compiles GCC 16, which takes an hour or more, once. The
+result, `build/cmake/jolt`, is a single static binary.
 
 ## Status
 

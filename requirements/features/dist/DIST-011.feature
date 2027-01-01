@@ -139,12 +139,22 @@ Feature: Install a released Jolt client with one command
     And neither the page nor README.md says that there is no release
 
   @DIST-011-S15
-  Scenario: uidmap for container images
-    Given an Ubuntu machine without "newuidmap" and a user who can sudo
+  Scenario Outline: newuidmap and newgidmap for container images
+    Given a <distribution> machine without "newuidmap" and a user who can sudo
     When the user runs install.sh
-    Then it says that it installs "uidmap" for rule.oci.build
+    Then it says that it installs "<package>" for rule.oci.build
     And "newuidmap" and "newgidmap" are on PATH
     And running install.sh again doesn't run sudo
+
+    Examples:
+      | distribution             | package       |
+      | Debian                   | uidmap        |
+      | Ubuntu                   | uidmap        |
+      | Fedora                   | shadow-utils  |
+      | Red Hat Enterprise Linux | shadow-utils  |
+      | Arch Linux               | shadow        |
+      | openSUSE                 | shadow        |
+      | Alpine                   | shadow-uidmap |
 
   @DIST-011-S16
   Scenario Outline: The steps that need root can't be done

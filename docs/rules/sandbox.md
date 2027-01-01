@@ -512,7 +512,10 @@ fails with an error naming the step and how to enable it:
   `kernel.unprivileged_userns_clone` must be 1.
 - Ubuntu 23.10 and newer restrict unprivileged user namespaces with AppArmor
   (`kernel.apparmor_restrict_unprivileged_userns=1`) to programs whose
-  AppArmor profile allows them. Jolt's profile is `packaging/apparmor/jolt`
+  AppArmor profile allows them. Jolt's
+  [install script](../getting-started.md#install-jolt) installs such a
+  profile for the `jolt` it installs. To do it by hand: Jolt's profile is
+  `packaging/apparmor/jolt`
   in Jolt's sources. It allows user namespaces for the `jolt` binary and
   confines nothing else. Its name is the binary's real path,
   `/usr/local/bin/jolt`; if yours is elsewhere, change it, then install it
