@@ -129,6 +129,12 @@ Jolt names the paths as on Linux:
   lists every directory above the program, to find the application bundle
   that it might be part of. The sandbox denies that, which doesn't disturb
   `dsymutil`, but an audit reports it. Without an audit it works.
+- **`rule.autotools` for a project without a `configure`** fails with
+  Homebrew's Autotools: `aclocal` finds its files through a link in
+  `/opt/homebrew/share`, which the job can't read (DSL-015 rule 6 lets it
+  read the directory beside the program itself). `libtoolize`, which the
+  rule runs, is `glibtoolize` there. A project that has its `configure`
+  builds.
 - **A generated `build.ninja`** names the files of dependencies where the job
   that wrote it saw them, in its own directory of the local cache. Jolt
   reads those paths as the ones every job sees (`ninja::StagedPaths`,

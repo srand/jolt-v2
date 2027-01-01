@@ -128,13 +128,15 @@ inline std::string MachOUuid(std::string_view f) {
 }
 
 // Whether a Mach-O file's symbol table has debugging symbols (stabs), as the
-// paths of the objects with its debug information.
+// paths of the objects with its debug information. The symbol N_OPT that
+// Apple's strip leaves, radr://5614542, is none of them.
 inline bool HasDebugSymbols(std::string_view f) {
     for (std::uint64_t at = 32, n = elfdetail::le(f, 16, 4); n && at + 24 <= f.size(); --n, at += elfdetail::le(f, at + 4, 4)) {
         if (elfdetail::le(f, at, 4) != 2) continue;  // LC_SYMTAB
         const std::uint64_t symbols = elfdetail::le(f, at + 8, 4), count = elfdetail::le(f, at + 12, 4);
         for (std::uint64_t k = 0; k < count && symbols + (k + 1) * 16 <= f.size(); ++k) {
-            if (elfdetail::le(f, symbols + k * 16 + 4, 1) & 0xe0) return true;  // N_STAB
+            const std::uint64_t type = elfdetail::le(f, symbols + k * 16 + 4, 1);
+            if ((type & 0xe0) != 0 && type != 0x3c) return true;  // N_STAB, N_OPT
         }
     }
     return false;

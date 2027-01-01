@@ -1024,9 +1024,13 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     const bool gccLtoOnMacos = ctx.target_os == "macos" && ctx.toolchain == "gcc" && getBool(f, "lto");
     if (getBool(f, "debug_info") && !gccLtoOnMacos) c.run.push_back(text("-g"));
     // A build ID that is a hash of the output, on ELF; object paths
-    // relative to the working directory on macOS (CXX-015 rules 4 and 6).
+    // relative to the working directory on macOS, without the objects' times,
+    // which the UUID would depend on (CXX-015 rules 4 and 6).
     if (splits(f) && (ctx.target_os == "linux" || ctx.target_os == "none")) c.run.push_back(text("-Wl,--build-id=sha1"));
-    if (splits(f) && ctx.target_os == "macos") c.run.push_back(text("-Wl,-oso_prefix,."));
+    if (splits(f) && ctx.target_os == "macos") {
+        c.run.push_back(text("-Wl,-oso_prefix,."));
+        c.run.push_back(text("-Wl,-reproducible"));
+    }
     // A program that isn't split records the paths and times of its objects
     // that have debug information: without the job's directory and the times,
     // so that it is the same on every machine (CXX-001 rule 5).

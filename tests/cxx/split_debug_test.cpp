@@ -150,6 +150,7 @@ TEST(CxxSplitDebug, CXX015_S08_OnMacosTheDebugInformationIsADsymBundle) {
     auto s = steps(c);
     ASSERT_EQ(s.size(), 3u);
     EXPECT_TRUE(has(s[0], "-Wl,-oso_prefix,.")) << s[0];
+    EXPECT_TRUE(has(s[0], "-Wl,-reproducible")) << s[0];
     EXPECT_EQ(s[0].find("build-id"), std::string::npos) << s[0];
     EXPECT_EQ(s[1], " ${toolchain.dsymutil} ${out}/app -o ${out}/app.dSYM ");
     EXPECT_EQ(s[2], " ${toolchain.strip} -S ${out}/app ");
