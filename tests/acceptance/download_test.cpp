@@ -102,6 +102,7 @@ protected:
     };
     std::map<std::string, std::vector<Answer>> answers;  // successive answers; the last repeats
     std::string archive;
+    gopp::time::Duration delay{};  // before each answer
 
     void SetUp() override {
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
@@ -115,6 +116,7 @@ protected:
                 received.push_back(Received{r.Method.str(), path, r.Header.Get("Accept").str(), std::string(gopp::asStringView(b))});
                 if (auto it = answers.find(path); it != answers.end() && !it->second.empty()) a = it->second[std::min(seen, it->second.size() - 1)];
             }
+            if (delay > gopp::time::Duration{}) gopp::time::Sleep(delay);
             if (!a.location.empty()) w.Header().Set("Location", gopp::string(a.location));
             w.WriteHeader(a.status);
             gopp::io::WriteString(w, a.body);
@@ -552,6 +554,37 @@ TEST_F(DownloadTest, DOWNLOAD001_S17_OneDownloadServesEveryConfiguration) {
     ASSERT_EQ(arm.exit_code, 0) << errors(arm);
     EXPECT_EQ(fingerprint(arm, "protobuf_src@linux-arm64-gcc"), fingerprint(amd, "protobuf_src@linux-amd64-gcc"));
     EXPECT_EQ(received.size(), 1u);
+}
+
+// Two configurations in one build: the second job waits for the first.
+TEST_F(DownloadTest, DOWNLOAD001_Rule16_OneDownloadServesTwoConfigurationsOfABuild) {
+    delay = 500 * gopp::time::Millisecond;
+    auto r = run({"protobuf_src@linux-amd64-gcc", "protobuf_src@linux-arm64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(requestsFor("/protobuf-cpp-3.21.12.tar.gz"), 1u) << printed;
+    for (const char* config : {"linux-amd64-gcc", "linux-arm64-gcc"}) {
+        EXPECT_TRUE(Exists(Join(ws, ".jolt/out", config, "protobuf_src/download/tree/README.md"))) << config << "\n" << printed;
+    }
+}
+
+// The job that waited is cancelled, without a request of its own: the
+// error is shown once.
+TEST_F(DownloadTest, DOWNLOAD001_Rule16_AFailedDownloadIsntSentAgainForAnotherConfigurationOfTheBuild) {
+    delay = 500 * gopp::time::Millisecond;
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{404, "", ""}};
+    auto r = run({"protobuf_src@linux-amd64-gcc", "protobuf_src@linux-arm64-gcc"});
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << printed;
+    EXPECT_EQ(requestsFor("/protobuf-cpp-3.21.12.tar.gz"), 1u) << printed;
+    EXPECT_EQ(r.errors.size(), 1u) << errors(r);
+    EXPECT_NE(errors(r).find("status 404"), std::string::npos) << errors(r);
+    std::size_t failed = 0;
+    for (const auto& j : r.jobs) failed += j.kind == "job" && j.state == State::failed;
+    EXPECT_EQ(failed, 1u) << printed;
+    // A later build asks again.
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    r = run({"protobuf_src@linux-amd64-gcc", "protobuf_src@linux-arm64-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(requestsFor("/protobuf-cpp-3.21.12.tar.gz"), 2u) << printed;
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S18_AMethodOtherThanGetOrPostIsAnEvaluationError) {

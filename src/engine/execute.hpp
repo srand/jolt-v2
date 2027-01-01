@@ -1284,6 +1284,20 @@ private:
     std::shared_ptr<gopp::sync::Mutex> buildingOnce(const std::string& fp);
     gopp::sync::Mutex buildingMu_;
     std::map<std::string, std::shared_ptr<gopp::sync::Mutex>> building_;  // by fingerprint
+    // Runs fetch, the download of a job with the fingerprint fp, once for
+    // the jobs of a build that have it, as a task's in two configurations
+    // do (DOWNLOAD-001 rule 16, DOWNLOAD-002 rule 6). One that comes while
+    // another's runs waits, and sends no request of its own: it finds the
+    // artifact in the cache or, if that one failed, which fails the build,
+    // is cancelled, as a job that hasn't started (ENGINE-003). On a worker,
+    // whose jobs may be of several builds, it then downloads itself.
+    RunResult fetchOnce(const RunRequest& req, RunResult& res, const std::string& fp, const std::function<RunResult()>& fetch);
+    struct Fetching {
+        gopp::sync::Mutex mu;                // held while it is fetched
+        std::atomic<std::size_t> failed{0};  // how often that failed
+    };
+    gopp::sync::Mutex fetchingMu_;
+    std::map<std::string, std::shared_ptr<Fetching>> fetching_;  // by fingerprint
     // The entries of the output of the job with the fingerprint hex at
     // path and below it, relative to path (path itself as ""), and whether
     // path is a directory there; an error if it holds no such path.

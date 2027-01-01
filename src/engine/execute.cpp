@@ -2473,6 +2473,32 @@ bool Executor::lookedUp(const RunRequest& req, ident::JobInfluences& inf, RunRes
     return req.lookup_only;
 }
 
+RunResult Executor::fetchOnce(const RunRequest& req, RunResult& res, const std::string& fp, const std::function<RunResult()>& fetch) {
+    std::shared_ptr<Fetching> f;
+    {
+        std::lock_guard lock(fetchingMu_);
+        auto& slot = fetching_[fp];
+        if (!slot) slot = std::make_shared<Fetching>();
+        f = slot;
+    }
+    const std::size_t failed = f->failed.load();
+    std::lock_guard fetching(f->mu);
+    if (cache_.Has(fp)) {
+        res.hit = true;
+        return res;
+    }
+    // It failed, or the build stopped, while this job waited (ENGINE-003).
+    // On a worker, which has no abandon, it may be another build's that
+    // failed: the job downloads itself.
+    if (req.abandon && (f->failed.load() != failed || req.abandon())) {
+        res.cancelled = true;
+        return res;
+    }
+    RunResult r = fetch();
+    if (r.error && !r.cancelled) ++f->failed;
+    return r;
+}
+
 RunResult Executor::runHttp(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -2497,44 +2523,46 @@ RunResult Executor::runHttp(const RunRequest& req) {
     if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
 
-    // ---- the request, outside any sandbox and without CPUs (ENGINE-005).
-    // Stopped by a second interrupt, it is cancelled whatever failed
-    // (ENGINE-003 rule 10).
-    TransferStop stop(req.cancel);
-    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
-    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
-    const std::string& stage = attempt.Dir();
-    debug(std::format("run {}\nrequest: {} {}", req.name, dj.method, dj.url));
-    std::string file = slash(slash(stage, "tmp"), dj.filename);
-    {
-        // Its transfer line, whose total is the response's size (ENGINE-006
-        // rule 26), goes before its own line.
-        TransferScope transfer(transfers_, req.name, false);
-        download::Options o = http_;
-        o.progress = transfer.Progress();
-        o.sized = true;
-        o.ctx = stop.Ctx();
-        o.credentials = credentials();  // DOWNLOAD-003 rule 2
-        if (auto e = download::Fetch(dj, file, o)) {
-            transfer.End();
-            return attempt.Failed(o.credentials->Redact(*e));
+    return fetchOnce(req, res, fp, [&]() -> RunResult {
+        // ---- the request, outside any sandbox and without CPUs (ENGINE-005).
+        // Stopped by a second interrupt, it is cancelled whatever failed
+        // (ENGINE-003 rule 10).
+        TransferStop stop(req.cancel);
+        JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+        if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+        const std::string& stage = attempt.Dir();
+        debug(std::format("run {}\nrequest: {} {}", req.name, dj.method, dj.url));
+        std::string file = slash(slash(stage, "tmp"), dj.filename);
+        {
+            // Its transfer line, whose total is the response's size (ENGINE-006
+            // rule 26), goes before its own line.
+            TransferScope transfer(transfers_, req.name, false);
+            download::Options o = http_;
+            o.progress = transfer.Progress();
+            o.sized = true;
+            o.ctx = stop.Ctx();
+            o.credentials = credentials();  // DOWNLOAD-003 rule 2
+            if (auto e = download::Fetch(dj, file, o)) {
+                transfer.End();
+                return attempt.Failed(o.credentials->Redact(*e));
+            }
         }
-    }
-    std::vector<std::string> files;
-    if (dj.extract) {
-        if (auto e = download::Unpack(dj, file, slash(slash(stage, "out"), "tree"))) return attempt.Failed(std::format("{}: {}", dj.url, *e));
-        // Its files, symbolic links, kept as links (CACHE-004), and empty
-        // directories (CACHE-005).
-        treeEntries(slash(slash(stage, "out"), "tree"), slash(stage, "out"), true, files);
-        std::sort(files.begin(), files.end());
-    } else {
-        os::MkdirAll(slash(slash(stage, "out"), "file"), 0777);
-        if (auto err = os::Rename(file, slash(slash(slash(stage, "out"), "file"), dj.filename))) {
-            return attempt.Failed(std::format("can't keep {}: {}", dj.filename, util::ErrnoText(err)));
+        std::vector<std::string> files;
+        if (dj.extract) {
+            if (auto e = download::Unpack(dj, file, slash(slash(stage, "out"), "tree"))) return attempt.Failed(std::format("{}: {}", dj.url, *e));
+            // Its files, symbolic links, kept as links (CACHE-004), and empty
+            // directories (CACHE-005).
+            treeEntries(slash(slash(stage, "out"), "tree"), slash(stage, "out"), true, files);
+            std::sort(files.begin(), files.end());
+        } else {
+            os::MkdirAll(slash(slash(stage, "out"), "file"), 0777);
+            if (auto err = os::Rename(file, slash(slash(slash(stage, "out"), "file"), dj.filename))) {
+                return attempt.Failed(std::format("can't keep {}: {}", dj.filename, util::ErrnoText(err)));
+            }
+            files.push_back("file/" + dj.filename);
         }
-        files.push_back("file/" + dj.filename);
-    }
-    return attempt.Store(files);
+        return attempt.Store(files);
+    });
 }
 
 RunResult Executor::runPerlFetch(const RunRequest& req) {
@@ -2737,54 +2765,56 @@ RunResult Executor::runGit(const RunRequest& req) {
     if (lookedUp(req, inf, res)) return res;
     const std::string fp = ident::Hex(res.fingerprint);
 
-    // ---- the checkout, with the machine's git, outside any sandbox and
-    // without CPUs (DSL-015, ENGINE-005).
-    // Stopped by a second interrupt, it is cancelled whatever failed
-    // (ENGINE-003 rule 10).
-    TransferStop stop(req.cancel);
-    JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
-    attempt.Begin();
-    git::Programs progs;
-    auto exe = findProgram("git");
-    if (!exe) return attempt.Failed(std::format("the host program \"git\" isn't on the PATH of {}", machineName()));
-    progs.git = absoluteNormal(*exe);
-    if (gj.lfs) {
-        auto lfs = findProgram("git-lfs");
-        if (!lfs) {
-            return attempt.Failed(std::format("{} at {}: the host program \"git-lfs\", which fetches its LFS objects, isn't on the PATH of {}", gj.url, gj.rev,
-                                      machineName()));
+    return fetchOnce(req, res, fp, [&]() -> RunResult {
+        // ---- the checkout, with the machine's git, outside any sandbox and
+        // without CPUs (DSL-015, ENGINE-005).
+        // Stopped by a second interrupt, it is cancelled whatever failed
+        // (ENGINE-003 rule 10).
+        TransferStop stop(req.cancel);
+        JobAttempt attempt(cache_, print_, req, res, {.stop = &stop});
+        attempt.Begin();
+        git::Programs progs;
+        auto exe = findProgram("git");
+        if (!exe) return attempt.Failed(std::format("the host program \"git\" isn't on the PATH of {}", machineName()));
+        progs.git = absoluteNormal(*exe);
+        if (gj.lfs) {
+            auto lfs = findProgram("git-lfs");
+            if (!lfs) {
+                return attempt.Failed(std::format("{} at {}: the host program \"git-lfs\", which fetches its LFS objects, isn't on the PATH of {}", gj.url, gj.rev,
+                                          machineName()));
+            }
+            progs.lfs = absoluteNormal(*lfs);
         }
-        progs.lfs = absoluteNormal(*lfs);
-    }
-    if (nix_ && nixVariables_) {
-        progs.path = nix_->Variable("PATH").value_or("");
-    } else if (auto [p, set] = os::LookupEnv("PATH"); set) {
-        progs.path = p.str();
-    }
-    // The machine's OpenSSH client, for ssh URLs (DOWNLOAD-003 rule 3).
-    if (auto ssh = findProgram("ssh")) progs.ssh = absoluteNormal(*ssh);
-    if (!attempt.Stage(fp, {"out", "tmp"})) return res;
-    const std::string& stage = attempt.Dir();
-    debug(std::format("run {}\ngit: {} at {}", req.name, gj.url, gj.rev));
-    {
-        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
-        git::Options o = git_;
-        o.progress = transfer.Progress();
-        o.ctx = stop.Ctx();
-        o.credentials = credentials();  // DOWNLOAD-003 rules 2 and 3
-        if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), o)) {
-            transfer.End();
-            return attempt.Failed(o.credentials->Redact(*e));
+        if (nix_ && nixVariables_) {
+            progs.path = nix_->Variable("PATH").value_or("");
+        } else if (auto [p, set] = os::LookupEnv("PATH"); set) {
+            progs.path = p.str();
         }
-    }
-    // Its files, symbolic links, kept as links (CACHE-004), and empty
-    // directories (CACHE-005).
-    std::vector<std::string> files;
-    if (auto err = treeEntries(slash(slash(stage, "out"), "tree"), slash(stage, "out"), true, files)) {
-        return attempt.Failed(std::format("can't read the checkout: {}", util::ErrnoText(err)));
-    }
-    std::sort(files.begin(), files.end());
-    return attempt.Store(files);
+        // The machine's OpenSSH client, for ssh URLs (DOWNLOAD-003 rule 3).
+        if (auto ssh = findProgram("ssh")) progs.ssh = absoluteNormal(*ssh);
+        if (!attempt.Stage(fp, {"out", "tmp"})) return res;
+        const std::string& stage = attempt.Dir();
+        debug(std::format("run {}\ngit: {} at {}", req.name, gj.url, gj.rev));
+        {
+            TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+            git::Options o = git_;
+            o.progress = transfer.Progress();
+            o.ctx = stop.Ctx();
+            o.credentials = credentials();  // DOWNLOAD-003 rules 2 and 3
+            if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), o)) {
+                transfer.End();
+                return attempt.Failed(o.credentials->Redact(*e));
+            }
+        }
+        // Its files, symbolic links, kept as links (CACHE-004), and empty
+        // directories (CACHE-005).
+        std::vector<std::string> files;
+        if (auto err = treeEntries(slash(slash(stage, "out"), "tree"), slash(stage, "out"), true, files)) {
+            return attempt.Failed(std::format("can't read the checkout: {}", util::ErrnoText(err)));
+        }
+        std::sort(files.begin(), files.end());
+        return attempt.Store(files);
+    });
 }
 
 namespace {

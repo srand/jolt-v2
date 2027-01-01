@@ -4682,6 +4682,10 @@ requirements:
       # program serves (CONNECT for https, absolute URLs for http).
       - kind: integration
         ref: tests/download/proxy_test.cpp#ProxyTest.DOWNLOAD001_Rule18
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_Rule16_OneDownloadServesTwoConfigurationsOfABuild
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_Rule16_AFailedDownloadIsntSentAgainForAnotherConfigurationOfTheBuild
   - id: DOWNLOAD-002
     implementation:
       - src/download/git.hpp
@@ -4711,6 +4715,8 @@ requirements:
         ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_ASubmodulePathThatLeavesTheTreeFailsTheJob
       - kind: security
         ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_S01_ARepositoryIsCheckedOutAtThePinnedCommitWithItsSubmodules
+      - kind: acceptance
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_Rule6_OneCheckoutServesTwoConfigurationsOfABuild
   - id: DSL-020
     implementation:
       - src/dsl/parser.cpp
