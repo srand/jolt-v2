@@ -197,10 +197,15 @@ TEST_F(HostPathTest, DSL046_TheFingerprintCoversThePath) {
 }
 
 TEST_F(HostPathTest, DSL046_S04_AMachineWithoutTheProgram) {
-    toolTask("/opt/none/tool");
+#if defined(_WIN32)
+    const std::string none = "C:/none/tool";
+#else
+    const std::string none = "/opt/none/tool";
+#endif
+    toolTask(none);
     auto r = run();
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("the host program \"tool\" isn't at its path /opt/none/tool on "), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the host program \"tool\" isn't at its path " + none + " on "), std::string::npos) << errors(r);
 }
 
 TEST_F(HostPathTest, DSL046_S05_APathThatIsntAbsoluteIsAnError) {
@@ -219,7 +224,7 @@ TEST_F(HostPathTest, DSL046_ASwitchChoosesThePath) {
     std::string rules = ReadFile(Join(ws, "build/rules/hosts.rules"));
     const std::string line = "  path = \"" + at + "\"\n";
     rules.replace(rules.find(line), line.size(),
-                  "  switch config.os {\n    case \"linux\" { path = \"" + at + "\" }\n    case \"windows\" { path = \"/none\" }\n  }\n");
+                  "  switch config.os {\n    case \"linux\" { path = \"" + at + "\" }\n    case \"macos\" { path = \"" + at + "\" }\n    case \"windows\" { path = \"/none\" }\n  }\n");
     write("build/rules/hosts.rules", rules);
     auto r = run();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

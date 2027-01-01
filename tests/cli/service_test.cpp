@@ -31,13 +31,14 @@ std::pair<std::string, bool> sc(std::vector<std::string> args) {
     return {std::string(std::string_view(reinterpret_cast<const char*>(out.data()), out.size())), !err};
 }
 
-// The text of a file once it exists, within seconds; "" if it doesn't.
+// The line of a file once it is written, within seconds; "" if it isn't.
+// The file exists before its line does.
 std::string within(const std::string& path, int seconds) {
     for (int k = 0; k < seconds * 10; ++k) {
         if (jolt::testing::Exists(path)) {
-            gopp::time::Sleep(std::chrono::milliseconds(100));
             auto [data, err] = gopp::os::ReadFile(path);
-            return std::string(std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
+            std::string text(reinterpret_cast<const char*>(data.data()), data.size());
+            if (text.ends_with('\n')) return text;
         }
         gopp::time::Sleep(std::chrono::milliseconds(100));
     }
